@@ -3,7 +3,7 @@
 //! assembly -> decode thread (pool) -> congestion reports -> clean DISCONNECT. Never logs key
 //! material.
 
-use crate::events::EventTx;
+use crate::events::EventBatch;
 use crate::idr::IdrPacer;
 use crate::mic::MicCmd;
 use crate::netcheck::{self, Link};
@@ -306,9 +306,6 @@ impl Meter {
             send_overflows: self.send_overflows,
             send_errors: self.send_errors.count.load(Ordering::Relaxed),
             last_send_errno: self.send_errors.last_errno(),
-            // Filled in by the event queue when the report is pushed.
-            event_ring_drops: 0,
-            event_ring_spills: 0,
             first_presented_ms: sh.first_presented_ms(),
             first_decoded_ms: sh.first_decoded_ms(),
             last,
@@ -936,9 +933,10 @@ enum Pending {
 /// Frame sink state, split from the assembler so both can be borrowed at once.
 struct Out<'a> {
     pipe: &'a Pipeline,
-    /// Every event this stream pushes goes here: lock-free, in order with the session
-    /// thread's other events (the ring is handed back when `Rx` drops, before `run` goes on).
-    events: EventTx,
+    /// Every event this stream pushes goes here, flushed to the event thread once per loop
+    /// pass. `Rx` drops (and so flushes) before `run` pushes anything after the stream, so the
+    /// sink sees the stream's events in order with the session thread's others.
+    events: EventBatch,
     meter: &'a mut Meter,
     codec: ProtoCodec,
     t0: Instant,
@@ -1312,7 +1310,7 @@ fn stream(
         pstats: PacketStats::new(),
         out: Out {
             pipe,
-            events: inner.events.ring_tx(),
+            events: inner.events.batch(),
             meter: &mut cx.meter,
             codec,
             t0,
@@ -1370,7 +1368,6 @@ fn stream(
     'outer: loop {
         let t = now();
         rx.now_us = t;
-        rx.out.events.flush();
         if ctrl_done.load(Ordering::Acquire) {
             result = Err(if connected {
                 Fail::Err(SessionError::ConnectionLost)
@@ -1486,6 +1483,8 @@ fn stream(
         if connected && inner.mic.is_open() {
             wake = wake.min(t + 5_000);
         }
+        // Everything pushed since the last pass goes out before the loop sleeps in recv.
+        rx.out.events.flush();
         let wait = wake.saturating_sub(now()).clamp(ReadTimeout::FLOOR_US, 100_000);
         if let Some(d) = read_timeout.update(wait) {
             rx.out.meter.read_timeout_set();
@@ -1648,6 +1647,8 @@ fn stream(
     }
     takion.close();
     rx.counts_into_meter(&takion);
+    // Dropping `rx` would flush too; this makes the order before `run`'s next push explicit.
+    rx.out.events.flush();
     result
 }
 

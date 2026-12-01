@@ -229,12 +229,6 @@ pub struct Report {
     /// Raw OS error (errno) of the latest failed send; `std::io::Error::from_raw_os_error`
     /// gives its kind.
     pub last_send_errno: Option<i32>,
-    /// Stats and reports from the stream loop dropped because the event thread was behind
-    /// (as a full event queue drops them).
-    pub event_ring_drops: u64,
-    /// Rumble, trigger and state events from the stream loop that found the event ring full
-    /// and waited for room, in order. Never dropped.
-    pub event_ring_spills: u64,
     /// Stream connected -> first frame presented / decoded (headless sinks only decode).
     pub first_presented_ms: Option<f64>,
     pub first_decoded_ms: Option<f64>,

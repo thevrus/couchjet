@@ -11,4 +11,3 @@ rp-proto = { path = "../rp-proto" }
 rp-net = { path = "../rp-net" }
 rp-media = { path = "../rp-media" }
 rp-audio = { path = "../rp-audio" }
-rtrb = "0.4.1"

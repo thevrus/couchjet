@@ -5,32 +5,21 @@
 //! latest value matters) are always queued. `Ended` closes the queue: it is the last event
 //! delivered, and anything pushed after it is ignored.
 //!
-//! Two ways in, one order out. [`EventQueue::push`] takes a mutex. The stream loop (the rx
-//! thread, which pushes rumble from the packet path) holds an [`EventTx`] instead: an SPSC
-//! ring it pushes into without a lock. Taking the ring puts [`Item::ToRing`] in the queue and
-//! handing it back puts [`Item::Back`] in the ring, so the event thread reads the ring exactly
-//! between the two, and the sink sees events in the order the session thread pushed them.
+//! Any thread pushes through [`EventQueue::push`], one lock and one wake per event. The stream
+//! loop (the rx thread, which pushes rumble from the packet path) collects its events in an
+//! [`EventBatch`] instead and flushes it once per pass: one lock and one wake for the lot, in
+//! push order.
 
 use crate::{EventSink, Report, ReportHook, SessionEvent, lock};
-use rtrb::{Consumer, Producer, RingBuffer};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::thread::Thread;
+use std::sync::{Arc, Condvar, Mutex};
 
 /// Items held before droppable ones are refused.
 pub(crate) const CAPACITY: usize = 32;
 
-/// Ring slots. Pushes leave the last one free for [`Item::Back`].
-const RING: usize = 2 * CAPACITY;
-
-pub(crate) enum Item {
+enum Item {
     Event(SessionEvent),
     Report(Box<Report>),
-    /// In the queue: read the ring next, until [`Item::Back`].
-    ToRing,
-    /// In the ring: the stream loop handed it back; return to the queue.
-    Back,
 }
 
 impl Item {
@@ -44,95 +33,82 @@ struct State {
     items: VecDeque<Item>,
     closed: bool,
     dropped: u64,
+    /// Condvar notifications, so a test can see that a batch wakes the event thread once.
+    #[cfg(test)]
+    wakes: u64,
+}
+
+impl State {
+    /// The drop policy. Returns false if the item was dropped (queue full and droppable, or
+    /// already closed).
+    fn admit(&mut self, item: Item) -> bool {
+        if self.closed {
+            return false;
+        }
+        if item.droppable() && self.items.len() >= CAPACITY {
+            self.dropped += 1;
+            return false;
+        }
+        if matches!(item, Item::Event(SessionEvent::Ended { .. })) {
+            self.closed = true;
+        }
+        self.items.push_back(item);
+        true
+    }
 }
 
 pub(crate) struct EventQueue {
     state: Mutex<State>,
     cv: Condvar,
-    /// The ring's producer while no [`EventTx`] holds it.
-    ring: Mutex<Option<Producer<Item>>>,
-    /// The event thread, woken by ring pushes.
-    consumer: OnceLock<Thread>,
-    /// Droppable items the ring refused (a backlog of `CAPACITY` or more).
-    ring_drops: AtomicU64,
-    /// State items that found the ring full and waited in the [`EventTx`] spill instead.
-    ring_spills: AtomicU64,
-    /// An [`EventTx`] holds the ring. For the debug check in [`EventQueue::push`]; debug builds only.
-    #[cfg(debug_assertions)]
-    ring_held: std::sync::atomic::AtomicBool,
 }
 
 impl EventQueue {
+    /// Wakes the event thread; `s` is the held lock.
+    fn wake(&self, s: &mut State) {
+        #[cfg(test)]
+        {
+            s.wakes += 1;
+        }
+        #[cfg(not(test))]
+        let _ = s;
+        self.cv.notify_one();
+    }
+
     /// Returns false if the item was dropped (queue full and droppable, or already closed).
     fn push_item(&self, item: Item) -> bool {
         let mut s = lock(&self.state);
-        if s.closed {
-            return false;
+        let queued = s.admit(item);
+        if queued {
+            self.wake(&mut s);
         }
-        if item.droppable() && s.items.len() >= CAPACITY {
-            s.dropped += 1;
-            return false;
-        }
-        if matches!(item, Item::Event(SessionEvent::Ended { .. })) {
-            s.closed = true;
-        }
-        s.items.push_back(item);
-        self.cv.notify_one();
-        true
+        queued
     }
 
-    /// Rule: no mutex push while an [`EventTx`] holds the ring. The event thread reads only
-    /// the ring until the holder hands it back, so this event would wait for the stream to
-    /// end (stats would drop, state events pile up meanwhile). Checked in debug builds.
     pub(crate) fn push(&self, ev: SessionEvent) -> bool {
-        #[cfg(debug_assertions)]
-        self.check_ring_free();
         self.push_item(Item::Event(ev))
     }
 
-    /// The same rule as [`EventQueue::push`].
     pub(crate) fn push_report(&self, r: Report) -> bool {
-        #[cfg(debug_assertions)]
-        self.check_ring_free();
-        self.push_item(Item::Report(Box::new(self.stamp(r))))
+        self.push_item(Item::Report(Box::new(r)))
     }
 
-    /// Fills in the ring's counters.
-    fn stamp(&self, mut r: Report) -> Report {
-        r.event_ring_drops = self.ring_drops.load(Ordering::Relaxed);
-        r.event_ring_spills = self.ring_spills.load(Ordering::Relaxed);
-        r
-    }
-
-    #[cfg(debug_assertions)]
-    fn check_ring_free(&self) {
-        debug_assert!(
-            !self.ring_held.load(Ordering::Relaxed),
-            "rp-core: EventQueue::push while an EventTx holds the ring; push through the EventTx"
-        );
-    }
-
-    /// The lock-free way in for the stream loop, for as long as the returned [`EventTx`]
-    /// lives. Rule: while it holds the ring, nothing pushes through [`EventQueue::push`] (that
-    /// event would wait until the ring is handed back); push through the `EventTx`.
-    /// If the ring is unavailable (already held, queue closed, no event thread, or the
-    /// event thread has not yet read the last holder's `Back`), the [`EventTx`] pushes through
-    /// the mutex instead. Taking only an empty ring is what keeps a slot free for `Back`.
-    pub(crate) fn ring_tx(self: &Arc<Self>) -> EventTx {
-        let mut tx = EventTx { q: self.clone(), ring: None, spill: VecDeque::new() };
-        let Some(wake) = self.consumer.get().cloned() else { return tx };
-        let mut slot = lock(&self.ring);
-        if let Some(p) = slot.take_if(|p| p.slots() == RING) {
-            if self.push_item(Item::ToRing) {
-                tx.ring = Some((p, wake));
-                #[cfg(debug_assertions)]
-                self.ring_held.store(true, Ordering::Relaxed);
-                tx.spill.reserve(CAPACITY);
-            } else {
-                *slot = Some(p);
-            }
+    /// Moves every item of `items` in, in order, under one lock with at most one wake. Each
+    /// item meets the same drop policy as [`EventQueue::push`]. Leaves `items` empty with its
+    /// capacity, so the next batch does not allocate.
+    fn push_all(&self, items: &mut Vec<Item>) {
+        let mut s = lock(&self.state);
+        let mut queued = false;
+        for item in items.drain(..) {
+            queued |= s.admit(item);
         }
-        tx
+        if queued {
+            self.wake(&mut s);
+        }
+    }
+
+    /// A batch for the stream loop that flushes into this queue.
+    pub(crate) fn batch(self: &Arc<Self>) -> EventBatch {
+        EventBatch { q: self.clone(), items: Vec::with_capacity(CAPACITY) }
     }
 
     /// Blocks for the next item in the queue; None once `Ended` has been taken.
@@ -153,140 +129,51 @@ impl EventQueue {
     fn dropped(&self) -> u64 {
         self.state.lock().unwrap().dropped
     }
+
+    #[cfg(test)]
+    fn wakes(&self) -> u64 {
+        self.state.lock().unwrap().wakes
+    }
 }
 
-/// The stream loop's way in: pushes never lock, block or allocate (short of a spill past
-/// `CAPACITY`). Dropping it hands the ring back.
-pub(crate) struct EventTx {
+/// The stream loop's events since its last [`EventBatch::flush`]. Pushes neither lock nor
+/// wake, and do not allocate once the Vec has grown to a pass's worth. Dropping it flushes, so
+/// every way out of the stream loop delivers what it pushed before anything pushed after.
+pub(crate) struct EventBatch {
     q: Arc<EventQueue>,
-    /// None: every push goes through the queue's mutex.
-    ring: Option<(Producer<Item>, Thread)>,
-    /// State items that found the ring full, oldest first; they go in before anything newer.
-    spill: VecDeque<Item>,
+    items: Vec<Item>,
 }
 
-impl EventTx {
+impl EventBatch {
     pub(crate) fn push(&mut self, ev: SessionEvent) {
-        self.push_item(Item::Event(ev));
+        self.items.push(Item::Event(ev));
     }
 
     pub(crate) fn push_report(&mut self, r: Report) {
-        let r = self.q.stamp(r);
-        self.push_item(Item::Report(Box::new(r)));
+        self.items.push(Item::Report(Box::new(r)));
     }
 
-    /// Moves spilled items on into the ring as it frees up. Once per stream-loop pass, so a
-    /// spilled rumble does not wait for the next push; a branch when nothing is spilled.
+    /// Once per stream-loop pass: hands the batch to the event thread with one lock and one
+    /// wake. A branch when nothing was pushed.
     pub(crate) fn flush(&mut self) {
-        if self.spill.is_empty() {
-            return;
+        if !self.items.is_empty() {
+            self.q.push_all(&mut self.items);
         }
-        if let Some((p, wake)) = self.ring.as_mut() {
-            let before = self.spill.len();
-            flush(p, &mut self.spill);
-            if self.spill.len() < before {
-                wake.unpark();
-            }
-        }
-    }
-
-    fn push_item(&mut self, item: Item) {
-        let Some((p, wake)) = self.ring.as_mut() else {
-            self.q.push_item(item);
-            return;
-        };
-        if !self.spill.is_empty() {
-            flush(p, &mut self.spill);
-        }
-        let free = p.slots();
-        if item.droppable() {
-            // As the queue: refused once the event thread is CAPACITY behind.
-            if RING - free >= CAPACITY || !self.spill.is_empty() {
-                self.q.ring_drops.fetch_add(1, Ordering::Relaxed);
-                return;
-            }
-            let _ = p.push(item);
-        } else if free > 1 && self.spill.is_empty() {
-            let _ = p.push(item);
-        } else {
-            self.q.ring_spills.fetch_add(1, Ordering::Relaxed);
-            self.spill.push_back(item);
-        }
-        wake.unpark();
     }
 }
 
-/// Moves spilled items into the ring while it has room, keeping the last slot free.
-fn flush(p: &mut Producer<Item>, spill: &mut VecDeque<Item>) {
-    while !spill.is_empty()
-        && p.slots() > 1
-        && let Some(i) = spill.pop_front()
-    {
-        let _ = p.push(i);
-    }
-}
-
-impl Drop for EventTx {
+impl Drop for EventBatch {
     fn drop(&mut self) {
-        let Some((mut p, wake)) = self.ring.take() else { return };
-        flush(&mut p, &mut self.spill);
-        // Into the slot pushes leave free. What still did not fit follows through the queue,
-        // ahead of anything the session thread pushes after this.
-        let _ = p.push(Item::Back);
-        for i in self.spill.drain(..) {
-            self.q.push_item(i);
-        }
-        // After Back and the spill: from here on, mutex pushes are in order again.
-        #[cfg(debug_assertions)]
-        self.q.ring_held.store(false, Ordering::Relaxed);
-        *lock(&self.q.ring) = Some(p);
-        wake.unpark();
-    }
-}
-
-/// The event thread's side: the queue, and the ring between `ToRing` and `Back`.
-struct Reader {
-    q: Arc<EventQueue>,
-    ring: Consumer<Item>,
-    in_ring: bool,
-}
-
-impl Reader {
-    fn next(&mut self) -> Option<Item> {
-        loop {
-            if self.in_ring {
-                match self.ring.pop() {
-                    Ok(Item::Back) => self.in_ring = false,
-                    Ok(i) => return Some(i),
-                    // Every ring push unparks this thread after it lands.
-                    Err(_) => std::thread::park(),
-                }
-            } else {
-                match self.q.pop()? {
-                    Item::ToRing => self.in_ring = true,
-                    i => return Some(i),
-                }
-            }
-        }
+        self.flush();
     }
 }
 
 pub(crate) fn spawn(sink: Arc<dyn EventSink>, mut report: Option<ReportHook>) -> Arc<EventQueue> {
-    let (producer, consumer) = RingBuffer::new(RING);
-    let q = Arc::new(EventQueue {
-        state: Mutex::default(),
-        cv: Condvar::new(),
-        ring: Mutex::new(Some(producer)),
-        consumer: OnceLock::new(),
-        ring_drops: AtomicU64::new(0),
-        ring_spills: AtomicU64::new(0),
-        #[cfg(debug_assertions)]
-        ring_held: std::sync::atomic::AtomicBool::new(false),
-    });
-    let mut reader = Reader { q: q.clone(), ring: consumer, in_ring: false };
+    let q = Arc::new(EventQueue { state: Mutex::default(), cv: Condvar::new() });
+    let reader = q.clone();
     let r = std::thread::Builder::new().name("rp-events".into()).spawn(move || {
         crate::qos::set_current(crate::qos::Qos::UserInitiated);
-        while let Some(item) = reader.next() {
+        while let Some(item) = reader.pop() {
             match item {
                 Item::Event(ev) => sink.on_event(ev),
                 Item::Report(r) => {
@@ -294,16 +181,12 @@ pub(crate) fn spawn(sink: Arc<dyn EventSink>, mut report: Option<ReportHook>) ->
                         f(&r)
                     }
                 }
-                Item::ToRing | Item::Back => {}
             }
         }
     });
-    match r {
-        Ok(h) => {
-            let _ = q.consumer.set(h.thread().clone());
-        }
-        // Without an event thread nothing could ever be delivered; fail loudly.
-        Err(e) => panic!("rp-core: cannot spawn the event thread: {e}"),
+    // Without an event thread nothing could ever be delivered; fail loudly.
+    if let Err(e) = r {
+        panic!("rp-core: cannot spawn the event thread: {e}");
     }
     q
 }
@@ -394,32 +277,27 @@ mod tests {
     }
 
     #[test]
-    fn the_ring_keeps_push_order_and_drops_only_stats() {
+    fn a_batch_keeps_push_order_and_drops_only_stats() {
         let (sink, done) = gated();
         let q = spawn(sink.clone(), None);
         // The event thread takes this one and blocks in the sink.
         assert!(q.push(SessionEvent::Connecting));
         std::thread::sleep(Duration::from_millis(20));
-        let mut tx = q.ring_tx();
-        assert!(tx.ring.is_some());
-        tx.push(SessionEvent::Streaming { width: 1280, height: 720, codec: crate::Codec::H265, hdr: false });
+        let mut batch = q.batch();
+        batch.push(SessionEvent::Streaming { width: 1280, height: 720, codec: crate::Codec::H265, hdr: false });
         // Backlog of 1: CAPACITY - 1 stats fit, the rest are dropped.
         for _ in 0..200 {
-            tx.push(SessionEvent::Stats(SessionStats::default()));
+            batch.push(SessionEvent::Stats(SessionStats::default()));
         }
-        // State events never drop: RING - CAPACITY - 1 fit, the rest wait in the spill.
+        // State events never drop.
         for i in 0..100 {
-            tx.push(rumble(i));
+            batch.push(rumble(i));
         }
-        assert_eq!(q.ring_drops.load(Ordering::Relaxed), 200 - (CAPACITY as u64 - 1));
-        assert_eq!(q.ring_spills.load(Ordering::Relaxed), 100 - (RING - CAPACITY - 1) as u64);
-        drop(tx);
-        // The event thread is still behind: the next stream pushes through the mutex, after
-        // what the first one left.
-        let mut tx = q.ring_tx();
-        assert!(tx.ring.is_none());
-        tx.push(rumble(200));
-        drop(tx);
+        batch.flush();
+        assert_eq!(q.dropped(), 200 - (CAPACITY as u64 - 1));
+        // Dropping the batch flushes what is left, ahead of what is pushed after it.
+        batch.push(rumble(200));
+        drop(batch);
         assert!(q.push(SessionEvent::Reconnecting));
         assert!(q.push(SessionEvent::Ended { error: None }));
         *sink.gate.lock().unwrap() = true;
@@ -437,125 +315,78 @@ mod tests {
         assert_eq!(*seen, want);
     }
 
-    fn wait_for(sink: &Recorder, n: usize) {
-        let t = std::time::Instant::now();
-        while sink.seen.lock().unwrap().len() < n {
-            assert!(t.elapsed() < Duration::from_secs(5), "only {} of {n} delivered", sink.seen.lock().unwrap().len());
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-
     #[test]
-    fn flush_moves_the_spill_on_without_another_push() {
-        let (sink, done) = gated();
+    fn a_pass_flushes_in_order_with_one_wake() {
+        let (sink, done) = recorder(true);
         let q = spawn(sink.clone(), None);
-        assert!(q.push(SessionEvent::Connecting));
-        std::thread::sleep(Duration::from_millis(20));
-        let mut tx = q.ring_tx();
-        for i in 0..100 {
-            tx.push(rumble(i));
+        let mut batch = q.batch();
+        // Nothing pushed: no wake.
+        batch.flush();
+        assert_eq!(q.wakes(), 0);
+        for i in 0..10 {
+            batch.push(rumble(i));
         }
-        assert_eq!(tx.spill.len(), 100 - (RING - 1));
-        *sink.gate.lock().unwrap() = true;
-        sink.cv.notify_all();
-        wait_for(&sink, RING);
-        // Still holding the ring: only flush can deliver the rest.
-        tx.flush();
-        assert!(tx.spill.is_empty());
-        wait_for(&sink, 101);
-        drop(tx);
-        assert!(q.push(SessionEvent::Ended { error: None }));
+        batch.push(SessionEvent::Ended { error: None });
+        assert_eq!(q.wakes(), 0, "pushes into the batch do not wake");
+        batch.flush();
+        assert_eq!(q.wakes(), 1);
         done.recv_timeout(Duration::from_secs(5)).expect("Ended delivered");
-        let seen = sink.seen.lock().unwrap();
-        assert_eq!(seen[1..101], (0..100).map(rumble).collect::<Vec<_>>()[..]);
+        let mut want: Vec<_> = (0..10).map(rumble).collect();
+        want.push(SessionEvent::Ended { error: None });
+        assert_eq!(*sink.seen.lock().unwrap(), want);
     }
 
-    /// A live producer and an ungated event thread: every state event arrives, in order.
+    /// A live stream loop, another thread pushing straight into the queue meanwhile, and an
+    /// ungated event thread: every state event arrives, each producer's in its own order.
     #[test]
-    fn a_live_producer_loses_and_reorders_nothing() {
+    fn live_producers_lose_and_reorder_nothing() {
         const N: usize = 5000;
         let numbered = |i: usize| SessionEvent::Rumble(rp_proto::feedback::Rumble { left: (i >> 8) as u8, right: i as u8 });
+        // Left 100 and up: never one of `numbered`, whose left stays below 20.
+        let direct = |i: usize| SessionEvent::Rumble(rp_proto::feedback::Rumble { left: 100, right: i as u8 });
         let (sink, done) = recorder(true);
         let q = spawn(sink.clone(), None);
         q.push(SessionEvent::Connecting);
-        let producer = {
+        let other = {
+            let q = q.clone();
+            std::thread::spawn(move || {
+                for i in 0..200 {
+                    q.push(direct(i));
+                }
+            })
+        };
+        let stream = {
             let q = q.clone();
             std::thread::spawn(move || {
                 // Two streams, as across a reconnect; the loop flushes each pass.
                 for half in [0..N / 2, N / 2..N] {
-                    let mut tx = q.ring_tx();
+                    let mut batch = q.batch();
                     for i in half {
-                        tx.push(numbered(i));
+                        batch.push(numbered(i));
                         if i % 7 == 0 {
-                            tx.flush();
+                            batch.flush();
                         }
                     }
-                    drop(tx);
+                    drop(batch);
                     q.push(SessionEvent::Reconnecting);
                 }
-                q.push(SessionEvent::Ended { error: None });
             })
         };
-        producer.join().unwrap();
+        other.join().unwrap();
+        stream.join().unwrap();
+        q.push(SessionEvent::Ended { error: None });
         done.recv_timeout(Duration::from_secs(10)).expect("Ended delivered");
+        let seen = sink.seen.lock().unwrap();
+        let (from_other, from_stream): (Vec<_>, Vec<_>) =
+            seen.iter().cloned().partition(|e| matches!(e, SessionEvent::Rumble(r) if r.left >= 100));
+        assert_eq!(from_other, (0..200).map(direct).collect::<Vec<_>>());
         let mut want = vec![SessionEvent::Connecting];
         want.extend((0..N / 2).map(numbered));
         want.push(SessionEvent::Reconnecting);
         want.extend((N / 2..N).map(numbered));
         want.push(SessionEvent::Reconnecting);
         want.push(SessionEvent::Ended { error: None });
-        assert_eq!(*sink.seen.lock().unwrap(), want);
-    }
-
-    /// The rule on `EventQueue::push`: not while an `EventTx` holds the ring.
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(expected = "EventQueue::push while an EventTx holds the ring")]
-    fn a_mutex_push_while_the_ring_is_held_trips_the_debug_check() {
-        let q = spawn(Arc::new(Null), None);
-        let tx = q.ring_tx();
-        assert!(tx.ring.is_some());
-        q.push(SessionEvent::Reconnecting);
-    }
-
-    /// What the rule prevents, in release builds: a mutex push made while the ring is held
-    /// reaches the sink only after the `EventTx` is dropped.
-    #[cfg(not(debug_assertions))]
-    #[test]
-    fn a_mutex_push_while_the_ring_is_held_waits_for_the_hand_back() {
-        let (sink, done) = gated();
-        *sink.gate.lock().unwrap() = true;
-        let q = spawn(sink.clone(), None);
-        let mut tx = q.ring_tx();
-        assert!(tx.ring.is_some());
-        q.push(SessionEvent::Reconnecting);
-        tx.push(rumble(1));
-        wait_for(&sink, 1);
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(*sink.seen.lock().unwrap(), vec![rumble(1)]);
-        drop(tx);
-        wait_for(&sink, 2);
-        q.push(SessionEvent::Ended { error: None });
-        done.recv_timeout(Duration::from_secs(5)).expect("Ended delivered");
-        assert_eq!(sink.seen.lock().unwrap()[..2], [rumble(1), SessionEvent::Reconnecting]);
-    }
-
-    #[test]
-    fn reports_carry_the_ring_counters() {
-        let (rtx, rrx) = mpsc::channel();
-        let q = spawn(Arc::new(Null), Some(Box::new(move |r: &Report| rtx.send(r.event_ring_drops).unwrap())));
-        q.ring_drops.fetch_add(3, Ordering::Relaxed);
-        let mut tx = q.ring_tx();
-        tx.push_report(Report::default());
-        assert_eq!(rrx.recv_timeout(Duration::from_secs(5)).unwrap(), 3);
-        drop(tx);
-        // Once the event thread has read `Back`, the next stream gets the ring again.
-        let t = std::time::Instant::now();
-        while q.ring_tx().ring.is_none() {
-            assert!(t.elapsed() < Duration::from_secs(5), "ring never came back");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        q.push(SessionEvent::Ended { error: None });
+        assert_eq!(from_stream, want);
     }
 
     #[test]
