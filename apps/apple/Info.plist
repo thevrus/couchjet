@@ -23,7 +23,7 @@
 	<key>SUFeedURL</key>
 	<string>https://thevrus.github.io/couchjet/appcast.xml</string>
 	<key>SUPublicEDKey</key>
-	<string></string>
+	<string>asQY/g4bqi8QoL8O3CQuX5CsaSb1TgrMb6nuIacY3qI=</string>
 	<key>SUVerifyUpdateBeforeExtraction</key>
 	<true/>
 	<key>SURequireSignedFeed</key>
