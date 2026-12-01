@@ -13,7 +13,7 @@
 //!
 //! No sockets, clocks or randomness here: the 16-byte `ambassador` nonce is a parameter.
 
-use crate::rpcrypt::{self, Key, RpCrypt, RpCryptError};
+use crate::rpcrypt::{Key, RpCrypt, RpCryptError};
 use crate::session::reason_string;
 use crate::target::Target;
 use base64::Engine as _;
@@ -186,7 +186,7 @@ fn payload_with(
     };
     let crypt = if target < Target::Ps4_10 {
         let crypt = RpCrypt::init_regist_ps4_pre10(ambassador, pin);
-        buf[0x11c..0x12c].copy_from_slice(&rpcrypt::aeropause_ps4_pre10(crypt.ambassador()));
+        buf[0x11c..0x12c].copy_from_slice(&crypt.aeropause_ps4_pre10());
         crypt
     } else {
         let key_0_off = usize::from(buf[0x18d] & 0x1f);
@@ -195,12 +195,12 @@ fn payload_with(
             Some(s) => {
                 let crypt =
                     RpCrypt::init_regist_psn(target, ambassador, key_0_off, &s.custom_data1, &s.data1, &s.data2)?;
-                let aero = rpcrypt::aeropause_psn(target, key_1_off, crypt.ambassador())?;
+                let aero = crypt.aeropause_psn(key_1_off)?;
                 (crypt, aero)
             }
             None => {
                 let crypt = RpCrypt::init_regist(target, ambassador, key_0_off, pin)?;
-                let aero = rpcrypt::aeropause(target, key_1_off, crypt.ambassador())?;
+                let aero = crypt.aeropause(key_1_off)?;
                 (crypt, aero)
             }
         };
@@ -612,7 +612,7 @@ mod tests {
 
     #[test]
     fn aeropause_ps4_pre10() {
-        assert_eq!(rpcrypt::aeropause_ps4_pre10(&AMBASSADOR), AEROPAUSE_PRE10);
+        assert_eq!(RpCrypt::init_regist_ps4_pre10(&AMBASSADOR, PIN).aeropause_ps4_pre10(), AEROPAUSE_PRE10);
     }
 
     #[test]
@@ -690,7 +690,7 @@ mod tests {
         let expected_crypt =
             RpCrypt::init_regist(Target::Ps5_1, &AMBASSADOR, 0x41 & 0x1f, PIN).unwrap();
         assert_eq!(crypt, expected_crypt);
-        let aero = rpcrypt::aeropause(Target::Ps5_1, 0x41 >> 3, &AMBASSADOR).unwrap();
+        let aero = crypt.aeropause(0x41 >> 3).unwrap();
         assert_eq!(payload[0xc7..0xcf], aero[8..]);
         assert_eq!(payload[0x191..0x199], aero[..8]);
         assert_eq!(payload[0], b'A');
@@ -717,7 +717,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(req.crypt, crypt);
-        let aero = rpcrypt::aeropause_psn(Target::Ps5_1, 0x41 >> 3, &AMBASSADOR).unwrap();
+        let aero = crypt.aeropause_psn(0x41 >> 3).unwrap();
         assert_eq!(req.payload[0xc7..0xcf], aero[8..]);
         assert_eq!(req.payload[0x191..0x199], aero[..8]);
         let mut inner = req.payload[0x1e0..].to_vec();

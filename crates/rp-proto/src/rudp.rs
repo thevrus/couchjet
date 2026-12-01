@@ -264,6 +264,8 @@ pub struct Received {
 /// An open control channel over RUDP: sends control messages reliably and sorts what arrives.
 pub struct Link {
     rudp: Rudp,
+    /// The console's counter to acknowledge next, learned from its answers.
+    remote_counter: u16,
     unacked: Vec<Unacked>,
     /// The last few control messages handed on, with the console's counter for each, to
     /// tell a repeat from a new message.
@@ -275,7 +277,7 @@ const DELIVERED_MEMORY: usize = 8;
 
 impl Link {
     pub fn new(rudp: Rudp) -> Link {
-        Link { rudp, unacked: Vec::new(), delivered: Default::default() }
+        Link { rudp, remote_counter: 0, unacked: Vec::new(), delivered: Default::default() }
     }
 
     /// Packs one control message for sending now and keeps it until the console acknowledges
@@ -393,9 +395,38 @@ impl Link {
         r
     }
 
-    /// The packet builder, for the handshake that precedes the control messages.
-    pub fn rudp(&mut self) -> &mut Rudp {
-        &mut self.rudp
+    /// First handshake packet; the console answers with [`Want::InitResponse`].
+    pub fn init(&mut self) -> Vec<u8> {
+        self.rudp.init()
+    }
+
+    /// Second handshake packet, echoing the cookie in the data of the init response (what
+    /// [`Link::answer`] returned for [`Want::InitResponse`]).
+    pub fn cookie(&mut self, init_response: &[u8]) -> Result<Vec<u8>, FrameTooLong> {
+        let cookie = Frame { kind: kind::INIT_RESPONSE, data: init_response }.cookie().unwrap_or(&[]);
+        self.rudp.cookie(cookie)
+    }
+
+    /// A session message carrying `request` (an HTTP request), acknowledging the console's
+    /// last counter.
+    pub fn request(&mut self, request: &[u8]) -> Result<Vec<u8>, FrameTooLong> {
+        self.rudp.session(self.remote_counter, request)
+    }
+
+    /// Acknowledges the console's last counter. Does not use up one of ours.
+    pub fn ack(&self) -> Vec<u8> {
+        self.rudp.ack(self.remote_counter)
+    }
+
+    /// The data of the first frame of `datagram` that is the wanted answer, or None for
+    /// anything else (a late hole-punch probe, a stray ack). The cookie and session answers
+    /// also move the console's counter on.
+    pub fn answer(&mut self, datagram: &[u8], want: Want) -> Option<Vec<u8>> {
+        let frame = find(datagram, want)?;
+        if matches!(want, Want::CookieResponse | Want::CtrlMessage) {
+            self.remote_counter = frame.next_counter().unwrap_or(self.remote_counter);
+        }
+        Some(frame.data.to_vec())
     }
 }
 
@@ -573,6 +604,41 @@ mod tests {
         assert!(find(&frame(kind::FINISH, &[0]), Want::Finish).is_some());
     }
 
+    #[test]
+    fn handshake_packets_are_the_builders_and_ack_with_the_console_counter() {
+        let mut l = Link::new(rudp());
+        let mut r = rudp();
+        assert_eq!(l.init(), r.init());
+        let init = frame(kind::INIT_RESPONSE, &[0x40, 0x00, 1, 2, 3, 4, 5, 6, 0xAA, 0xBB, 0xCC, 0xDD]);
+        // The init answer hands back the data the cookie request needs, and moves no counter.
+        let data = l.answer(&init, Want::InitResponse).unwrap();
+        assert_eq!(l.remote_counter, 0);
+        assert_eq!(l.cookie(&data).unwrap(), r.cookie(&[0xAA, 0xBB, 0xCC, 0xDD]).unwrap());
+        // The cookie answer carries the console's counter; the next packets acknowledge it.
+        let cookie = frame(kind::COOKIE_RESPONSE, &[0x40, 0x01]);
+        assert!(l.answer(&cookie, Want::CookieResponse).is_some());
+        assert_eq!(l.remote_counter, 0x4002);
+        assert_eq!(l.request(b"hi").unwrap(), r.session(0x4002, b"hi").unwrap());
+        assert_eq!(l.ack(), r.ack(0x4002));
+        assert_eq!(l.ack(), l.ack(), "an ack uses no counter");
+    }
+
+    #[test]
+    fn answer_skips_other_frames_and_keeps_the_counter_for_them() {
+        let mut l = Link::new(rudp());
+        l.remote_counter = 7;
+        assert_eq!(l.answer(&console_ack(1), Want::CtrlMessage), None);
+        assert_eq!(l.answer(&frame(kind::COOKIE_RESPONSE, &[0x40]), Want::CookieResponse), None, "too short");
+        assert_eq!(l.remote_counter, 7);
+        let mut packet = console_ack(1);
+        packet.extend_from_slice(&frame(kind::CTRL_MESSAGE, &[0x00, 0x41, b'O', b'K']));
+        assert_eq!(l.answer(&packet, Want::CtrlMessage), Some(vec![0x00, 0x41, b'O', b'K']));
+        assert_eq!(l.remote_counter, 0x42);
+        // A finish frame ends the exchange; its counter is not needed.
+        assert!(l.answer(&frame(kind::FINISH, &[0x50, 0x02]), Want::Finish).is_some());
+        assert_eq!(l.remote_counter, 0x42);
+    }
+
     fn link() -> (Link, Instant) {
         (Link::new(rudp()), Instant::now())
     }
@@ -657,7 +723,7 @@ mod tests {
         // 0x02: counter, then the message. Carries no ack for us.
         let r = l.receive(&frame(kind::CTRL_MESSAGE, &[&[0x10, 0x00][..], &msg].concat()));
         assert_eq!(r.ctrl, msg);
-        assert_eq!(r.send, [l.rudp().ack(0x1001)]);
+        assert_eq!(r.send, [l.rudp.ack(0x1001)]);
         assert_eq!(l.unacked(), 1);
 
         // 0x26: counter, our acked counter, 2 more bytes, then the message.
@@ -698,7 +764,7 @@ mod tests {
         assert_eq!(l.unacked(), 0);
         assert_eq!(r.ctrl, [a, b].concat());
         // One ack for the datagram, with the first frame's counter + 1 (0x4000 + 1).
-        assert_eq!(r.send, [l.rudp().ack(0x4001)]);
+        assert_eq!(r.send, [l.rudp.ack(0x4001)]);
         assert!(!r.finished);
     }
 

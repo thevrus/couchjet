@@ -9,7 +9,7 @@
 //! yet checked against a console.
 
 use rp_proto::ctrl::{self, msg};
-use rp_proto::rudp::{self, Frame, Link, Rudp, Want};
+use rp_proto::rudp::{self, Link, Rudp, Want};
 use std::io::{self, Read, Write};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
@@ -20,8 +20,6 @@ const DATAGRAM_MAX: usize = 1500;
 pub struct RudpChannel {
     sock: UdpSocket,
     link: Link,
-    /// The console's counter to acknowledge next.
-    remote_counter: u16,
     read_timeout: Option<Duration>,
     /// Control bytes received and not yet read.
     pending: Vec<u8>,
@@ -42,7 +40,6 @@ impl RudpChannel {
         RudpChannel {
             sock,
             link: Link::new(Rudp::new(random_counter, random_tag)),
-            remote_counter: 0,
             read_timeout: None,
             pending: Vec::new(),
             finished: false,
@@ -53,15 +50,15 @@ impl RudpChannel {
 
     /// Sends what `build` makes and waits for the wanted answer, building and sending again
     /// (with a new counter) after each [`rudp::EXPECT_TIMEOUT`] of silence.
-    /// Returns the answer's data and the console's next counter.
+    /// Returns the answer's data.
     fn expect(
         &mut self,
         want: Want,
-        mut build: impl FnMut(&mut Rudp) -> Result<Vec<u8>, rudp::FrameTooLong>,
-    ) -> io::Result<(Vec<u8>, u16)> {
+        mut build: impl FnMut(&mut Link) -> Result<Vec<u8>, rudp::FrameTooLong>,
+    ) -> io::Result<Vec<u8>> {
         let mut buf = [0u8; DATAGRAM_MAX];
         for _ in 0..rudp::EXPECT_TRIES {
-            let packet = build(self.link.rudp()).map_err(too_long)?;
+            let packet = build(&mut self.link).map_err(too_long)?;
             self.sock.send(&packet)?;
             let deadline = Instant::now() + rudp::EXPECT_TIMEOUT;
             loop {
@@ -73,9 +70,8 @@ impl RudpChannel {
                 match self.sock.recv(&mut buf) {
                     Ok(n) => {
                         // Anything else (a late hole-punch probe, a stray ack) is skipped.
-                        if let Some(frame) = rudp::find(&buf[..n], want) {
-                            let next = frame.next_counter().unwrap_or(self.remote_counter);
-                            return Ok((frame.data.to_vec(), next));
+                        if let Some(data) = self.link.answer(&buf[..n], want) {
+                            return Ok(data);
                         }
                     }
                     Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => break,
@@ -88,19 +84,15 @@ impl RudpChannel {
 
     /// The INIT and COOKIE exchange that opens each request.
     pub fn handshake(&mut self) -> io::Result<()> {
-        let (init, _) = self.expect(Want::InitResponse, |r| Ok(r.init()))?;
-        let cookie = Frame { kind: rudp::kind::INIT_RESPONSE, data: &init }.cookie().unwrap_or(&[]).to_vec();
-        let (_, next) = self.expect(Want::CookieResponse, |r| r.cookie(&cookie))?;
-        self.remote_counter = next;
+        let init = self.expect(Want::InitResponse, |l| Ok(l.init()))?;
+        self.expect(Want::CookieResponse, |l| l.cookie(&init))?;
         Ok(())
     }
 
     /// Sends an HTTP request as a session message and returns the response, which the console
     /// sends whole in one datagram.
     pub fn request(&mut self, request: &[u8]) -> io::Result<Vec<u8>> {
-        let remote = self.remote_counter;
-        let (data, next) = self.expect(Want::CtrlMessage, |r| r.session(remote, request))?;
-        self.remote_counter = next;
+        let data = self.expect(Want::CtrlMessage, |l| l.request(request))?;
         let response = data.get(2..).unwrap_or(&[]).to_vec();
         if response.is_empty() {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "empty RUDP response"));
@@ -111,14 +103,12 @@ impl RudpChannel {
     /// Closes a one-shot exchange (registration, the session request): acknowledge the
     /// response and wait for the console's goodbye. If none comes, it carries on.
     pub fn finish(&mut self) {
-        let remote = self.remote_counter;
-        let _ = self.expect(Want::Finish, |r| Ok(r.ack(remote)));
+        let _ = self.expect(Want::Finish, |l| Ok(l.ack()));
     }
 
     /// After the control request's response: acknowledge it; the channel stays open
     pub fn ack(&mut self) -> io::Result<()> {
-        let packet = self.link.rudp().ack(self.remote_counter);
-        self.sock.send(&packet).map(drop)
+        self.sock.send(&self.link.ack()).map(drop)
     }
 
     /// Tells the console to move to the stream connection; `nonce` is 16 random bytes. The

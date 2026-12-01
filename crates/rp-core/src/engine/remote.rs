@@ -202,7 +202,7 @@ fn open_on(cx: &Ctx<'_>, state: &mut State, codec: ProtoCodec) -> Result<(Target
     let rpcrypt = session::init_rpcrypt(target, &nonce, &keys.rp_key).map_err(|e| other(e.to_string()))?;
 
     thread::sleep(session::CTRL_CONNECT_DELAY);
-    let mut ctrl = Ctrl::new(
+    let mut ctrl = Ctrl::new_remote(
         CtrlConfig {
             target,
             host,
@@ -213,8 +213,8 @@ fn open_on(cx: &Ctx<'_>, state: &mut State, codec: ProtoCodec) -> Result<(Target
             enable_keyboard: false,
         },
         rpcrypt.clone(),
+        port,
     );
-    ctrl.set_remote(port);
     let request = ctrl.connect_request().map_err(|e| other(e.to_string()))?;
     if stopped() {
         return Err(Fail::Stopped);
@@ -397,7 +397,7 @@ mod tests {
 
     /// Control as it stands once the console answered the request with 200.
     fn logged_in_ctrl(sock: UdpSocket) -> (Ctrl, RudpChannel) {
-        let mut ctrl = Ctrl::new(
+        let mut ctrl = Ctrl::new_remote(
             CtrlConfig {
                 target: Target::Ps5_1,
                 host: "127.0.0.1".into(),
@@ -408,8 +408,8 @@ mod tests {
                 enable_keyboard: false,
             },
             crypt(),
+            50123,
         );
-        ctrl.set_remote(50123);
         ctrl.connect_request().unwrap();
         ctrl.feed(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
         (ctrl, RudpChannel::new(sock, 1, 0))

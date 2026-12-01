@@ -260,6 +260,18 @@ pub fn parse_session_id(payload: &[u8]) -> Option<String> {
 
 impl Ctrl {
     pub fn new(cfg: CtrlConfig, rpcrypt: RpCrypt) -> Self {
+        Self::with_remote_port(cfg, rpcrypt, None)
+    }
+
+    /// The console is reached through PSN: the request names `port` (the one the hole was
+    /// punched to) and the counters follow the RUDP rules. The caller carries the bytes over
+    /// RUDP: the [`Ctrl::connect_request`] as a session message, then each message of
+    /// [`Ctrl::take_outgoing`] as its own frame.
+    pub fn new_remote(cfg: CtrlConfig, rpcrypt: RpCrypt, port: u16) -> Self {
+        Self::with_remote_port(cfg, rpcrypt, Some(port))
+    }
+
+    fn with_remote_port(cfg: CtrlConfig, rpcrypt: RpCrypt, remote_port: Option<u16>) -> Self {
         Self {
             cfg,
             rpcrypt,
@@ -272,7 +284,7 @@ impl Ctrl {
             login_pin_requested: false,
             cant_display_a: false,
             cant_display_b: false,
-            remote_port: None,
+            remote_port,
             last_encrypted: None,
         }
     }
@@ -352,14 +364,6 @@ impl Ctrl {
         }
         self.state = State::AwaitResponse;
         Ok(req.into_bytes())
-    }
-
-    /// The console is reached through PSN: the request names `port` (the one the hole was
-    /// punched to) and the counters follow the RUDP rules. Call before
-    /// [`Ctrl::connect_request`]. The caller carries the bytes over RUDP: the request as a
-    /// session message, then each message of [`Ctrl::take_outgoing`] as its own frame.
-    pub fn set_remote(&mut self, port: u16) {
-        self.remote_port = Some(port);
     }
 
     /// An unasked heartbeat reply. Over RUDP send one every
@@ -667,8 +671,7 @@ mod tests {
         let rp = crypt();
         let mut lan = Ctrl::new(cfg(Target::Ps5_1), rp.clone());
         let lan_req = String::from_utf8(lan.connect_request().unwrap()).unwrap();
-        let mut c = Ctrl::new(cfg(Target::Ps5_1), rp.clone());
-        c.set_remote(50123);
+        let mut c = Ctrl::new_remote(cfg(Target::Ps5_1), rp.clone(), 50123);
         let req = String::from_utf8(c.connect_request().unwrap()).unwrap();
         assert_eq!(req, lan_req.replace("Host: 10.0.0.2:9295", "Host: 10.0.0.2:50123"));
         assert_eq!(c.counter_local, 6, "a PS5 skips one counter after the request");

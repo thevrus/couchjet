@@ -111,15 +111,6 @@ pub fn bright_ambassador(
     }
 }
 
-/// Aeropause for targets before PS4 10.
-pub fn aeropause_ps4_pre10(ambassador: &Key) -> Key {
-    let mut out = [0u8; KEY_SIZE];
-    for i in 0..KEY_SIZE {
-        out[i] = ambassador[i].wrapping_sub(i as u8).wrapping_sub(0x29) ^ ECHO_B[i];
-    }
-    out
-}
-
 /// Column `off` of one of the 16 x 0x20 key tables the `>= Ps4_10` targets use. Errors as the
 /// callers document: an older target, or `off` outside the table.
 fn table_key(target: Target, ps5: &'static [u8], ps4: &'static [u8], off: usize) -> Result<Key, RpCryptError> {
@@ -130,21 +121,34 @@ fn table_key(target: Target, ps5: &'static [u8], ps4: &'static [u8], off: usize)
     Ok(std::array::from_fn(|i| table[i * 0x20 + off]))
 }
 
-/// Aeropause, `target >= Ps4_10` only.
-/// `key_1_off` must be `< 0x20`; larger values are an error.
-pub fn aeropause(target: Target, key_1_off: usize, ambassador: &Key) -> Result<Key, RpCryptError> {
-    let keys = table_key(target, &PS5_KEYS_1, &PS4_KEYS_1, key_1_off)?;
-    let wurzelbert = if target.is_ps5() { 0xd3u8 } else { 0x29u8 };
-    Ok(std::array::from_fn(|i| (ambassador[i] ^ keys[i]).wrapping_add(wurzelbert).wrapping_add(i as u8)))
-}
+impl RpCrypt {
+    /// Aeropause for targets before PS4 10, from this crypt's ambassador.
+    pub fn aeropause_ps4_pre10(&self) -> Key {
+        let mut out = [0u8; KEY_SIZE];
+        for i in 0..KEY_SIZE {
+            out[i] = self.ambassador[i].wrapping_sub(i as u8).wrapping_sub(0x29) ^ ECHO_B[i];
+        }
+        out
+    }
 
-/// The aeropause for registration through
-/// PSN. Its key tables are byte-for-byte the ones `aeropause` uses; only the mixing differs.
-pub fn aeropause_psn(target: Target, key_1_off: usize, ambassador: &Key) -> Result<Key, RpCryptError> {
-    let keys = table_key(target, &PS5_KEYS_1, &PS4_KEYS_1, key_1_off)?;
-    // 0xd7 is `-0x29` as a byte.
-    let wurzelbert = if target.is_ps5() { 0x2bu8 } else { 0xd7u8 };
-    Ok(std::array::from_fn(|i| ambassador[i].wrapping_sub(i as u8).wrapping_add(wurzelbert) ^ keys[i]))
+    /// Aeropause, `target >= Ps4_10` only. `key_1_off` must be `< 0x20`; larger values are an
+    /// error.
+    pub fn aeropause(&self, key_1_off: usize) -> Result<Key, RpCryptError> {
+        let keys = table_key(self.target, &PS5_KEYS_1, &PS4_KEYS_1, key_1_off)?;
+        let wurzelbert = if self.target.is_ps5() { 0xd3u8 } else { 0x29u8 };
+        let ambassador = &self.ambassador;
+        Ok(std::array::from_fn(|i| (ambassador[i] ^ keys[i]).wrapping_add(wurzelbert).wrapping_add(i as u8)))
+    }
+
+    /// The aeropause for registration through PSN. Its key tables are byte-for-byte the ones
+    /// `aeropause` uses; only the mixing differs.
+    pub fn aeropause_psn(&self, key_1_off: usize) -> Result<Key, RpCryptError> {
+        let keys = table_key(self.target, &PS5_KEYS_1, &PS4_KEYS_1, key_1_off)?;
+        // 0xd7 is `-0x29` as a byte.
+        let wurzelbert = if self.target.is_ps5() { 0x2bu8 } else { 0xd7u8 };
+        let ambassador = &self.ambassador;
+        Ok(std::array::from_fn(|i| ambassador[i].wrapping_sub(i as u8).wrapping_add(wurzelbert) ^ keys[i]))
+    }
 }
 
 fn xor_pin_be(dst: &mut [u8], pin: u32) {
@@ -216,10 +220,6 @@ impl RpCrypt {
 
     pub fn bright(&self) -> &Key {
         &self.bright
-    }
-
-    pub fn ambassador(&self) -> &Key {
-        &self.ambassador
     }
 
     /// The HMAC key. Note `Ps5Unknown` uses the PS4 key.
@@ -414,7 +414,7 @@ mod tests {
             Err(RpCryptError::InvalidData)
         );
         assert_eq!(
-            aeropause(Target::Ps5_1, 0x20, &BRIGHT_AMBASSADOR),
+            RpCrypt::init_regist(Target::Ps5_1, &BRIGHT_AMBASSADOR, 0, 0).unwrap().aeropause(0x20),
             Err(RpCryptError::InvalidData)
         );
     }
@@ -426,7 +426,7 @@ mod tests {
         let (custom, data1, data2) = ([0x11u8; 16], [0x22u8; 16], [0x33u8; 16]);
         for target in [Target::Ps5_1, Target::Ps4_10] {
             let c = RpCrypt::init_regist_psn(target, &BRIGHT_AMBASSADOR, 0x1e, &custom, &data1, &data2).unwrap();
-            assert_eq!(c.ambassador(), &BRIGHT_AMBASSADOR);
+            assert_eq!(c.ambassador, BRIGHT_AMBASSADOR);
             let table = RpCrypt::init_regist(target, &BRIGHT_AMBASSADOR, 0x1e, 0).unwrap();
             let mut mixed: Key = std::array::from_fn(|i| c.bright()[i] ^ table.bright()[i]);
             RpCrypt { target, bright: data1, ambassador: data2 }.decrypt(0, &mut mixed);
@@ -439,15 +439,19 @@ mod tests {
     #[test]
     fn aeropause_psn_mixes_before_the_table_xor() {
         let a = BRIGHT_AMBASSADOR;
-        let ps5 = aeropause_psn(Target::Ps5_1, 3, &a).unwrap();
-        let ps4 = aeropause_psn(Target::Ps4_10, 3, &a).unwrap();
+        let crypt = |t| RpCrypt::init_regist(t, &a, 0, 0).unwrap();
+        let ps5 = crypt(Target::Ps5_1).aeropause_psn(3).unwrap();
+        let ps4 = crypt(Target::Ps4_10).aeropause_psn(3).unwrap();
         for i in 0..KEY_SIZE {
             assert_eq!(ps5[i] ^ PS5_KEYS_1[i * 0x20 + 3], a[i].wrapping_sub(i as u8).wrapping_add(0x2b));
             assert_eq!(ps4[i] ^ PS4_KEYS_1[i * 0x20 + 3], a[i].wrapping_sub(i as u8).wrapping_sub(0x29));
         }
-        assert_ne!(ps5, aeropause(Target::Ps5_1, 3, &a).unwrap());
-        assert_eq!(aeropause_psn(Target::Ps5_1, 0x20, &a), Err(RpCryptError::InvalidData));
-        assert_eq!(aeropause_psn(Target::Ps4_9, 0, &a), Err(RpCryptError::InvalidData));
+        assert_ne!(ps5, crypt(Target::Ps5_1).aeropause(3).unwrap());
+        assert_eq!(crypt(Target::Ps5_1).aeropause_psn(0x20), Err(RpCryptError::InvalidData));
+        // Targets before PS4 10 have no table; the crypt is built directly as `regist` does.
+        let old = RpCrypt { target: Target::Ps4_9, bright: a, ambassador: a };
+        assert_eq!(old.aeropause_psn(0), Err(RpCryptError::InvalidData));
+        assert_eq!(old.aeropause(0), Err(RpCryptError::InvalidData));
     }
 
     fn check(f: impl Fn(&RpCrypt, &mut [u8]), input: &[u8], expected: &[u8]) {
