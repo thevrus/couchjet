@@ -151,6 +151,8 @@ struct Meter {
     total: Counters,
     idr_requests: u64,
     asm_skipped: u64,
+    /// `set_read_timeout` calls on the stream socket (see [`ReadTimeout`]).
+    timeout_sets: u64,
     rtt_us: Option<u64>,
     prev_half_sink: SinkStats,
     half_start: Option<Instant>,
@@ -203,6 +205,7 @@ impl Meter {
             dropped_gated: sh.dropped_gated.load(Ordering::Relaxed),
             idr_requests: self.idr_requests,
             assembler_skipped_waiting_idr: self.asm_skipped,
+            timeout_sets: self.timeout_sets,
             first_presented_ms: sh.first_presented_ms(),
             first_decoded_ms: sh.first_decoded_ms(),
             last,
@@ -921,6 +924,26 @@ impl AvAudio {
     }
 }
 
+/// The stream socket's read timeout, set only when the wanted one changes. Rounded down to
+/// whole milliseconds so a recv-paced loop mostly reuses it: one syscall per datagram (the
+/// recv) instead of two. Waking early is harmless; the loop re-checks its timers.
+#[derive(Default)]
+struct ReadTimeout(Option<Duration>);
+
+impl ReadTimeout {
+    const FLOOR_US: u64 = 200;
+
+    /// The timeout to set for a wait of `wait_us`, or None if the socket already has it.
+    fn update(&mut self, wait_us: u64) -> Option<Duration> {
+        let d = Duration::from_micros((wait_us / 1000 * 1000).max(Self::FLOOR_US));
+        if self.0 == Some(d) {
+            return None;
+        }
+        self.0 = Some(d);
+        Some(d)
+    }
+}
+
 /// The rx side: socket + everything AV packets touch. Doubles as the Takion sink.
 struct Rx<'a> {
     sock: UdpSocket,
@@ -1232,6 +1255,7 @@ fn stream(
     let mut last_rx_us = 0;
     // The socket itself failed: nothing more can be sent on it.
     let mut sock_failed = false;
+    let mut read_timeout = ReadTimeout::default();
 
     // Every exit sets `result` and breaks, never `?` or `return`: the teardown after the loop
     // must run, or the console keeps our session and answers the reconnect with Busy.
@@ -1370,10 +1394,13 @@ fn stream(
         if connected && inner.mic_open.load(Ordering::Relaxed) {
             wake = wake.min(t + 5_000);
         }
-        let wait = wake.saturating_sub(now()).clamp(200, 100_000);
-        if let Err(e) = rx.sock.set_read_timeout(Some(Duration::from_micros(wait))) {
-            result = Err(other(e.to_string()));
-            break;
+        let wait = wake.saturating_sub(now()).clamp(ReadTimeout::FLOOR_US, 100_000);
+        if let Some(d) = read_timeout.update(wait) {
+            rx.out.meter.timeout_sets += 1;
+            if let Err(e) = rx.sock.set_read_timeout(Some(d)) {
+                result = Err(other(e.to_string()));
+                break;
+            }
         }
         let got = rx.sock.recv(&mut buf);
         match got {
@@ -1538,6 +1565,21 @@ fn stream(
 mod tests {
     use std::sync::Mutex;
     use super::*;
+
+    #[test]
+    fn read_timeout_rounds_down_to_ms_and_is_set_only_on_change() {
+        let mut rt = ReadTimeout::default();
+        let us = Duration::from_micros;
+        // First call always sets; sub-ms waits wake at the floor.
+        assert_eq!(rt.update(200), Some(us(200)));
+        assert_eq!(rt.update(999), None);
+        assert_eq!(rt.update(1_000), Some(us(1_000)));
+        assert_eq!(rt.update(1_999), None);
+        assert_eq!(rt.update(4_700), Some(us(4_000)));
+        assert_eq!(rt.update(4_001), None);
+        assert_eq!(rt.update(100_000), Some(us(100_000)));
+        assert_eq!(rt.update(3_000), Some(us(3_000)));
+    }
 
     /// One audio or haptics packet: a single 120-byte unit, no FEC.
     fn pkt(frame_index: u16, haptics: bool, amp: i16) -> (AvHeader, Vec<u8>) {

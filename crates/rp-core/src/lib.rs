@@ -220,6 +220,8 @@ pub struct Report {
     pub dropped_gated: u64,
     pub idr_requests: u64,
     pub assembler_skipped_waiting_idr: u64,
+    /// Read-timeout changes on the stream socket (each one a syscall next to the recv).
+    pub timeout_sets: u64,
     /// Stream connected -> first frame presented / decoded (headless sinks only decode).
     pub first_presented_ms: Option<f64>,
     pub first_decoded_ms: Option<f64>,
