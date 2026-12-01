@@ -15,7 +15,7 @@
 //!
 //! Not yet checked against a console.
 
-use super::{Ctx, Fail, LOGIN_POLL, LoginLimits, attempt, ctrl_login, other, random};
+use super::{Ctx, Fail, LOGIN_POLL, LoginLimits, attempt, ctrl_login, fatal, other, random};
 use crate::probe::Probe;
 use crate::rudp_channel::RudpChannel;
 use crate::{Codec, Inner, SessionError, SessionEvent};
@@ -120,7 +120,7 @@ pub(super) fn session(cx: &mut Ctx<'_>) -> Result<(), SessionError> {
     match attempt(cx, level, codec, false) {
         Ok(()) | Err(Fail::Stopped) => Ok(()),
         Err(Fail::Err(e)) => Err(e),
-        Err(Fail::Rejected(e)) => Err(SessionError::Other(e)),
+        Err(Fail::Rejected(e) | Fail::Fatal(e)) => Err(SessionError::Other(e)),
         Err(Fail::NoVideo) => Err(SessionError::Other("no video from the console".into())),
         // Neither is raised on a PSN session.
         Err(Fail::StepDown | Fail::NewPicture) => Err(SessionError::ConnectionLost),
@@ -138,7 +138,7 @@ fn io_fail(what: &str, e: io::Error) -> Fail {
 /// Registration, session request and control login over RUDP, the second hole punch and the
 /// switch to it. The bool: the console asked for the passcode during login.
 pub(super) fn open(cx: &mut Ctx<'_>, codec: ProtoCodec) -> Result<(Target, RpCrypt, Ctrl, RudpChannel, bool), Fail> {
-    let mut state = cx.remote.take().ok_or_else(|| other("not a PSN session"))?;
+    let mut state = cx.remote.take().ok_or_else(|| fatal("not a PSN session"))?;
     let opened = open_on(cx, &mut state, codec);
     cx.remote = Some(state);
     opened
@@ -146,7 +146,7 @@ pub(super) fn open(cx: &mut Ctx<'_>, codec: ProtoCodec) -> Result<(Target, RpCry
 
 fn open_on(cx: &Ctx<'_>, state: &mut State, codec: ProtoCodec) -> Result<(Target, RpCrypt, Ctrl, RudpChannel, bool), Fail> {
     if !std::mem::take(&mut state.fresh) {
-        return Err(other("the PSN connection was already used"));
+        return Err(fatal("the PSN connection was already used"));
     }
     let link = &mut state.link;
     let stopped = || cx.inner.stop.load(Ordering::SeqCst);
@@ -177,7 +177,7 @@ fn open_on(cx: &Ctx<'_>, state: &mut State, codec: ProtoCodec) -> Result<(Target
         if stopped() {
             return Err(Fail::Stopped);
         }
-        let request = session::init_request_at(target, &host, port, &keys.rp_regist_key).map_err(|e| other(e.to_string()))?;
+        let request = session::init_request_at(target, &host, port, &keys.rp_regist_key).map_err(|e| fatal(e.to_string()))?;
         channel.handshake().map_err(|e| io_fail("session", e))?;
         let response = channel.request(&request).map_err(|e| io_fail("session", e))?;
         let result = session::parse_init_response(&response, target)
@@ -201,7 +201,7 @@ fn open_on(cx: &Ctx<'_>, state: &mut State, codec: ProtoCodec) -> Result<(Target
         }
     }
     let nonce = nonce.ok_or_else(|| other("session init: too many version mismatches"))?;
-    let rpcrypt = session::init_rpcrypt(target, &nonce, &keys.rp_key).map_err(|e| other(e.to_string()))?;
+    let rpcrypt = session::init_rpcrypt(target, &nonce, &keys.rp_key).map_err(|e| fatal(e.to_string()))?;
 
     thread::sleep(session::CTRL_CONNECT_DELAY);
     let mut ctrl = Ctrl::new_remote(
@@ -217,7 +217,7 @@ fn open_on(cx: &Ctx<'_>, state: &mut State, codec: ProtoCodec) -> Result<(Target
         rpcrypt.clone(),
         port,
     );
-    let request = ctrl.connect_request().map_err(|e| other(e.to_string()))?;
+    let request = ctrl.connect_request().map_err(|e| fatal(e.to_string()))?;
     if stopped() {
         return Err(Fail::Stopped);
     }

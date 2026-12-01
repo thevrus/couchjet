@@ -99,6 +99,10 @@ enum Fail {
     /// A restart or reconnect met the console's passcode request: nobody is there to answer it
     /// mid-game, so the session ends and the person connects again.
     Passcode,
+    /// A local failure no retry in this session can change: our own encoding or setup broke on
+    /// the session's fixed inputs (OS resources such as fds can free up, so those stay `other`). Ends the session at once with [`SessionError::Other`], the same
+    /// error the person saw before this kind existed; only the reconnect retries stop.
+    Fatal(String),
     Err(SessionError),
 }
 
@@ -113,20 +117,26 @@ impl Fail {
     fn why(&self) -> String {
         match self {
             Fail::Err(e) => e.to_string(),
-            Fail::Rejected(e) => e.clone(),
+            Fail::Rejected(e) | Fail::Fatal(e) => e.clone(),
             Fail::NoVideo => "no video within 3 s".into(),
             Fail::Stopped | Fail::StepDown | Fail::NewPicture | Fail::Passcode => "ended early".into(),
         }
     }
 }
 
+/// A failure the console or the network may not repeat: the reconnect budget may retry it.
 fn other(s: impl Into<String>) -> Fail {
     Fail::Err(SessionError::Other(s.into()))
 }
 
+/// A failure no retry in this session can change; see [`Fail::Fatal`].
+fn fatal(s: impl Into<String>) -> Fail {
+    Fail::Fatal(s.into())
+}
+
 fn random<const N: usize>() -> Result<[u8; N], Fail> {
     let mut b = [0u8; N];
-    getrandom::fill(&mut b).map_err(|e| other(format!("random: {e}")))?;
+    getrandom::fill(&mut b).map_err(|e| fatal(format!("random: {e}")))?;
     Ok(b)
 }
 
@@ -417,7 +427,7 @@ fn session(cx: &mut Ctx<'_>) -> Result<(), SessionError> {
         Ok(h) => h,
         Err(Fail::Stopped) => return Ok(()),
         Err(Fail::Err(e)) => return Err(e),
-        Err(Fail::Rejected(e)) => return Err(SessionError::Other(e)),
+        Err(Fail::Rejected(e) | Fail::Fatal(e)) => return Err(SessionError::Other(e)),
         Err(Fail::NoVideo) => return Err(SessionError::Other("no video".into())),
         Err(Fail::StepDown | Fail::NewPicture | Fail::Passcode) => unreachable!("reach() never returns these"),
     };
@@ -622,7 +632,7 @@ fn open_session(cx: &Ctx<'_>, codec: ProtoCodec) -> Result<(Target, RpCrypt, Ctr
             return Err(Fail::Stopped);
         }
         tries += 1;
-        let req = session::init_request(target, &host_str, &cx.cfg.regist_key).map_err(|e| other(e.to_string()))?;
+        let req = session::init_request(target, &host_str, &cx.cfg.regist_key).map_err(|e| fatal(e.to_string()))?;
         match http_exchange(addr, &req, target)? {
             InitResult::Ok { nonce: n, .. } => {
                 log!(cx.v, "session init ok (target {target:?})");
@@ -651,7 +661,7 @@ fn open_session(cx: &Ctx<'_>, codec: ProtoCodec) -> Result<(Target, RpCrypt, Ctr
         }
     }
     let nonce = nonce.ok_or_else(|| other("session init: too many version mismatches"))?;
-    let rpcrypt = session::init_rpcrypt(target, &nonce, &cx.cfg.rp_key).map_err(|e| other(e.to_string()))?;
+    let rpcrypt = session::init_rpcrypt(target, &nonce, &cx.cfg.rp_key).map_err(|e| fatal(e.to_string()))?;
 
     thread::sleep(session::CTRL_CONNECT_DELAY);
     let did = session::make_did(&random()?);
@@ -669,7 +679,7 @@ fn open_session(cx: &Ctx<'_>, codec: ProtoCodec) -> Result<(Target, RpCrypt, Ctr
         },
         rpcrypt.clone(),
     );
-    let req = ctrl.connect_request().map_err(|e| other(e.to_string()))?;
+    let req = ctrl.connect_request().map_err(|e| fatal(e.to_string()))?;
     if cx.inner.stop.load(Ordering::SeqCst) {
         return Err(Fail::Stopped);
     }
@@ -1285,7 +1295,7 @@ fn stream(
     let takion_version = stream::takion_version(target);
     // Owned by this (receive) thread; the input thread gets a `feedback_tx` handle.
     let mut takion: Takion<GkCrypt> = Takion::new(TakionConfig::new(u32::from_le_bytes(tag) | 1, takion_version as u8))
-        .map_err(|e| other(format!("takion: {e}")))?;
+        .map_err(|e| fatal(format!("takion: {e}")))?;
     let feedback_version = if target.is_ps5() || takion_version > 9 { StateVersion::V12 } else { StateVersion::V9 };
 
     let t0 = Instant::now();
@@ -1511,7 +1521,7 @@ fn stream(
                 match p {
                     Pending::Connected => {
                         log!(v, "takion connected; sending BIG");
-                        let big = try_break!(result, 'outer, hs.start().map_err(|e| other(e.to_string())));
+                        let big = try_break!(result, 'outer, hs.start().map_err(|e| fatal(e.to_string())));
                         try_break!(
                             result,
                             'outer,
@@ -1648,6 +1658,23 @@ mod tests {
     use std::sync::{Mutex, mpsc};
     use std::io::Read;
     use super::*;
+
+    /// What `fatal` marks hangs on the target alone, not on the nonce or tag. The target can come
+    /// from the console's version answer, but only as a known target, so a retry meets the same result.
+    #[test]
+    fn fatal_encoding_and_takion_failures_hang_on_the_target_alone() {
+        for nonce in [[0u8; 16], [0x5a; 16], [0xff; 16]] {
+            assert!(session::init_rpcrypt(Target::Ps4Unknown, &nonce, &[1; 16]).is_err());
+            assert!(session::init_rpcrypt(Target::Ps5_1, &nonce, &[1; 16]).is_ok());
+        }
+        assert!(session::init_request(Target::Ps5Unknown, "10.0.0.2", &[0; 16]).is_err());
+        for t in [Target::Ps4_8, Target::Ps4_9, Target::Ps4_10, Target::Ps5_1] {
+            assert!(session::init_request(t, "10.0.0.2", &[0; 16]).is_ok(), "{t:?}");
+            for tag in [1, 0xdead_beef] {
+                assert!(Takion::<GkCrypt>::new(TakionConfig::new(tag, stream::takion_version(t) as u8)).is_ok(), "{t:?}");
+            }
+        }
+    }
 
     #[test]
     fn untracked_sends_add_up_across_streams() {

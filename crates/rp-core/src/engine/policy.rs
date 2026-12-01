@@ -161,6 +161,9 @@ impl Policy {
             }
             // Someone else's session took the console: not ours to fight for.
             Err(Fail::Err(SessionError::Busy)) => return Next::End(Err(SessionError::Busy)),
+            // Local, and the same on every try: ends even mid-reconnect, with the error it
+            // always ended with before the stream.
+            Err(Fail::Fatal(e)) => return Next::End(Err(SessionError::Other(e))),
             // A lowered level stays: the drop may have been the same bad link.
             Err(Fail::Err(SessionError::ConnectionLost)) if up_for.is_some() => log!(self.v, "link dropped; reconnecting"),
             // Mid-reconnect, any failure (no route yet, a timed-out handshake) is worth the
@@ -199,6 +202,7 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::{fatal, other};
     use crate::resilience::RECONNECT_WAIT;
 
     const WAIT: Next = Next::Reconnect(RECONNECT_WAIT);
@@ -383,6 +387,29 @@ mod tests {
         let mut p = ps5(&cfg(1080));
         assert_eq!(p.after(lost(), UP, t), WAIT);
         assert!(matches!(p.after(Err(Fail::Passcode), None, t), Next::End(Err(SessionError::Other(m))) if m.contains("passcode")));
+    }
+
+    #[test]
+    fn a_fatal_failure_ends_with_the_error_it_ended_with_before() {
+        // Before any stream an `other` failure already ended the session; `fatal` ends it the same way.
+        let t = Instant::now();
+        let ended = Next::End(Err(SessionError::Other("rpcrypt init: unknown target".into())));
+        assert_eq!(ps5(&cfg(1080)).after(Err(Fail::Err(SessionError::Other("rpcrypt init: unknown target".into()))), None, t), ended);
+        assert_eq!(ps5(&cfg(1080)).after(Err(fatal("rpcrypt init: unknown target")), None, t), ended);
+    }
+
+    #[test]
+    fn mid_reconnect_a_fatal_failure_ends_but_a_transient_one_is_retried() {
+        let t = Instant::now();
+        let mut p = ps5(&cfg(1080));
+        assert_eq!(p.after(lost(), UP, t), WAIT);
+        assert_eq!(p.after(Err(other("ctrl receive: reset")), None, t), WAIT, "transient: another try, as before");
+        assert_eq!(p.after(Err(fatal("random: no entropy")), None, t), Next::End(Err(SessionError::Other("random: no entropy".into()))));
+        // A picture change's restart too.
+        let mut p = ps5(&cfg(1080));
+        assert_eq!(p.after(Err(Fail::NewPicture), UP, t), WAIT);
+        p.set_picture(pic(720, false, false));
+        assert_eq!(p.after(Err(fatal("takion: bad version")), None, t), Next::End(Err(SessionError::Other("takion: bad version".into()))));
     }
 
     #[test]
