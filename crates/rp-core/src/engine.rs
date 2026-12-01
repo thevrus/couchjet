@@ -1339,8 +1339,11 @@ fn stream(
             if pacer.poll(at(t), needed) {
                 rx.out.pending.push(Pending::RequestIdr);
             }
-            // Mic: drain what the app pushed, sealed here on the Takion thread.
-            mic_frames.extend(lock(&inner.mic_q).drain(..));
+            // Mic: drain what the app pushed, sealed here on the Takion thread. Closed, the
+            // queue is empty (muting clears it, pushes are refused), so skip its lock.
+            if inner.mic_open.load(Ordering::Relaxed) {
+                mic_frames.extend(lock(&inner.mic_q).drain(..));
+            }
             for f in mic_frames.drain(..) {
                 if inner.mic_open.load(Ordering::Relaxed)
                     && let Some(p) = cx.packetizer.push(&f)
