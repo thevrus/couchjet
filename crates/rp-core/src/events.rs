@@ -195,7 +195,9 @@ impl EventTx {
             self.q.push_item(item);
             return;
         };
-        flush(p, &mut self.spill);
+        if !self.spill.is_empty() {
+            flush(p, &mut self.spill);
+        }
         let free = p.slots();
         if item.droppable() {
             // As the queue: refused once the event thread is CAPACITY behind.
@@ -216,7 +218,8 @@ impl EventTx {
 
 /// Moves spilled items into the ring while it has room, keeping the last slot free.
 fn flush(p: &mut Producer<Item>, spill: &mut VecDeque<Item>) {
-    while p.slots() > 1
+    while !spill.is_empty()
+        && p.slots() > 1
         && let Some(i) = spill.pop_front()
     {
         let _ = p.push(i);
