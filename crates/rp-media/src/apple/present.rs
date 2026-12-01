@@ -37,21 +37,13 @@ use objc2_quartz_core::{
     CATransaction,
 };
 
+use super::ledger::{self, Asked, Claim, DrawableLedger};
 use super::{Counters, Frame, FrameTimes, Shared, lock};
 use crate::color::YuvToRgb;
 use crate::{ColorSpace, Error, PixelFormat, Result, VideoFormat};
 
-/// Swap-queue depth: one drawable on screen, two that may be on their way there. A presented
-/// drawable stays busy until it reaches the screen, and on a composited window that takes
-/// longer than a 60 fps frame interval (measured 18 to 26 ms), so with two drawables every
-/// frame would have to wait for the one before it. The price of the third is that a frame can
-/// queue behind another in the compositor.
-const DIRECT_DRAWABLES: usize = 3;
-
-/// Swap-queue depth under the display link, which hands out a drawable per refresh.
-const LINK_DRAWABLES: usize = 2;
-
-/// Diagnostic override for the swap-queue depth (`2` or `3`), read once per sink.
+/// Diagnostic override for the swap-queue depth (`2` or `3`, see [`DrawableLedger::depth`]),
+/// read once per sink.
 const MAX_DRAWABLES_ENV: &str = "RP_MEDIA_MAX_DRAWABLES";
 
 /// Present mode override, read once per sink; unset, or any other value, means
@@ -98,24 +90,13 @@ const LINK_POLL: Duration = Duration::from_millis(50);
 const DRAWABLE_WAIT: Duration = Duration::from_millis(4);
 const DRAWABLE_POLL: Duration = Duration::from_micros(250);
 
-/// A `nextDrawable` call slower than this (or one that returns nothing) marks the layer stuck;
-/// a stuck layer is probed again after [`STUCK_PROBE`].
-const DRAWABLE_SLOW: Duration = Duration::from_millis(20);
-const STUCK_PROBE: Duration = Duration::from_millis(250);
-
-/// `stuck_until_us` value for a layer closed by a slow call, and how often the recovery probe
-/// tries it.
-const STUCK_SLOW: u64 = u64::MAX;
+/// How often the recovery probe tries a layer closed by a slow call ([`ledger::SLOW`]).
 const RECOVERY_PROBE: Duration = Duration::from_millis(500);
 
 /// How long a callback that draws may wait for the presenter lock (only `configure` and another
 /// draw ever hold it) before it gives the frame up.
 const LOCK_TRIES: u32 = 20;
 const LOCK_PAUSE: Duration = Duration::from_micros(100);
-
-/// If the "drawable shown" callback has not arrived after this long, assume it never will
-/// (window hidden, display asleep) and stop holding frames back on its account.
-const PRESENT_STALE_US: u64 = 100_000;
 
 /// Mastering range assumed for HDR10. The console sends none of its own: a PS5 Pro's 1080p60
 /// HDR stream carried no SEI at all (NAL types 1, 20, 32, 33 and 34 only; dump of 2026-11-27).
@@ -347,8 +328,8 @@ pub(super) struct Presenter {
 pub(super) struct Flight {
     /// The layer, for taking drawables without the presenter lock.
     layer: Retained<CAMetalLayer>,
-    /// Non-zero while the layer is not handing out drawables: no `nextDrawable` call before this
-    /// time (µs since the sink's epoch). Cleared when a drawable is reported shown.
+    /// Not [`ledger::OPEN`] while the layer is not handing out drawables: no `nextDrawable` call
+    /// before this time (µs since the sink's epoch). Cleared when a drawable is reported shown.
     stuck_until_us: AtomicU64,
     /// A recovery probe thread is running.
     probing: AtomicBool,
@@ -358,9 +339,7 @@ pub(super) struct Flight {
     pub(super) probes: AtomicU64,
     /// Probes that got a drawable and re-opened the layer ([`SinkStats::layer_recoveries`]).
     pub(super) recoveries: AtomicU64,
-    /// Drawables that may be on their way to the screen at once: all but one.
-    busy: u32,
-    pending: Mutex<Pending>,
+    ledger: Mutex<DrawableLedger>,
     /// Decode-complete time of the frame in each recent drawable, by `drawableID % 8`.
     decoded_at: [AtomicU64; 8],
     /// When a drawable last reached the screen: the bits of an `f64`, seconds on the
@@ -373,14 +352,6 @@ pub(super) struct Flight {
 unsafe impl Send for Flight {}
 // SAFETY: as above.
 unsafe impl Sync for Flight {}
-
-#[derive(Default)]
-struct Pending {
-    /// Drawables claimed for a frame and not yet reported shown.
-    count: u32,
-    /// When a drawable was last claimed or shown, µs since the sink's epoch.
-    since_us: u64,
-}
 
 impl Presenter {
     /// The event to signal for a picture handed over before the GPU has finished it.
@@ -448,13 +419,8 @@ impl Presenter {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         layer.setDevice(Some(&device));
-        let max_drawables = env_parse::<usize>(MAX_DRAWABLES_ENV)
-            .filter(|n| (2..=3).contains(n))
-            .unwrap_or(if display_link {
-                LINK_DRAWABLES
-            } else {
-                DIRECT_DRAWABLES
-            });
+        let max_drawables =
+            DrawableLedger::depth(env_parse::<usize>(MAX_DRAWABLES_ENV), display_link);
         layer.setMaximumDrawableCount(max_drawables);
         layer.setFramebufferOnly(true);
         layer.setPresentsWithTransaction(false);
@@ -472,11 +438,10 @@ impl Presenter {
 
         let flight = Arc::new(Flight {
             layer: layer.clone(),
-            busy: max_drawables as u32 - 1,
-            pending: Mutex::new(Pending::default()),
+            ledger: Mutex::new(DrawableLedger::new(max_drawables)),
             decoded_at: Default::default(),
             shown_host: AtomicU64::new(0),
-            stuck_until_us: AtomicU64::new(0),
+            stuck_until_us: AtomicU64::new(ledger::OPEN),
             probing: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             probes: AtomicU64::new(0),
@@ -858,60 +823,42 @@ impl Flight {
         f64::from_bits(self.shown_host.load(Relaxed))
     }
 
-    /// Claims a drawable if one is free (or the "shown" callbacks are overdue). `extra` allows
-    /// that many more on their way to the screen than the layer's count says are free;
-    /// `nextDrawable` may then have to wait for one to come back.
-    fn claim(&self, pending: &mut Pending, now_us: u64, extra: u32) -> bool {
-        let limit = self.busy + extra;
-        if pending.count >= limit && now_us.saturating_sub(pending.since_us) > PRESENT_STALE_US {
-            pending.count = 0; // stop waiting for callbacks that are not coming
-        }
-        let free = pending.count < limit;
-        if free {
-            pending.count += 1;
-            pending.since_us = now_us;
-        }
-        free
-    }
-
-    /// Claims a drawable, waiting up to [`DRAWABLE_WAIT`] for one to be shown.
+    /// Claims a drawable (see [`DrawableLedger::claim`]), waiting up to `wait` for one to be
+    /// shown.
     fn claim_soon(&self, shared: &Shared, wait: Duration, extra: u32) -> bool {
         let deadline = Instant::now() + wait;
         loop {
             let now = Instant::now();
-            if self.claim(&mut lock(&self.pending), shared.us(now), extra) {
-                return true;
+            // A statement of its own: the lock is released before the sleep.
+            let claim = lock(&self.ledger).claim(shared.us(now), extra, now >= deadline);
+            match claim {
+                Claim::Draw => return true,
+                Claim::Drop => return false,
+                Claim::Wait => std::thread::sleep(DRAWABLE_POLL),
             }
-            if now >= deadline {
-                return false;
-            }
-            std::thread::sleep(DRAWABLE_POLL);
         }
     }
 
     /// A drawable reached the screen (or was skipped): its claim is given back.
     fn shown(&self, now_us: u64) {
-        self.stuck_until_us.store(0, Relaxed); // drawables are moving again
-        let mut pending = lock(&self.pending);
-        pending.since_us = now_us;
-        pending.count = pending.count.saturating_sub(1);
+        self.stuck_until_us.store(ledger::OPEN, Relaxed); // drawables are moving again
+        lock(&self.ledger).shown(now_us);
     }
 
     /// Gives back the claim of a frame that was not presented after all.
     fn release(&self) {
-        let mut pending = lock(&self.pending);
-        pending.count = pending.count.saturating_sub(1);
+        lock(&self.ledger).release();
     }
 
     /// Closes the layer after a slow `nextDrawable`: no more calls from the callbacks until a
     /// drawable is reported shown, the recovery probe gets one, or the sink is told to start
     /// over ([`Flight::unstick`]).
     fn mark_slow(&self) {
-        self.stuck_until_us.store(STUCK_SLOW, Relaxed);
+        self.stuck_until_us.store(ledger::SLOW, Relaxed);
     }
 
     fn slow_stuck(&self) -> bool {
-        self.stuck_until_us.load(Relaxed) == STUCK_SLOW
+        ledger::slow(self.stuck_until_us.load(Relaxed))
     }
 
     /// Outcome of one recovery probe. True when probing is over: the probe got a drawable (the
@@ -921,7 +868,7 @@ impl Flight {
         if got_drawable
             && self
                 .stuck_until_us
-                .compare_exchange(STUCK_SLOW, 0, Relaxed, Relaxed)
+                .compare_exchange(ledger::SLOW, ledger::OPEN, Relaxed, Relaxed)
                 .is_ok()
         {
             self.recoveries.fetch_add(1, Relaxed);
@@ -931,7 +878,7 @@ impl Flight {
 
     /// Re-opens the layer: the sink was reconfigured or told to present again.
     pub(super) fn unstick(&self) {
-        self.stuck_until_us.store(0, Relaxed);
+        self.stuck_until_us.store(ledger::OPEN, Relaxed);
     }
 
     /// Starts the recovery probe for a slow-stuck layer, unless one is running. While the layer
@@ -976,14 +923,14 @@ impl Flight {
     }
 
     fn stuck(&self, now_us: u64) -> bool {
-        now_us < self.stuck_until_us.load(Relaxed)
+        ledger::stuck(self.stuck_until_us.load(Relaxed), now_us)
     }
 
     /// Takes the layer's next drawable for a frame that holds a claim. Called without the
-    /// presenter lock, so a slow call holds up nobody else. While the layer is stuck (it
-    /// returned nothing, or took longer than [`DRAWABLE_SLOW`]) it is not asked again: after a slow
-    /// call only once a drawable is reported shown, after an immediate refusal once
-    /// [`STUCK_PROBE`] has passed. `nextDrawable` can block for a second.
+    /// presenter lock, so a slow call holds up nobody else. While the layer is stuck (see
+    /// [`Asked`]) it is not asked again: after a slow call only once a drawable is reported
+    /// shown or the probe gets one, after an immediate refusal once its retry time has passed.
+    /// `nextDrawable` can block for a second.
     fn next_drawable(
         &self,
         shared: &Shared,
@@ -1002,17 +949,18 @@ impl Flight {
             None
         } else {
             let drawable = self.layer.nextDrawable();
-            if asked.elapsed() > DRAWABLE_SLOW {
-                // A call that blocked once may block for a second the next time, on a thread
-                // that must not wait. Only a drawable reported shown re-opens the layer.
-                self.mark_slow();
-                if let Some(flight) = &shared.flight {
-                    Flight::spawn_probe(Arc::clone(flight));
+            match Asked::of(asked.elapsed(), drawable.is_some()) {
+                Asked::Fine => {}
+                Asked::Slow => {
+                    self.mark_slow();
+                    if let Some(flight) = &shared.flight {
+                        Flight::spawn_probe(Arc::clone(flight));
+                    }
                 }
-            } else if drawable.is_none() {
-                // Refused at once (no size yet, for instance): cheap to ask again later.
-                let retry_at = shared.us(Instant::now() + STUCK_PROBE);
-                self.stuck_until_us.store(retry_at, Relaxed);
+                Asked::Refused { retry_in } => {
+                    let retry_at = shared.us(Instant::now() + retry_in);
+                    self.stuck_until_us.store(retry_at, Relaxed);
+                }
             }
             drawable
         };
@@ -1037,7 +985,7 @@ pub(super) fn on_frame(shared: &Shared, frame: Frame) {
 }
 
 /// [`on_frame`] for a caller that chooses how long the frame may wait for a drawable and how
-/// many it may claim beyond the usual limit (see [`Flight::claim`]). False when the frame was
+/// many it may claim beyond the usual limit (see [`DrawableLedger::claim`]). False when the frame was
 /// dropped for want of a drawable.
 pub(super) fn on_frame_within(shared: &Shared, frame: Frame, wait: Duration, extra: u32) -> bool {
     let Some(flight) = &shared.flight else {
@@ -1453,11 +1401,10 @@ mod tests {
     use super::*;
     use objc2_metal::{MTLOrigin, MTLRegion, MTLSize};
 
-    fn flight(drawables: u32) -> Flight {
+    fn flight(drawables: usize) -> Flight {
         Flight {
             layer: CAMetalLayer::new(),
-            busy: drawables - 1,
-            pending: Mutex::new(Pending::default()),
+            ledger: Mutex::new(DrawableLedger::new(drawables)),
             decoded_at: Default::default(),
             shown_host: AtomicU64::new(0),
             stuck_until_us: AtomicU64::new(0),
@@ -1482,45 +1429,6 @@ mod tests {
         assert_eq!(sharpen_amount(true, false, 1920.0, 1920.0), 0.0);
         assert_eq!(sharpen_amount(false, false, 1920.0, 3024.0), 0.0);
         assert_eq!(sharpen_amount(true, true, 1920.0, 3024.0), 0.0, "HDR");
-    }
-
-    #[test]
-    fn claims_stop_at_the_swap_queue_and_expire_when_callbacks_stop() {
-        let f = flight(3);
-        assert!(f.claim(&mut lock(&f.pending), 1_000, 0));
-        assert!(f.claim(&mut lock(&f.pending), 1_000, 0));
-        assert!(
-            !f.claim(&mut lock(&f.pending), 2_000, 0),
-            "both spare drawables are out"
-        );
-        f.shown(3_000);
-        assert!(f.claim(&mut lock(&f.pending), 3_000, 0), "one came back");
-        assert!(!f.claim(&mut lock(&f.pending), 3_000 + PRESENT_STALE_US, 0));
-        assert!(
-            f.claim(&mut lock(&f.pending), 3_001 + PRESENT_STALE_US, 0),
-            "overdue callbacks"
-        );
-    }
-
-    #[test]
-    fn a_claim_beyond_the_limit_does_not_starve_the_callers_that_take_none() {
-        let f = flight(3);
-        for _ in 0..3 {
-            assert!(f.claim(&mut lock(&f.pending), 1_000, 1));
-        }
-        assert!(!f.claim(&mut lock(&f.pending), 1_000, 1), "three are out");
-        f.shown(2_000);
-        assert!(
-            !f.claim(&mut lock(&f.pending), 2_000, 0),
-            "two out is the limit without the extra one"
-        );
-        f.shown(3_000);
-        assert!(f.claim(&mut lock(&f.pending), 3_000, 0), "back under it");
-        assert!(f.claim(&mut lock(&f.pending), 3_000, 1));
-        assert!(
-            f.claim(&mut lock(&f.pending), 3_001 + PRESENT_STALE_US, 0),
-            "overdue callbacks free a caller that takes no extra, too"
-        );
     }
 
     #[test]

@@ -88,6 +88,7 @@ use crate::{Codec, Error, LastFrame, PixelFormat, Result, SinkStats, VideoFormat
 mod framegen;
 pub mod pip;
 mod hud;
+mod ledger;
 mod present;
 mod still;
 #[cfg(target_os = "macos")]
