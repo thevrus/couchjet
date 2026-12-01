@@ -3,6 +3,7 @@
 //! assembly -> decode thread (pool) -> congestion reports -> clean DISCONNECT. Never logs key
 //! material.
 
+use crate::events::EventTx;
 use crate::idr::IdrPacer;
 use crate::mic::MicCmd;
 use crate::netcheck::{self, Link};
@@ -210,6 +211,9 @@ impl Meter {
             timeout_sets: self.timeout_sets,
             send_errors: self.send_errors.count.load(Ordering::Relaxed),
             last_send_errno: self.send_errors.last_errno(),
+            // Filled in by the event queue when the report is pushed.
+            event_ring_drops: 0,
+            event_ring_spills: 0,
             first_presented_ms: sh.first_presented_ms(),
             first_decoded_ms: sh.first_decoded_ms(),
             last,
@@ -836,7 +840,9 @@ enum Pending {
 /// Frame sink state, split from the assembler so both can be borrowed at once.
 struct Out<'a> {
     pipe: &'a Pipeline,
-    inner: &'a Inner,
+    /// Every event this stream pushes goes here: lock-free, in order with the session
+    /// thread's other events (the ring is handed back when `Rx` drops, before `run` goes on).
+    events: EventTx,
     meter: &'a mut Meter,
     codec: ProtoCodec,
     t0: Instant,
@@ -993,7 +999,7 @@ impl Rx<'_> {
             self.audio.push(now, h, data, &mut self.pstats, &mut *self.audio_sink)
         };
         if let Some(r) = rumble {
-            self.out.inner.events.push(SessionEvent::Rumble(r));
+            self.out.events.push(SessionEvent::Rumble(r));
         }
         if !h.is_video {
             return;
@@ -1032,12 +1038,12 @@ impl TakionSink for Rx<'_> {
             TakionEvent::Data { data_type: DataType::Protobuf, data, .. } => out.pending.push(Pending::Data(data.to_vec())),
             TakionEvent::Data { data_type: DataType::Rumble, data, .. } => {
                 if let Some(r) = Rumble::parse(data) {
-                    out.inner.events.push(SessionEvent::Rumble(r));
+                    out.events.push(SessionEvent::Rumble(r));
                 }
             }
             TakionEvent::Data { data_type: DataType::TriggerEffects, data, .. } => {
                 if let Some(t) = TriggerEffects::parse(data) {
-                    out.inner.events.push(SessionEvent::Triggers(t));
+                    out.events.push(SessionEvent::Triggers(t));
                 }
             }
             TakionEvent::Data { .. } => {}
@@ -1249,7 +1255,7 @@ fn stream(
         pstats: PacketStats::new(),
         out: Out {
             pipe,
-            inner: &inner,
+            events: inner.events.ring_tx(),
             meter: &mut cx.meter,
             codec,
             t0,
@@ -1397,19 +1403,19 @@ fn stream(
                 c = c.through_vpn();
             }
             log!(v, "netcheck: {:?} {:?} rtt {:?} ms loss {:.2}% jitter {:.2} ms: {}", c.grade, c.fix, c.rtt_ms, c.loss_pct, c.jitter_ms, c.advice);
-            inner.events.push(SessionEvent::NetCheck(c));
+            rx.out.events.push(SessionEvent::NetCheck(c));
         }
         if t >= next_stats {
             rx.asm_skipped_into_meter();
             let s = rx.out.meter.stats(&pipe.shared, at(t));
-            inner.events.push(SessionEvent::Stats(s));
+            rx.out.events.push(SessionEvent::Stats(s));
             next_stats += STATS_US;
         }
         if t >= next_report {
             let a = rx.audio_sink.stats();
             log!(v, "{a}");
             let r = rx.out.meter.report(&pipe.shared, at(t), false, a);
-            inner.events.push_report(r);
+            rx.out.events.push_report(r);
             next_report += SECOND_US;
         }
 
@@ -1556,7 +1562,7 @@ fn stream(
                                     } else if cx.streaming_at.is_none() {
                                         cx.streaming_at = Some(Instant::now());
                                         let (w, h) = rx.out.profiles.first().map_or((width, height), |p| (p.width, p.height));
-                                        inner.events.push(SessionEvent::Streaming { width: w, height: h, codec: to_public(codec), hdr: codec == ProtoCodec::H265Hdr });
+                                        rx.out.events.push(SessionEvent::Streaming { width: w, height: h, codec: to_public(codec), hdr: codec == ProtoCodec::H265Hdr });
                                     }
                                     if let Some(s) = input_sock.take() {
                                         // Controller feedback; without it the stream still plays.
@@ -1581,7 +1587,7 @@ fn stream(
             && cx.streaming_at.is_none()
         {
             cx.streaming_at = Some(Instant::now());
-            inner.events.push(SessionEvent::Streaming { width: w, height: h, codec: to_public(codec), hdr: codec == ProtoCodec::H265Hdr });
+            rx.out.events.push(SessionEvent::Streaming { width: w, height: h, codec: to_public(codec), hdr: codec == ProtoCodec::H265Hdr });
         }
     }
 
