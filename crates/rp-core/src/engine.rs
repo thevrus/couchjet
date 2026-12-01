@@ -1528,10 +1528,7 @@ fn stream(
         let wait = wake.saturating_sub(now()).clamp(ReadTimeout::FLOOR_US, 100_000);
         if let Some(d) = read_timeout.update(wait) {
             rx.out.meter.read_timeout_set();
-            if let Err(e) = rx.sock.set_read_timeout(Some(d)) {
-                result = Err(other(e.to_string()));
-                break;
-            }
+            try_break!(result, 'outer, rx.sock.set_read_timeout(Some(d)).map_err(|e| other(e.to_string())));
         }
         let got = rx.sock.recv(&mut buf);
         match got {
