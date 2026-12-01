@@ -937,6 +937,8 @@ pub struct Takion<C: PacketCrypto> {
     crypt_remote: Option<C>,
     cookie: [u8; COOKIE_SIZE],
     send_buffer: SendBuffer,
+    /// DATA messages sent but not filed for resend, because the send buffer was full.
+    untracked: u64,
     data_queue: ReorderQueue<DataEntry>,
     data_pool: Vec<Vec<u8>>,
     postponed: Vec<Vec<u8>>,
@@ -956,6 +958,7 @@ impl<C: PacketCrypto> Takion<C> {
             crypt_remote: None,
             cookie: [0; COOKIE_SIZE],
             send_buffer: SendBuffer::new(cfg.send_buffer_capacity),
+            untracked: 0,
             data_queue: ReorderQueue::new(SeqBits::U32, DATA_QUEUE_SIZE_EXP, 0),
             data_pool: Vec::new(),
             postponed: Vec::new(),
@@ -973,6 +976,11 @@ impl<C: PacketCrypto> Takion<C> {
     }
     pub fn send_buffer(&self) -> &SendBuffer {
         &self.send_buffer
+    }
+    /// DATA messages that went out but are not resent, because the send buffer was full (see
+    /// [`Takion::send_data`]).
+    pub fn untracked(&self) -> u64 {
+        self.untracked
     }
     pub fn key_state(&self) -> KeyState {
         self.key_state
@@ -1232,7 +1240,9 @@ impl<C: PacketCrypto> Takion<C> {
     }
 
     /// Sends a reliable DATA message (data_type byte 0).
-    /// Returns its seq num.
+    /// Returns its seq num whenever the datagram went out. It is filed for resend until acked,
+    /// except when the send buffer is full: then it is sent once, never resent and never reported
+    /// in a [`TakionEvent::DataAck`], and [`Takion::untracked`] counts it.
     pub fn send_data(
         &mut self,
         now_us: u64,
@@ -1317,7 +1327,10 @@ impl<C: PacketCrypto> Takion<C> {
         packet_mac(l.crypt.as_mut(), &mut b, key_pos)?;
         sink.transmit(&b);
         drop(l);
-        self.send_buffer.push(seq, b, now_us)?;
+        // The seq is fresh, so only a full buffer refuses it; the datagram is out either way.
+        if self.send_buffer.push(seq, b, now_us).is_err() {
+            self.untracked += 1;
+        }
         Ok(seq)
     }
 
@@ -1738,7 +1751,11 @@ mod tests {
     }
 
     fn connected() -> (Takion<NoCrypto>, Rec) {
-        let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, 12)).unwrap();
+        connected_with(TakionConfig::new(TAG_LOCAL, 12))
+    }
+
+    fn connected_with(cfg: TakionConfig) -> (Takion<NoCrypto>, Rec) {
+        let mut t = Takion::<NoCrypto>::new(cfg).unwrap();
         let mut rec = Rec::default();
         t.connect(0, &mut rec);
         t.handle_datagram(10, &mut fake_init_ack(TAG_LOCAL), &mut rec);
@@ -1910,6 +1927,21 @@ mod tests {
         assert_eq!(rec.acks, vec![seq, seq2]);
         assert!(t.send_buffer().is_empty());
         assert_eq!(t.poll_timeout(), None);
+    }
+
+    #[test]
+    fn a_full_send_buffer_sends_untracked() {
+        let (mut t, mut rec) = connected_with(TakionConfig { send_buffer_capacity: 1, ..TakionConfig::new(TAG_LOCAL, 12) });
+        let first = t.send_data(0, 1, 1, b"a", &mut rec).unwrap();
+        let second = t.send_data(0, 1, 1, b"b", &mut rec).unwrap();
+        assert_eq!((second, rec.tx.len(), t.untracked()), (first + 1, 2, 1));
+        assert!(t.send_buffer().contains(first) && !t.send_buffer().contains(second));
+        // Only the tracked one is resent, and an ack covering both reports only it.
+        t.handle_timeout(RESEND_TIMEOUT_US + 1, &mut rec);
+        assert_eq!(rec.tx[2..], rec.tx[..1]);
+        let mut ack = encode_data_ack(TAG_LOCAL, 0, second, A_RWND).to_vec();
+        t.handle_datagram(0, &mut ack, &mut rec);
+        assert_eq!(rec.acks, vec![first]);
     }
 
     #[test]
