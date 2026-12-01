@@ -1,6 +1,6 @@
 //! Reaching a console through PSN, end to end: the session, the exchange of offers, and the
 //! UDP hole punch, driven over real sockets. The formats
-//! and rules are in [`crate::holepunch`].
+//! and rules are in [`crate::holepunch`], and the PSN requests are in `crate::psn_api`.
 //!
 //! [`Remote`] is made by `Account::remote`. Call [`Remote::punch`] once for the control
 //! connection and, after the console has given a session id over it, once more for the
@@ -10,9 +10,9 @@
 //! (no port guessing, no UPnP, no IPv6). Nothing here logs. Not yet checked against PSN or a
 //! console.
 
-use crate::account::Account;
-use crate::holepunch::{self, Action, Candidate, Check, Created, Message, Notification, Probe, Selected, stun};
-use crate::push::Push;
+use crate::holepunch::{self, Action, Candidate, Check, Message, Probe, Selected, stun};
+use crate::psn_api::{self, Created};
+use crate::push::{Notification, Push};
 use crate::{Error, PsnConsole};
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
@@ -28,24 +28,6 @@ pub(crate) trait Signal: Send {
     fn leave(&self, session: &Created) -> Result<(), Error>;
 }
 
-impl Signal for Account {
-    fn create(&self) -> Result<Created, Error> {
-        self.create_session(&uuid_v4(random()?))
-    }
-
-    fn start(&self, session: &Created, console: &PsnConsole, data1: &[u8; 16], data2: &[u8; 16]) -> Result<(), Error> {
-        self.start_session(session, console, data1, data2)
-    }
-
-    fn message(&self, session: &Created, console: &PsnConsole, message: &Message) -> Result<(), Error> {
-        self.send_session_message(session, console, message)
-    }
-
-    fn leave(&self, session: &Created) -> Result<(), Error> {
-        self.leave_session(session)
-    }
-}
-
 /// Where notifications come from. `Push` in real use.
 pub(crate) trait Notices: Send {
     fn next(&mut self, wait: Duration) -> Result<Option<Notification>, Error>;
@@ -57,13 +39,13 @@ impl Notices for Push {
     }
 }
 
-fn random<const N: usize>() -> Result<[u8; N], Error> {
+pub(crate) fn random<const N: usize>() -> Result<[u8; N], Error> {
     let mut bytes = [0u8; N];
     getrandom::fill(&mut bytes).map_err(|_| Error::Remote("no random numbers available"))?;
     Ok(bytes)
 }
 
-fn uuid_v4(mut b: [u8; 16]) -> String {
+pub(crate) fn uuid_v4(mut b: [u8; 16]) -> String {
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
@@ -200,7 +182,7 @@ impl Remote {
 
         let (mut session, mut member) = (false, false);
         // An error from here on drops `remote`, which leaves the session.
-        remote.wait(holepunch::SESSION_CREATION_TIMEOUT, "PSN did not open a session", give_up, |_, n| {
+        remote.wait(psn_api::SESSION_CREATION_TIMEOUT, "PSN did not open a session", give_up, |_, n| {
             match n {
                 Notification::SessionCreated => session = true,
                 Notification::MemberCreated { .. } => member = true,
@@ -212,7 +194,7 @@ impl Remote {
         remote.signal.start(&remote.created, &remote.console, &data1, &data2)?;
         let (mut joined, mut secret) = (false, None);
         let custom_data1 = remote.wait(
-            holepunch::SESSION_START_TIMEOUT,
+            psn_api::SESSION_START_TIMEOUT,
             "the console did not join; it must be on or in rest mode, with Remote Play enabled",
             give_up,
             |me, n| {
@@ -275,7 +257,7 @@ impl Remote {
     /// already answered is acknowledged again; a
     /// new one that is not awaited is kept for the next punch.
     fn wait_message(&mut self, action: Action, req_id: Option<u32>, stop: &AtomicBool) -> Result<Message, Error> {
-        self.wait(holepunch::SESSION_START_TIMEOUT, NO_ANSWER, stop, |me, n| {
+        self.wait(psn_api::SESSION_START_TIMEOUT, NO_ANSWER, stop, |me, n| {
             let Notification::SessionMessage(Some(m)) = n else { return Ok(None) };
             match m.action {
                 Action::Terminate => Err(Error::Remote("the console ended the session")),

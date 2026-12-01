@@ -1,140 +1,26 @@
-//! Reaching a console through PSN: the wire formats and rules of the hole punch, without any
-//! network I/O.
+//! The console's side of reaching it through PSN: the offer/answer messages relayed by PSN
+//! and the UDP connectivity check, without any network I/O.
 //!
-//! The order of a connection:
-//! 1. Open the push-notification WebSocket ([`WS_HEADERS`]), create a PSN session
-//!    ([`session_create_body`]) and wait for [`Notification::SessionCreated`] and
-//!    [`Notification::MemberCreated`].
-//! 2. Ask the console to join ([`session_start_body`]); wait for its `MemberCreated` and for
-//!    [`Notification::CustomData1`], the secret registration is keyed with.
-//! 3. Per socket (control first, stream data later): wait for the console's OFFER, answer
-//!    RESULT, send our own OFFER ([`offer_candidates`]), wait for its RESULT, probe the
-//!    console's candidates over UDP ([`Check`]), send ACCEPT with the one that answered, wait
-//!    for the console's ACCEPT and answer RESULT.
+//! Per socket (control first, stream data later): wait for the console's OFFER, answer
+//! RESULT, send our own OFFER ([`offer_candidates`]), wait for its RESULT, probe the
+//! console's candidates over UDP ([`Check`]), send ACCEPT with the one that answered, wait
+//! for the console's ACCEPT and answer RESULT. The PSN requests that carry the messages are in
+//! `psn_api`; the notifications that bring them back are in `push`.
 //!
 //! Only what a PS5 behind a NAT with stable port mapping needs is here. Not yet checked
 //! against PSN or a console. Nothing in this module logs; `Debug` output leaves out addresses.
 
+use crate::psn_api::escape;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::{Duration, Instant};
 
-pub const WS_FQDN_URL: &str = "https://mobile-pushcl.np.communication.playstation.net/np/serveraddr?version=2.1&fields=keepAliveStatus&keepAliveStatusType=3";
-pub const SESSION_URL: &str = "https://web.np.playstation.com/api/sessionManager/v1/remotePlaySessions";
-pub const COMMAND_URL: &str = "https://web.np.playstation.com/api/cloudAssistedNavigation/v2/users/me/commands";
-/// `User-Agent` of the start command.
-pub const COMMAND_USER_AGENT: &str = "RpNetHttpUtilImpl";
-pub const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
-/// Header that names our session on session requests.
-pub const SESSION_IDS_HEADER: &str = "X-PSN-SESSION-MANAGER-SESSION-IDS";
-
-/// Headers of the WebSocket upgrade request, besides `Authorization: Bearer`.
-pub const WS_HEADERS: [(&str, &str); 8] = [
-    ("Sec-WebSocket-Protocol", "np-pushpacket"),
-    ("User-Agent", "WebSocket++/0.8.2"),
-    ("X-PSN-APP-TYPE", "REMOTE_PLAY"),
-    ("X-PSN-APP-VER", "RemotePlay/1.0"),
-    ("X-PSN-KEEP-ALIVE-STATUS-TYPE", "3"),
-    ("X-PSN-OS-VER", "Windows/10.0"),
-    ("X-PSN-PROTOCOL-VERSION", "2.1"),
-    ("X-PSN-RECONNECTION", "false"),
-];
-
-/// How long an HTTP call may take.
-pub const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
-pub const SESSION_CREATION_TIMEOUT: Duration = Duration::from_secs(30);
-pub const SESSION_START_TIMEOUT: Duration = Duration::from_secs(30);
-pub const SESSION_DELETION_TIMEOUT: Duration = Duration::from_secs(3);
-pub const WS_PING_INTERVAL: Duration = Duration::from_secs(5);
 /// Probes go out again after this long without an answer, [`PROBE_TRIES`] times.
 pub const PROBE_INTERVAL: Duration = Duration::from_millis(500);
 pub const PROBE_TRIES: u32 = 20;
 /// Addresses the console may probe from that it never announced (`EXTRA_CANDIDATE_ADDRESSES`).
 const EXTRA_CANDIDATES: usize = 3;
-
-/// The WebSocket URL for the host name PSN assigned us.
-pub fn ws_url(fqdn: &str) -> String {
-    format!("wss://{fqdn}/np/pushNotification")
-}
-
-pub fn session_message_url(session_id: &str) -> String {
-    format!("{SESSION_URL}/{session_id}/sessionMessage")
-}
-
-/// DELETE this to leave the session.
-pub fn session_leave_url(session_id: &str) -> String {
-    format!("{SESSION_URL}/{session_id}/members/me")
-}
-
-/// The push server's host name from the answer to [`WS_FQDN_URL`]. The sign-in
-/// token is sent to that host next, so anything that is not a plain host
-/// name under playstation.net is refused.
-pub fn parse_ws_fqdn(body: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(body).ok()?;
-    let fqdn = v.get("fqdn")?.as_str()?;
-    let plain = !fqdn.is_empty()
-        && fqdn.len() < 254
-        && fqdn.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-        && !fqdn.starts_with(['.', '-']);
-    (plain && fqdn.ends_with(".playstation.net")).then(|| fqdn.to_owned())
-}
-
-/// Body that creates the session; `push_context` is a fresh UUIDv4.
-pub fn session_create_body(push_context: &str) -> String {
-    format!(
-        "{{\"remotePlaySessions\":[{{\"members\":[{{\"accountId\":\"me\",\"deviceUniqueId\":\"me\",\
-         \"platform\":\"me\",\"pushContexts\":[{{\"pushContextId\":\"{}\"}}]}}]}}]}}",
-        escape(push_context)
-    )
-}
-
-/// The created session: its id and the numeric account id PSN knows us by.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Created {
-    pub(crate) session_id: String,
-    pub(crate) account_id: i64,
-}
-
-/// Reads the answer to the session creation. The session id goes into URLs and
-/// headers afterwards, so it must look like the UUID it is.
-pub fn parse_session_create(body: &str) -> Option<Created> {
-    let v: Value = serde_json::from_str(body).ok()?;
-    let session = v.pointer("/remotePlaySessions/0")?;
-    let session_id = session.get("sessionId")?.as_str()?;
-    if session_id.len() != 36 || !session_id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
-        return None;
-    }
-    let account = session.pointer("/members/0/accountId")?;
-    let account_id = match account {
-        Value::String(s) => s.parse().ok()?,
-        other => other.as_i64()?,
-    };
-    Some(Created { session_id: session_id.to_owned(), account_id })
-}
-
-/// Escapes text for embedding in a JSON string.
-fn escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-/// Body of the command that makes the console join the session.
-/// `duid` is the console's device id (64 lowercase hex characters); `data1` and `data2` are
-/// 16 fresh random bytes each, kept for registration.
-pub fn session_start_body(duid: &str, created: &Created, data1: &[u8; 16], data2: &[u8; 16]) -> String {
-    let params = format!(
-        "{{\"accountId\":{},\"roomId\":0,\"sessionId\":\"{}\",\"clientType\":\"Windows\",\"data1\":\"{}\",\"data2\":\"{}\"}}",
-        created.account_id,
-        created.session_id,
-        STANDARD.encode(data1),
-        STANDARD.encode(data2)
-    );
-    format!(
-        "{{\"commandDetail\":{{\"commandType\":\"remotePlay\",\"duid\":\"{duid}\",\"messageDestination\":\"SQS\",\
-         \"parameters\":{{\"initialParams\":\"{}\"}},\"platform\":\"PS5\"}}}}",
-        escape(&params)
-    )
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CandidateKind {
@@ -307,7 +193,7 @@ impl Message {
     }
 
     /// The request body that sends this message to the console, for
-    /// [`session_message_url`].
+    /// `psn_api::session_message_url`.
     pub fn envelope(&self, account_id: i64, console_duid: &str) -> String {
         format!(
             "{{\"channel\":\"remote_play:1\",\"payload\":\"ver=1.0, type=text, body={}\",\
@@ -381,85 +267,12 @@ fn parse_candidate(c: &Value) -> Option<Candidate> {
     })
 }
 
-/// What PSN pushed over the WebSocket.
-#[derive(Clone, PartialEq, Eq)]
-pub enum Notification {
-    SessionCreated,
-    /// A member joined; `duid` is its device id when the notice names one. The console's
-    /// join carries the console's id.
-    MemberCreated { duid: Option<String> },
-    MemberDeleted,
-    /// The console published its registration secret. None if it could not be decoded.
-    CustomData1(Option<[u8; 16]>),
-    /// A message from the console. None if it could not be read.
-    SessionMessage(Option<Message>),
-    /// A session ended; compare the id with ours before giving up.
-    SessionDeleted { session_id: Option<String> },
-    Other,
-}
-
-impl std::fmt::Debug for Notification {
-    /// Only which kind it is: the registration secret, device ids and session ids these
-    /// carry must never reach a log.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Notification::SessionCreated => "SessionCreated",
-            Notification::MemberCreated { .. } => "MemberCreated",
-            Notification::MemberDeleted => "MemberDeleted",
-            Notification::CustomData1(Some(_)) => "CustomData1",
-            Notification::CustomData1(None) => "CustomData1(unreadable)",
-            Notification::SessionMessage(Some(_)) => "SessionMessage",
-            Notification::SessionMessage(None) => "SessionMessage(unreadable)",
-            Notification::SessionDeleted { .. } => "SessionDeleted",
-            Notification::Other => "Other",
-        })
-    }
-}
-
-impl Notification {
-    /// Reads one WebSocket text or binary frame. None if it is not a notification.
-    pub fn parse(text: &str) -> Option<Notification> {
-        let v: Value = serde_json::from_str(text).ok()?;
-        let text_at = |pointer: &str| v.pointer(pointer).and_then(Value::as_str);
-        Some(match v.get("dataType")?.as_str()? {
-            "psn:sessionManager:sys:remotePlaySession:created" => Notification::SessionCreated,
-            "psn:sessionManager:sys:rps:members:created" => {
-                Notification::MemberCreated { duid: text_at("/body/data/members/0/deviceUniqueId").map(str::to_owned) }
-            }
-            "psn:sessionManager:sys:rps:members:deleted" => Notification::MemberDeleted,
-            "psn:sessionManager:sys:rps:customData1:updated" => {
-                Notification::CustomData1(text_at("/body/data/customData1").and_then(decode_custom_data1))
-            }
-            "psn:sessionManager:sys:rps:sessionMessage:created" => {
-                Notification::SessionMessage(text_at("/body/data/sessionMessage/payload").and_then(Message::parse))
-            }
-            "psn:sessionManager:sys:remotePlaySession:deleted" => {
-                Notification::SessionDeleted { session_id: text_at("/body/data/sessionId").map(str::to_owned) }
-            }
-            _ => Notification::Other,
-        })
-    }
-}
-
-/// Decodes the custom data: base64 twice over; 16 bytes, with up to 4 extra ignored.
-pub fn decode_custom_data1(text: &str) -> Option<[u8; 16]> {
-    let once = STANDARD.decode(text).ok()?;
-    let twice = STANDARD.decode(once).ok()?;
-    if !(16..=20).contains(&twice.len()) {
-        return None;
-    }
-    twice[..16].try_into().ok()
-}
-
 /// STUN (RFC 5389) as used here: one binding request, the mapped address
 /// out of the reply.
 pub mod stun {
     use std::net::{Ipv4Addr, SocketAddrV4};
-    use std::time::Duration;
 
     const COOKIE: u32 = 0x2112_A442;
-    /// How long to wait for a reply.
-    pub const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
     /// The built-in servers. Host names resolve at use.
     pub const SERVERS: [(&str, u16); 6] = [
         ("stun.moonlight-stream.org", 3478),
@@ -681,85 +494,9 @@ mod tests {
     use super::*;
 
     const DUID: &str = "00000007000a00c00001028700140023aabbccddeeff00112233445566778899";
-    const SESSION: &str = "01234567-89ab-cdef-0123-456789abcdef";
-
-    fn created() -> Created {
-        Created { session_id: SESSION.into(), account_id: 1234567890123456789 }
-    }
 
     fn v4(a: [u8; 4], port: u16) -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::from(a), port)
-    }
-
-    #[test]
-    fn urls() {
-        assert_eq!(ws_url("ps5.np.playstation.net"), "wss://ps5.np.playstation.net/np/pushNotification");
-        assert_eq!(
-            session_message_url(SESSION),
-            "https://web.np.playstation.com/api/sessionManager/v1/remotePlaySessions/01234567-89ab-cdef-0123-456789abcdef/sessionMessage"
-        );
-        assert!(session_leave_url(SESSION).ends_with("/01234567-89ab-cdef-0123-456789abcdef/members/me"));
-    }
-
-    #[test]
-    fn the_push_host_must_be_a_playstation_host_name() {
-        assert_eq!(
-            parse_ws_fqdn(r#"{"fqdn":"sgp1.push.np.communication.playstation.net","keepAliveStatus":3}"#).as_deref(),
-            Some("sgp1.push.np.communication.playstation.net")
-        );
-        for bad in [
-            r#"{"fqdn":"evil.example.com"}"#,
-            r#"{"fqdn":"evil.example.com/x.playstation.net"}"#,
-            r#"{"fqdn":"user@evil.example.com#.playstation.net"}"#,
-            r#"{"fqdn":".playstation.net"}"#,
-            r#"{"fqdn":7}"#,
-            r#"{}"#,
-            "not json",
-        ] {
-            assert_eq!(parse_ws_fqdn(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn session_create_body_matches_the_reference_template() {
-        assert_eq!(
-            session_create_body("11111111-2222-4333-8444-555555555555"),
-            r#"{"remotePlaySessions":[{"members":[{"accountId":"me","deviceUniqueId":"me","platform":"me","pushContexts":[{"pushContextId":"11111111-2222-4333-8444-555555555555"}]}]}]}"#
-        );
-    }
-
-    #[test]
-    fn session_create_response_gives_the_session_and_account() {
-        let body = format!(r#"{{"remotePlaySessions":[{{"sessionId":"{SESSION}","members":[{{"accountId":"1234567890123456789"}}]}}]}}"#);
-        assert!(parse_session_create(&body) == Some(created()));
-        // The account id may also come as a number.
-        let body = format!(r#"{{"remotePlaySessions":[{{"sessionId":"{SESSION}","members":[{{"accountId":42}}]}}]}}"#);
-        assert_eq!(parse_session_create(&body).map(|c| c.account_id), Some(42));
-        // A session id that would not be safe in a URL is refused.
-        let body = r#"{"remotePlaySessions":[{"sessionId":"../../../../users/me/x?aaaaaaaaaaaaaaaaaa","members":[{"accountId":42}]}]}"#;
-        assert!(parse_session_create(body).is_none());
-        assert!(parse_session_create(r#"{"remotePlaySessions":[]}"#).is_none());
-        assert!(parse_session_create("").is_none());
-    }
-
-    #[test]
-    fn session_start_body_matches_the_reference_template() {
-        let body = session_start_body(DUID, &created(), &[0; 16], &[0xff; 16]);
-        assert_eq!(
-            body,
-            format!(
-                "{{\"commandDetail\":{{\"commandType\":\"remotePlay\",\"duid\":\"{DUID}\",\"messageDestination\":\"SQS\",\
-                 \"parameters\":{{\"initialParams\":\"{{\\\"accountId\\\":1234567890123456789,\\\"roomId\\\":0,\
-                 \\\"sessionId\\\":\\\"{SESSION}\\\",\\\"clientType\\\":\\\"Windows\\\",\
-                 \\\"data1\\\":\\\"AAAAAAAAAAAAAAAAAAAAAA==\\\",\\\"data2\\\":\\\"/////////////////////w==\\\"}}\"}},\
-                 \"platform\":\"PS5\"}}}}"
-            )
-        );
-        // It is valid JSON, and the inner parameters are too once unescaped.
-        let v: Value = serde_json::from_str(&body).unwrap();
-        let inner = v.pointer("/commandDetail/parameters/initialParams").unwrap().as_str().unwrap();
-        let inner: Value = serde_json::from_str(inner).unwrap();
-        assert_eq!(inner["accountId"], 1234567890123456789i64);
     }
 
     fn our_candidates() -> Vec<Candidate> {
@@ -859,23 +596,6 @@ mod tests {
     }
 
     #[test]
-    fn secrets_and_ids_do_not_show_when_printed() {
-        let secret = format!("{:?}", Notification::CustomData1(Some([0x11; 16])));
-        assert!(!secret.contains("17") && !secret.contains("11"), "{secret}");
-        let member = format!("{:?}", Notification::MemberCreated { duid: Some(DUID.into()) });
-        assert!(!member.contains("0000") && !member.contains("aabb"), "{member}");
-        let deleted = format!("{:?}", Notification::SessionDeleted { session_id: Some(SESSION.into()) });
-        assert!(!deleted.contains("0123"), "{deleted}");
-        let message = format!("{:?}", Notification::SessionMessage(Message::parse(CONSOLE_OFFER)));
-        assert!(!message.contains("198.51") && !message.contains("777"), "{message}");
-
-        let (mut c, _) = check();
-        let selected = c.receive(v4([198, 51, 100, 9], 9303), &console_response([1, 2, 3, 4, 5])).1.unwrap();
-        let printed = format!("{selected:?}");
-        assert!(!printed.contains("198") && !printed.contains("9303") && !printed.contains("203"), "{printed}");
-    }
-
-    #[test]
     fn an_offer_with_a_flood_of_candidates_is_cut_short() {
         let one = r#"{"type":"STATIC","addr":"198.51.100.9","mappedAddr":"0.0.0.0","port":9303,"mappedPort":0}"#;
         let payload = format!(r#"body={{"action":"OFFER","reqId":1,"error":0,"connRequest":{{"sid":1,"candidate":[{}]}}}}"#, vec![one; 500].join(","));
@@ -883,52 +603,6 @@ mod tests {
         assert_eq!(conn.candidates.len(), CANDIDATES_MAX);
         let mut check = Check::new(probe(), [0; 5], &conn.candidates, &our_candidates()).unwrap();
         assert_eq!(check.poll(Instant::now()).unwrap().len(), CANDIDATES_MAX);
-    }
-
-    fn notice(data_type: &str, data: &str) -> String {
-        format!(r#"{{"dataType":"{data_type}","to":{{"onlineId":"someone"}},"body":{{"data":{data}}}}}"#)
-    }
-
-    #[test]
-    fn notifications_are_told_apart() {
-        let parse = |t: &str, d: &str| Notification::parse(&notice(t, d)).unwrap();
-        assert_eq!(parse("psn:sessionManager:sys:remotePlaySession:created", "{}"), Notification::SessionCreated);
-        assert_eq!(
-            parse("psn:sessionManager:sys:rps:members:created", &format!(r#"{{"members":[{{"deviceUniqueId":"{DUID}"}}]}}"#)),
-            Notification::MemberCreated { duid: Some(DUID.into()) }
-        );
-        assert_eq!(parse("psn:sessionManager:sys:rps:members:created", "{}"), Notification::MemberCreated { duid: None });
-        assert_eq!(parse("psn:sessionManager:sys:rps:members:deleted", "{}"), Notification::MemberDeleted);
-        assert_eq!(
-            parse("psn:sessionManager:sys:remotePlaySession:deleted", &format!(r#"{{"sessionId":"{SESSION}"}}"#)),
-            Notification::SessionDeleted { session_id: Some(SESSION.into()) }
-        );
-        assert_eq!(parse("psn:something:else", "{}"), Notification::Other);
-        assert_eq!(Notification::parse(r#"{"no":"type"}"#), None);
-        assert_eq!(Notification::parse("pong"), None);
-
-        let payload = serde_json::to_string(CONSOLE_OFFER).unwrap();
-        let n = parse("psn:sessionManager:sys:rps:sessionMessage:created", &format!(r#"{{"sessionMessage":{{"payload":{payload}}}}}"#));
-        assert_eq!(n, Notification::SessionMessage(Message::parse(CONSOLE_OFFER)));
-        assert!(matches!(n, Notification::SessionMessage(Some(_))));
-        let n = parse("psn:sessionManager:sys:rps:sessionMessage:created", r#"{"sessionMessage":{"payload":"junk"}}"#);
-        assert_eq!(n, Notification::SessionMessage(None));
-    }
-
-    #[test]
-    fn custom_data1_is_base64_twice() {
-        let secret: [u8; 16] = std::array::from_fn(|i| i as u8 + 1);
-        let wrap = |bytes: &[u8]| STANDARD.encode(STANDARD.encode(bytes));
-        assert_eq!(decode_custom_data1(&wrap(&secret)), Some(secret));
-        assert_eq!(wrap(&secret).len(), 32);
-        // Up to four extra bytes are ignored; fewer than 16, or more than 20, is refused.
-        assert_eq!(decode_custom_data1(&wrap(&[&secret[..], &[9; 4]].concat())), Some(secret));
-        assert_eq!(decode_custom_data1(&wrap(&[&secret[..], &[9; 5]].concat())), None);
-        assert_eq!(decode_custom_data1(&wrap(&secret[..15])), None);
-        assert_eq!(decode_custom_data1(&STANDARD.encode(secret)), None, "only once encoded");
-        assert_eq!(decode_custom_data1("***"), None);
-        let n = Notification::parse(&notice("psn:sessionManager:sys:rps:customData1:updated", &format!(r#"{{"customData1":"{}"}}"#, wrap(&secret))));
-        assert_eq!(n, Some(Notification::CustomData1(Some(secret))));
     }
 
     #[test]
@@ -1120,5 +794,13 @@ mod tests {
     fn a_check_needs_our_lan_candidate() {
         let console = Message::parse(CONSOLE_OFFER).unwrap().conn.unwrap();
         assert!(Check::new(probe(), [0; 5], &console.candidates, &[]).is_none());
+    }
+
+    #[test]
+    fn the_selected_candidate_does_not_show_when_printed() {
+        let (mut c, _) = check();
+        let selected = c.receive(v4([198, 51, 100, 9], 9303), &console_response([1, 2, 3, 4, 5])).1.unwrap();
+        let printed = format!("{selected:?}");
+        assert!(!printed.contains("198") && !printed.contains("9303") && !printed.contains("203"), "{printed}");
     }
 }

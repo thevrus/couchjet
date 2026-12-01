@@ -1,11 +1,45 @@
 //! The PSN requests this crate makes, over HTTPS. The calls are token exchange and refresh, the
 //! `user_id` lookup, the console list and the Remote Play session calls. The agent's 20 s
 //! timeout applies to all of them.
+//!
+//! This module defines the port (`Transport`, `Request`) that `account` talks to, and `Ureq`, the
+//! adapter that sends the requests.
 
-use crate::account::{Request, SessionCall, Transport};
-use crate::holepunch::{COMMAND_URL, COMMAND_USER_AGENT, JSON_CONTENT_TYPE, SESSION_URL, WS_FQDN_URL};
+use crate::psn_api::{COMMAND_URL, COMMAND_USER_AGENT, JSON_CONTENT_TYPE, SESSION_URL, WS_FQDN_URL};
 use crate::{CLIENT_ID, CLIENT_SECRET, Error, TOKEN_URL};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+pub(crate) enum Request<'a> {
+    /// POST the form to the token endpoint (code exchange or refresh).
+    Token(&'a [(&'a str, &'a str)]),
+    /// Look up who an access token belongs to.
+    TokenInfo(&'a str),
+    /// List the account's consoles.
+    Devices(&'a str),
+    /// A call that sets up play through PSN, with the access token as bearer.
+    Session(&'a str, SessionCall<'a>),
+}
+
+/// The calls of a PSN Remote Play session.
+/// Bodies and URLs come from `crate::psn_api`.
+#[derive(Clone, Copy)]
+pub(crate) enum SessionCall<'a> {
+    /// Which host serves our push notifications (`get_websocket_fqdn`).
+    PushHost,
+    /// `http_create_session`.
+    Create(&'a str),
+    /// `http_start_session`.
+    Start(&'a str),
+    /// `http_send_session_message`.
+    Message { url: &'a str, body: &'a str },
+    /// `deleteSession`.
+    Leave { url: &'a str },
+}
+
+/// Returns the response body, or `Error::Status` for a non-2xx answer.
+pub(crate) trait Transport: Send + Sync {
+    fn send(&self, req: Request<'_>) -> Result<String, Error>;
+}
 
 /// Lists PS5s only.
 const DEVICES_URL: &str = "https://web.np.playstation.com/api/cloudAssistedNavigation/v2/users/me/clients\

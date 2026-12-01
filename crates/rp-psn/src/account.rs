@@ -6,44 +6,16 @@
 
 use crate::devices::{self, PsnConsole};
 use crate::store::{Keychain, TokenStore};
-use crate::{Error, REDIRECT_URL, SCOPE, account_id_from_user_id, holepunch};
+use crate::holepunch;
+use crate::http::{Request, SessionCall, Transport, Ureq};
+use crate::psn_api;
+use crate::remote::{Signal, random, uuid_v4};
+use crate::{Error, REDIRECT_URL, SCOPE, account_id_from_user_id};
 use serde_json::{Value, json};
 
 /// Refresh this long before the access token expires, so no request starts with a token
 /// that dies on the way.
 const REFRESH_MARGIN_SECS: u64 = 60;
-
-pub(crate) enum Request<'a> {
-    /// POST the form to the token endpoint (code exchange or refresh).
-    Token(&'a [(&'a str, &'a str)]),
-    /// Look up who an access token belongs to.
-    TokenInfo(&'a str),
-    /// List the account's consoles.
-    Devices(&'a str),
-    /// A call that sets up play through PSN, with the access token as bearer.
-    Session(&'a str, SessionCall<'a>),
-}
-
-/// The calls of a PSN Remote Play session.
-/// Bodies and URLs come from `crate::holepunch`.
-#[derive(Clone, Copy)]
-pub(crate) enum SessionCall<'a> {
-    /// Which host serves our push notifications (`get_websocket_fqdn`).
-    PushHost,
-    /// `http_create_session`.
-    Create(&'a str),
-    /// `http_start_session`.
-    Start(&'a str),
-    /// `http_send_session_message`.
-    Message { url: &'a str, body: &'a str },
-    /// `deleteSession`.
-    Leave { url: &'a str },
-}
-
-/// Returns the response body, or `Error::Status` for a non-2xx answer.
-pub(crate) trait Transport: Send + Sync {
-    fn send(&self, req: Request<'_>) -> Result<String, Error>;
-}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Tokens {
@@ -51,7 +23,7 @@ pub(crate) struct Tokens {
     refresh: String,
     /// Unix seconds.
     expires_at: u64,
-    pub(crate) account_id: String,
+    account_id: String,
 }
 
 impl std::fmt::Debug for Tokens {
@@ -98,6 +70,25 @@ impl Tokens {
         })
     }
 
+    /// Trades the single-use sign-in code for tokens and looks up who signed in.
+    pub(crate) fn exchange(http: &dyn Transport, code: &str, now: u64) -> Result<(Tokens, SignedIn), Error> {
+        let form = [("grant_type", "authorization_code"), ("code", code), ("scope", SCOPE), ("redirect_uri", REDIRECT_URL)];
+        let mut tokens = Tokens::from_response(&http.send(Request::Token(&form))?, now, None)?;
+        let info: Value = serde_json::from_str(&http.send(Request::TokenInfo(&tokens.access))?)
+            .map_err(|_| Error::BadResponse("account lookup is not JSON"))?;
+        let user_id: u64 =
+            info["user_id"].as_str().and_then(|s| s.parse().ok()).ok_or(Error::BadResponse("no numeric user_id"))?;
+        tokens.account_id = account_id_from_user_id(user_id);
+        let online_id = info["online_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        let who = SignedIn { account_id: tokens.account_id.clone(), online_id };
+        Ok((tokens, who))
+    }
+
+    /// Remote Play's account ID (base64), for pairing.
+    pub(crate) fn account_id(&self) -> &str {
+        &self.account_id
+    }
+
     fn stale(&self, now: u64) -> bool {
         now.saturating_add(REFRESH_MARGIN_SECS) >= self.expires_at
     }
@@ -110,20 +101,6 @@ pub struct SignedIn {
     pub account_id: String,
     /// The PSN online ID (the name friends see). Not needed to play, so a missing one is fine.
     pub online_id: Option<String>,
-}
-
-/// Trades the single-use sign-in code for tokens and looks up who signed in.
-pub(crate) fn exchange(http: &dyn Transport, code: &str, now: u64) -> Result<(Tokens, SignedIn), Error> {
-    let form = [("grant_type", "authorization_code"), ("code", code), ("scope", SCOPE), ("redirect_uri", REDIRECT_URL)];
-    let mut tokens = Tokens::from_response(&http.send(Request::Token(&form))?, now, None)?;
-    let info: Value = serde_json::from_str(&http.send(Request::TokenInfo(&tokens.access))?)
-        .map_err(|_| Error::BadResponse("account lookup is not JSON"))?;
-    let user_id: u64 =
-        info["user_id"].as_str().and_then(|s| s.parse().ok()).ok_or(Error::BadResponse("no numeric user_id"))?;
-    tokens.account_id = account_id_from_user_id(user_id);
-    let online_id = info["online_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-    let who = SignedIn { account_id: tokens.account_id.clone(), online_id };
-    Ok((tokens, who))
 }
 
 fn unix_now() -> u64 {
@@ -141,22 +118,22 @@ pub struct Account {
 impl Account {
     /// The account kept in this Mac's Keychain. Makes no request and reads nothing yet.
     pub fn keychain() -> Account {
-        Account { store: Box::new(Keychain::new()), http: Box::new(crate::http::Ureq::new()), now: unix_now }
+        Account { store: Box::new(Keychain::new()), http: Box::new(Ureq::new()), now: unix_now }
     }
 
     /// Finishes a sign-in with the code from the redirect URL (see `login_url`,
     /// `extract_code`), saves it, and returns the account ID that pairing needs.
     pub fn sign_in(&self, code: &str) -> Result<String, Error> {
-        let (tokens, _) = exchange(&*self.http, code, (self.now)())?;
+        let (tokens, _) = Tokens::exchange(&*self.http, code, (self.now)())?;
         self.store.save(&tokens.to_blob())?;
-        Ok(tokens.account_id)
+        Ok(tokens.account_id().to_owned())
     }
 
     /// As [`Account::sign_in`], for an app: says who signed in, and whether the sign-in could
     /// be kept. Pairing only needs the account ID, so a store that refuses (or a platform with
     /// none) does not undo the sign-in; play away from home then asks to sign in again.
     pub fn sign_in_as(&self, code: &str) -> Result<(SignedIn, bool), Error> {
-        let (tokens, who) = exchange(&*self.http, code, (self.now)())?;
+        let (tokens, who) = Tokens::exchange(&*self.http, code, (self.now)())?;
         let kept = self.store.save(&tokens.to_blob()).is_ok();
         Ok((who, kept))
     }
@@ -197,7 +174,7 @@ impl Account {
     /// The host that will push this account's session notifications.
     pub(crate) fn push_host(&self) -> Result<String, Error> {
         let body = self.session(SessionCall::PushHost).map_err(|e| e.at("push host"))?;
-        holepunch::parse_ws_fqdn(&body).ok_or(Error::BadResponse("no push host").at("push host"))
+        psn_api::parse_ws_fqdn(&body).ok_or(Error::BadResponse("no push host").at("push host"))
     }
 
     /// Opens the push channel on which PSN reports what happens in a session. Open it before
@@ -219,40 +196,40 @@ impl Account {
 
     /// Opens a PSN Remote Play session. `push_context` is a fresh UUIDv4; notifications
     /// about the session arrive on the push channel.
-    pub(crate) fn create_session(&self, push_context: &str) -> Result<holepunch::Created, Error> {
-        let body = holepunch::session_create_body(push_context);
+    pub(crate) fn create_session(&self, push_context: &str) -> Result<psn_api::Created, Error> {
+        let body = psn_api::session_create_body(push_context);
         let reply = self.session(SessionCall::Create(&body)).map_err(|e| e.at("create session"))?;
-        holepunch::parse_session_create(&reply).ok_or(Error::BadResponse("no session id").at("create session"))
+        psn_api::parse_session_create(&reply).ok_or(Error::BadResponse("no session id").at("create session"))
     }
 
     /// Asks `console` to join the session. `data1` and `data2` are 16 fresh random bytes
     /// each; keep them, registration needs them.
     pub(crate) fn start_session(
         &self,
-        session: &holepunch::Created,
+        session: &psn_api::Created,
         console: &PsnConsole,
         data1: &[u8; 16],
         data2: &[u8; 16],
     ) -> Result<(), Error> {
-        let body = holepunch::session_start_body(&console.duid, session, data1, data2);
+        let body = psn_api::session_start_body(&console.duid, session, data1, data2);
         self.session(SessionCall::Start(&body)).map(drop).map_err(|e| e.at("start"))
     }
 
     /// Sends `message` to `console` through the session.
     pub(crate) fn send_session_message(
         &self,
-        session: &holepunch::Created,
+        session: &psn_api::Created,
         console: &PsnConsole,
         message: &holepunch::Message,
     ) -> Result<(), Error> {
-        let url = holepunch::session_message_url(&session.session_id);
+        let url = psn_api::session_message_url(&session.session_id);
         let body = message.envelope(session.account_id, &console.duid);
         self.session(SessionCall::Message { url: &url, body: &body }).map(drop).map_err(|e| e.at("message"))
     }
 
     /// Leaves the session, which ends it for the console too.
-    pub(crate) fn leave_session(&self, session: &holepunch::Created) -> Result<(), Error> {
-        let url = holepunch::session_leave_url(&session.session_id);
+    pub(crate) fn leave_session(&self, session: &psn_api::Created) -> Result<(), Error> {
+        let url = psn_api::session_leave_url(&session.session_id);
         self.session(SessionCall::Leave { url: &url }).map(drop)
     }
 
@@ -306,6 +283,24 @@ impl Account {
         let tokens = Tokens::from_response(&body, (self.now)(), Some(old))?;
         self.store.save(&tokens.to_blob())?;
         Ok(tokens)
+    }
+}
+
+impl Signal for Account {
+    fn create(&self) -> Result<psn_api::Created, Error> {
+        self.create_session(&uuid_v4(random()?))
+    }
+
+    fn start(&self, session: &psn_api::Created, console: &PsnConsole, data1: &[u8; 16], data2: &[u8; 16]) -> Result<(), Error> {
+        self.start_session(session, console, data1, data2)
+    }
+
+    fn message(&self, session: &psn_api::Created, console: &PsnConsole, message: &holepunch::Message) -> Result<(), Error> {
+        self.send_session_message(session, console, message)
+    }
+
+    fn leave(&self, session: &psn_api::Created) -> Result<(), Error> {
+        self.leave_session(session)
     }
 }
 
@@ -460,12 +455,12 @@ mod tests {
     #[test]
     fn the_exchange_reads_the_online_id_and_tolerates_its_absence() {
         let http = FakeHttp::new([Ok(TOKEN), Ok(INFO)]);
-        let (_, who) = exchange(&http, "CODE", NOW).unwrap();
+        let (_, who) = Tokens::exchange(&http, "CODE", NOW).unwrap();
         assert_eq!(who.account_id, account_id_from_user_id(72623859790382856));
         assert_eq!(who.online_id.as_deref(), Some("fixture_user"));
 
         let http = FakeHttp::new([Ok(TOKEN), Ok(r#"{"user_id":"72623859790382856"}"#)]);
-        assert_eq!(exchange(&http, "CODE", NOW).unwrap().1.online_id, None);
+        assert_eq!(Tokens::exchange(&http, "CODE", NOW).unwrap().1.online_id, None);
     }
 
     #[test]
@@ -498,8 +493,8 @@ mod tests {
 
         let seen = http.seen();
         assert_eq!(seen[0], "push-host FIXTURE-ACCESS-1");
-        assert_eq!(seen[1], format!("create FIXTURE-ACCESS-1 {}", holepunch::session_create_body("11111111-2222-4333-8444-555555555555")));
-        assert_eq!(seen[2], format!("start FIXTURE-ACCESS-1 {}", holepunch::session_start_body(&console().duid, &session, &[1; 16], &[2; 16])));
+        assert_eq!(seen[1], format!("create FIXTURE-ACCESS-1 {}", psn_api::session_create_body("11111111-2222-4333-8444-555555555555")));
+        assert_eq!(seen[2], format!("start FIXTURE-ACCESS-1 {}", psn_api::session_start_body(&console().duid, &session, &[1; 16], &[2; 16])));
         assert_eq!(
             seen[3],
             format!(
@@ -531,7 +526,7 @@ mod tests {
         let shown = format!("{}", account.push_host().unwrap_err());
         assert!(matches!(account.create_session("ctx"), Err(Error::At("create session", e)) if matches!(*e, Error::BadResponse(_))));
         assert!(!shown.contains("evil"), "{shown}");
-        let session = holepunch::Created { session_id: SESSION_ID.into(), account_id: 42 };
+        let session = psn_api::Created { session_id: SESSION_ID.into(), account_id: 42 };
         assert!(matches!(account.leave_session(&session), Err(Error::Status(403))));
     }
 
@@ -550,7 +545,7 @@ mod tests {
     #[test]
     fn a_refusal_names_the_request_that_was_refused() {
         let store = signed_in_store();
-        let session = holepunch::Created { session_id: SESSION_ID.into(), account_id: 42 };
+        let session = psn_api::Created { session_id: SESSION_ID.into(), account_id: 42 };
         let refused = || FakeHttp::new([Err(Error::Status(403))]);
 
         let http = refused();

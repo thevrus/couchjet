@@ -6,8 +6,9 @@
 
 mod account;
 mod devices;
-pub mod holepunch;
+mod holepunch;
 mod http;
+mod psn_api;
 mod push;
 mod remote;
 mod store;
@@ -140,7 +141,7 @@ pub fn fetch_account_id(code: &str) -> Result<String, Error> {
 
 /// As [`fetch_account_id`], with the PSN online ID too, for an app to show who signed in.
 pub fn fetch_signed_in(code: &str) -> Result<SignedIn, Error> {
-    account::exchange(&http::Ureq::new(), code, 0).map(|(_, who)| who)
+    account::Tokens::exchange(&http::Ureq::new(), code, 0).map(|(_, who)| who)
 }
 
 #[cfg(test)]

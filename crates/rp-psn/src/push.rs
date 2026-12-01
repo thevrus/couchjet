@@ -7,13 +7,105 @@
 //! received. Not yet checked against PSN.
 
 use crate::Error;
-use crate::holepunch::{self, Notification};
+use crate::holepunch;
+use crate::psn_api::HTTP_TIMEOUT;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::Value;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 use tungstenite::client::ClientRequestBuilder;
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{HandshakeError, Message, WebSocket};
+
+/// Headers of the WebSocket upgrade request, besides `Authorization: Bearer`.
+pub const WS_HEADERS: [(&str, &str); 8] = [
+    ("Sec-WebSocket-Protocol", "np-pushpacket"),
+    ("User-Agent", "WebSocket++/0.8.2"),
+    ("X-PSN-APP-TYPE", "REMOTE_PLAY"),
+    ("X-PSN-APP-VER", "RemotePlay/1.0"),
+    ("X-PSN-KEEP-ALIVE-STATUS-TYPE", "3"),
+    ("X-PSN-OS-VER", "Windows/10.0"),
+    ("X-PSN-PROTOCOL-VERSION", "2.1"),
+    ("X-PSN-RECONNECTION", "false"),
+];
+
+pub const WS_PING_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The WebSocket URL for the host name PSN assigned us.
+pub fn ws_url(fqdn: &str) -> String {
+    format!("wss://{fqdn}/np/pushNotification")
+}
+
+/// What PSN pushed over the WebSocket.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Notification {
+    SessionCreated,
+    /// A member joined; `duid` is its device id when the notice names one. The console's
+    /// join carries the console's id.
+    MemberCreated { duid: Option<String> },
+    MemberDeleted,
+    /// The console published its registration secret. None if it could not be decoded.
+    CustomData1(Option<[u8; 16]>),
+    /// A message from the console. None if it could not be read.
+    SessionMessage(Option<holepunch::Message>),
+    /// A session ended; compare the id with ours before giving up.
+    SessionDeleted { session_id: Option<String> },
+    Other,
+}
+
+impl std::fmt::Debug for Notification {
+    /// Only which kind it is: the registration secret, device ids and session ids these
+    /// carry must never reach a log.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Notification::SessionCreated => "SessionCreated",
+            Notification::MemberCreated { .. } => "MemberCreated",
+            Notification::MemberDeleted => "MemberDeleted",
+            Notification::CustomData1(Some(_)) => "CustomData1",
+            Notification::CustomData1(None) => "CustomData1(unreadable)",
+            Notification::SessionMessage(Some(_)) => "SessionMessage",
+            Notification::SessionMessage(None) => "SessionMessage(unreadable)",
+            Notification::SessionDeleted { .. } => "SessionDeleted",
+            Notification::Other => "Other",
+        })
+    }
+}
+
+impl Notification {
+    /// Reads one WebSocket text or binary frame. None if it is not a notification.
+    pub fn parse(text: &str) -> Option<Notification> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        let text_at = |pointer: &str| v.pointer(pointer).and_then(Value::as_str);
+        Some(match v.get("dataType")?.as_str()? {
+            "psn:sessionManager:sys:remotePlaySession:created" => Notification::SessionCreated,
+            "psn:sessionManager:sys:rps:members:created" => {
+                Notification::MemberCreated { duid: text_at("/body/data/members/0/deviceUniqueId").map(str::to_owned) }
+            }
+            "psn:sessionManager:sys:rps:members:deleted" => Notification::MemberDeleted,
+            "psn:sessionManager:sys:rps:customData1:updated" => {
+                Notification::CustomData1(text_at("/body/data/customData1").and_then(decode_custom_data1))
+            }
+            "psn:sessionManager:sys:rps:sessionMessage:created" => {
+                Notification::SessionMessage(text_at("/body/data/sessionMessage/payload").and_then(holepunch::Message::parse))
+            }
+            "psn:sessionManager:sys:remotePlaySession:deleted" => {
+                Notification::SessionDeleted { session_id: text_at("/body/data/sessionId").map(str::to_owned) }
+            }
+            _ => Notification::Other,
+        })
+    }
+}
+
+/// Decodes the custom data: base64 twice over; 16 bytes, with up to 4 extra ignored.
+pub fn decode_custom_data1(text: &str) -> Option<[u8; 16]> {
+    let once = STANDARD.decode(text).ok()?;
+    let twice = STANDARD.decode(once).ok()?;
+    if !(16..=20).contains(&twice.len()) {
+        return None;
+    }
+    twice[..16].try_into().ok()
+}
 
 /// The largest message or frame accepted from the push server.
 const MESSAGE_MAX: usize = 64 * 1024;
@@ -54,9 +146,9 @@ impl Push {
         let addrs = (host, 443).to_socket_addrs().map_err(|_| failed("host not found"))?;
         let tcp = addrs
             .into_iter()
-            .find_map(|addr| TcpStream::connect_timeout(&addr, holepunch::HTTP_TIMEOUT).ok())
+            .find_map(|addr| TcpStream::connect_timeout(&addr, HTTP_TIMEOUT).ok())
             .ok_or(failed("could not connect"))?;
-        tcp.set_write_timeout(Some(holepunch::HTTP_TIMEOUT)).map_err(|_| failed("socket"))?;
+        tcp.set_write_timeout(Some(HTTP_TIMEOUT)).map_err(|_| failed("socket"))?;
         let config = crate::tls_config().map_err(|_| failed("TLS setup"))?;
         let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| failed("bad host name"))?;
         let tls = rustls::ClientConnection::new(config, name).map_err(|_| failed("TLS setup"))?;
@@ -65,10 +157,10 @@ impl Push {
 
     /// The WebSocket upgrade on an established stream.
     pub(crate) fn over(mut stream: Box<dyn Wire>, host: &str, access: &str) -> Result<Push, Error> {
-        stream.set_read_timeout(holepunch::HTTP_TIMEOUT).map_err(|_| failed("socket"))?;
-        let uri = holepunch::ws_url(host).parse().map_err(|_| failed("bad host name"))?;
+        stream.set_read_timeout(HTTP_TIMEOUT).map_err(|_| failed("socket"))?;
+        let uri = ws_url(host).parse().map_err(|_| failed("bad host name"))?;
         let mut request = ClientRequestBuilder::new(uri).with_header("Authorization", format!("Bearer {access}"));
-        for (name, value) in holepunch::WS_HEADERS {
+        for (name, value) in WS_HEADERS {
             request = request.with_header(name, value);
         }
         // Notifications are a few hundred bytes of JSON; nothing PSN sends needs more.
@@ -79,7 +171,7 @@ impl Push {
             HandshakeError::Failure(tungstenite::Error::Io(_)) | HandshakeError::Interrupted(_) => failed("no answer"),
             HandshakeError::Failure(_) => failed("upgrade refused"),
         })?;
-        Ok(Push { ws, ping_every: holepunch::WS_PING_INTERVAL, last_ping: Instant::now(), awaiting_pong: false })
+        Ok(Push { ws, ping_every: WS_PING_INTERVAL, last_ping: Instant::now(), awaiting_pong: false })
     }
 
     /// The next notification, waiting up to `wait` for one. `Ok(None)` when none came.
@@ -138,6 +230,80 @@ mod tests {
     use std::thread;
     use tungstenite::handshake::server::{Request, Response};
 
+    const DUID: &str = "00000007000a00c00001028700140023aabbccddeeff00112233445566778899";
+    const SESSION: &str = "01234567-89ab-cdef-0123-456789abcdef";
+
+    /// A console OFFER the way it arrives: `localPeerAddr` has no value.
+    const CONSOLE_OFFER: &str = "ver=1.0, type=text, body={\"action\":\"OFFER\",\"reqId\":3,\"error\":0,\"connRequest\":{\"sid\":777,\"peerSid\":0,\
+        \"skey\":\"AAAAAAAAAAAAAAAAAAAAAA==\",\"natType\":2,\"candidate\":[\
+        {\"type\":\"STATIC\",\"addr\":\"198.51.100.9\",\"mappedAddr\":\"0.0.0.0\",\"port\":9303,\"mappedPort\":0},\
+        {\"type\":\"LOCAL\",\"addr\":\"192.168.1.50\",\"mappedAddr\":\"0.0.0.0\",\"port\":9303,\"mappedPort\":0},\
+        {\"type\":\"LOCAL\",\"addr\":\"fe80::1\",\"mappedAddr\":\"\",\"port\":9303,\"mappedPort\":0}],\
+        \"defaultRouteMacAddr\":\"aa:bb:cc:dd:ee:ff\",\"localPeerAddr\":,\"localHashedId\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQE=\"}}";
+
+    #[test]
+    fn the_push_url_names_the_host() {
+        assert_eq!(ws_url("ps5.np.playstation.net"), "wss://ps5.np.playstation.net/np/pushNotification");
+    }
+
+    fn notice(data_type: &str, data: &str) -> String {
+        format!(r#"{{"dataType":"{data_type}","to":{{"onlineId":"someone"}},"body":{{"data":{data}}}}}"#)
+    }
+
+    #[test]
+    fn notifications_are_told_apart() {
+        let parse = |t: &str, d: &str| Notification::parse(&notice(t, d)).unwrap();
+        assert_eq!(parse("psn:sessionManager:sys:remotePlaySession:created", "{}"), Notification::SessionCreated);
+        assert_eq!(
+            parse("psn:sessionManager:sys:rps:members:created", &format!(r#"{{"members":[{{"deviceUniqueId":"{DUID}"}}]}}"#)),
+            Notification::MemberCreated { duid: Some(DUID.into()) }
+        );
+        assert_eq!(parse("psn:sessionManager:sys:rps:members:created", "{}"), Notification::MemberCreated { duid: None });
+        assert_eq!(parse("psn:sessionManager:sys:rps:members:deleted", "{}"), Notification::MemberDeleted);
+        assert_eq!(
+            parse("psn:sessionManager:sys:remotePlaySession:deleted", &format!(r#"{{"sessionId":"{SESSION}"}}"#)),
+            Notification::SessionDeleted { session_id: Some(SESSION.into()) }
+        );
+        assert_eq!(parse("psn:something:else", "{}"), Notification::Other);
+        assert_eq!(Notification::parse(r#"{"no":"type"}"#), None);
+        assert_eq!(Notification::parse("pong"), None);
+
+        let payload = serde_json::to_string(CONSOLE_OFFER).unwrap();
+        let n = parse("psn:sessionManager:sys:rps:sessionMessage:created", &format!(r#"{{"sessionMessage":{{"payload":{payload}}}}}"#));
+        assert_eq!(n, Notification::SessionMessage(holepunch::Message::parse(CONSOLE_OFFER)));
+        assert!(matches!(n, Notification::SessionMessage(Some(_))));
+        let n = parse("psn:sessionManager:sys:rps:sessionMessage:created", r#"{"sessionMessage":{"payload":"junk"}}"#);
+        assert_eq!(n, Notification::SessionMessage(None));
+    }
+
+    #[test]
+    fn custom_data1_is_base64_twice() {
+        let secret: [u8; 16] = std::array::from_fn(|i| i as u8 + 1);
+        let wrap = |bytes: &[u8]| STANDARD.encode(STANDARD.encode(bytes));
+        assert_eq!(decode_custom_data1(&wrap(&secret)), Some(secret));
+        assert_eq!(wrap(&secret).len(), 32);
+        // Up to four extra bytes are ignored; fewer than 16, or more than 20, is refused.
+        assert_eq!(decode_custom_data1(&wrap(&[&secret[..], &[9; 4]].concat())), Some(secret));
+        assert_eq!(decode_custom_data1(&wrap(&[&secret[..], &[9; 5]].concat())), None);
+        assert_eq!(decode_custom_data1(&wrap(&secret[..15])), None);
+        assert_eq!(decode_custom_data1(&STANDARD.encode(secret)), None, "only once encoded");
+        assert_eq!(decode_custom_data1("***"), None);
+        let n = Notification::parse(&notice("psn:sessionManager:sys:rps:customData1:updated", &format!(r#"{{"customData1":"{}"}}"#, wrap(&secret))));
+        assert_eq!(n, Some(Notification::CustomData1(Some(secret))));
+    }
+
+    #[test]
+    fn secrets_and_ids_do_not_show_when_printed() {
+        let secret = format!("{:?}", Notification::CustomData1(Some([0x11; 16])));
+        assert!(!secret.contains("17") && !secret.contains("11"), "{secret}");
+        let member = format!("{:?}", Notification::MemberCreated { duid: Some(DUID.into()) });
+        assert!(!member.contains("0000") && !member.contains("aabb"), "{member}");
+        let deleted = format!("{:?}", Notification::SessionDeleted { session_id: Some(SESSION.into()) });
+        assert!(!deleted.contains("0123"), "{deleted}");
+        let message = format!("{:?}", Notification::SessionMessage(holepunch::Message::parse(CONSOLE_OFFER)));
+        assert!(!message.contains("198.51") && !message.contains("777"), "{message}");
+    }
+
     type Server = WebSocket<TcpStream>;
     type Headers = Vec<(String, String)>;
 
@@ -178,7 +344,7 @@ mod tests {
         assert_eq!(header("path"), Some("/np/pushNotification"));
         assert_eq!(header("host"), Some("push.playstation.net"));
         assert_eq!(header("authorization"), Some("Bearer ACCESS"));
-        for (name, value) in holepunch::WS_HEADERS {
+        for (name, value) in WS_HEADERS {
             assert_eq!(header(&name.to_ascii_lowercase()), Some(value), "{name}");
         }
     }
