@@ -1334,6 +1334,7 @@ fn stream(
     'outer: loop {
         let t = now();
         rx.now_us = t;
+        rx.out.events.flush();
         if ctrl_done.load(Ordering::Acquire) {
             result = Err(if connected {
                 Fail::Err(SessionError::ConnectionLost)

@@ -152,6 +152,21 @@ impl EventTx {
         self.push_item(Item::Report(Box::new(r)));
     }
 
+    /// Moves spilled items on into the ring as it frees up. Once per stream-loop pass, so a
+    /// spilled rumble does not wait for the next push; a branch when nothing is spilled.
+    pub(crate) fn flush(&mut self) {
+        if self.spill.is_empty() {
+            return;
+        }
+        if let Some((p, wake)) = self.ring.as_mut() {
+            let before = self.spill.len();
+            flush(p, &mut self.spill);
+            if self.spill.len() < before {
+                wake.unpark();
+            }
+        }
+    }
+
     fn push_item(&mut self, item: Item) {
         let Some((p, wake)) = self.ring.as_mut() else {
             self.q.push_item(item);
@@ -385,6 +400,39 @@ mod tests {
         want.push(SessionEvent::Reconnecting);
         want.push(SessionEvent::Ended { error: None });
         assert_eq!(*seen, want);
+    }
+
+    fn wait_for(sink: &SlowSink, n: usize) {
+        let t = std::time::Instant::now();
+        while sink.seen.lock().unwrap().len() < n {
+            assert!(t.elapsed() < Duration::from_secs(5), "only {} of {n} delivered", sink.seen.lock().unwrap().len());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn flush_moves_the_spill_on_without_another_push() {
+        let (sink, done) = gated();
+        let q = spawn(sink.clone(), None);
+        assert!(q.push(SessionEvent::Connecting));
+        std::thread::sleep(Duration::from_millis(20));
+        let mut tx = q.ring_tx();
+        for i in 0..100 {
+            tx.push(rumble(i));
+        }
+        assert_eq!(tx.spill.len(), 100 - (RING - 1));
+        *sink.gate.lock().unwrap() = true;
+        sink.cv.notify_all();
+        wait_for(&sink, RING);
+        // Still holding the ring: only flush can deliver the rest.
+        tx.flush();
+        assert!(tx.spill.is_empty());
+        wait_for(&sink, 101);
+        drop(tx);
+        assert!(q.push(SessionEvent::Ended { error: None }));
+        done.recv_timeout(Duration::from_secs(5)).expect("Ended delivered");
+        let seen = sink.seen.lock().unwrap();
+        assert_eq!(seen[1..101], (0..100).map(rumble).collect::<Vec<_>>()[..]);
     }
 
     #[test]
