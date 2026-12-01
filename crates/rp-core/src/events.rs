@@ -14,7 +14,7 @@
 use crate::{EventSink, Report, ReportHook, SessionEvent, lock};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::Thread;
 
@@ -57,6 +57,8 @@ pub(crate) struct EventQueue {
     ring_drops: AtomicU64,
     /// State items that found the ring full and waited in the [`EventTx`] spill instead.
     ring_spills: AtomicU64,
+    /// An [`EventTx`] holds the ring. For the debug check in [`EventQueue::push`].
+    ring_held: AtomicBool,
 }
 
 impl EventQueue {
@@ -78,11 +80,17 @@ impl EventQueue {
         true
     }
 
+    /// Rule: no mutex push while an [`EventTx`] holds the ring. The event thread reads only
+    /// the ring until the holder hands it back, so this event would wait for the stream to
+    /// end (stats would drop, state events pile up meanwhile). Checked in debug builds.
     pub(crate) fn push(&self, ev: SessionEvent) -> bool {
+        self.check_ring_free();
         self.push_item(Item::Event(ev))
     }
 
+    /// The same rule as [`EventQueue::push`].
     pub(crate) fn push_report(&self, r: Report) -> bool {
+        self.check_ring_free();
         self.push_item(Item::Report(Box::new(self.stamp(r))))
     }
 
@@ -93,8 +101,17 @@ impl EventQueue {
         r
     }
 
+    fn check_ring_free(&self) {
+        debug_assert!(
+            !self.ring_held.load(Ordering::Relaxed),
+            "rp-core: EventQueue::push while an EventTx holds the ring; push through the EventTx"
+        );
+    }
+
     /// The lock-free way in for the stream loop, for as long as the returned [`EventTx`]
-    /// lives. If the ring is unavailable (already held, queue closed, no event thread, or the
+    /// lives. Rule: while it holds the ring, nothing pushes through [`EventQueue::push`] (that
+    /// event would wait until the ring is handed back); push through the `EventTx`.
+    /// If the ring is unavailable (already held, queue closed, no event thread, or the
     /// event thread has not yet read the last holder's `Back`), the [`EventTx`] pushes through
     /// the mutex instead. Taking only an empty ring is what keeps a slot free for `Back`.
     pub(crate) fn ring_tx(self: &Arc<Self>) -> EventTx {
@@ -104,6 +121,7 @@ impl EventQueue {
         if let Some(p) = slot.take_if(|p| p.slots() == RING) {
             if self.push_item(Item::ToRing) {
                 tx.ring = Some((p, wake));
+                self.ring_held.store(true, Ordering::Relaxed);
                 tx.spill.reserve(CAPACITY);
             } else {
                 *slot = Some(p);
@@ -210,6 +228,8 @@ impl Drop for EventTx {
         for i in self.spill.drain(..) {
             self.q.push_item(i);
         }
+        // After Back and the spill: from here on, mutex pushes are in order again.
+        self.q.ring_held.store(false, Ordering::Relaxed);
         *lock(&self.q.ring) = Some(p);
         wake.unpark();
     }
@@ -251,6 +271,7 @@ pub(crate) fn spawn(sink: Arc<dyn EventSink>, mut report: Option<ReportHook>) ->
         consumer: OnceLock::new(),
         ring_drops: AtomicU64::new(0),
         ring_spills: AtomicU64::new(0),
+        ring_held: AtomicBool::new(false),
     });
     let mut reader = Reader { q: q.clone(), ring: consumer, in_ring: false };
     let r = std::thread::Builder::new().name("rp-events".into()).spawn(move || {
@@ -481,6 +502,43 @@ mod tests {
         want.push(SessionEvent::Reconnecting);
         want.push(SessionEvent::Ended { error: None });
         assert_eq!(*sink.0.lock().unwrap(), want);
+    }
+
+    /// The rule on `EventQueue::push`: not while an `EventTx` holds the ring.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "EventQueue::push while an EventTx holds the ring")]
+    fn a_mutex_push_while_the_ring_is_held_trips_the_debug_check() {
+        struct Null;
+        impl EventSink for Null {
+            fn on_event(&self, _: SessionEvent) {}
+        }
+        let q = spawn(Arc::new(Null), None);
+        let tx = q.ring_tx();
+        assert!(tx.ring.is_some());
+        q.push(SessionEvent::Reconnecting);
+    }
+
+    /// What the rule prevents, in release builds: a mutex push made while the ring is held
+    /// reaches the sink only after the `EventTx` is dropped.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn a_mutex_push_while_the_ring_is_held_waits_for_the_hand_back() {
+        let (sink, done) = gated();
+        *sink.gate.lock().unwrap() = true;
+        let q = spawn(sink.clone(), None);
+        let mut tx = q.ring_tx();
+        assert!(tx.ring.is_some());
+        q.push(SessionEvent::Reconnecting);
+        tx.push(rumble(1));
+        wait_for(&sink, 1);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(*sink.seen.lock().unwrap(), vec![rumble(1)]);
+        drop(tx);
+        wait_for(&sink, 2);
+        q.push(SessionEvent::Ended { error: None });
+        done.recv_timeout(Duration::from_secs(5)).expect("Ended delivered");
+        assert_eq!(sink.seen.lock().unwrap()[..2], [rumble(1), SessionEvent::Reconnecting]);
     }
 
     #[test]
