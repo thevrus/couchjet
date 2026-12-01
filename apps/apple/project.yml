@@ -81,6 +81,12 @@ targets:
       - target: CouchjetWidget
     sources:
       - Sources
+    # Read only by a hardened-runtime signature (scripts/release-mac.sh), which blocks the
+    # microphone without it. The app is not sandboxed: network and Bluetooth need nothing here.
+    entitlements:
+      path: Couchjet.entitlements
+      properties:
+        com.apple.security.device.audio-input: true
     settings:
       groups: [CouchjetShared]
       base:
@@ -88,6 +94,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.couchjet.app
         INFOPLIST_FILE: Info.plist
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: Couchjet looks for PlayStation consoles on your network so you can play them on this Mac.
+        # Ad hoc for local and CI builds; scripts/release-mac.sh signs with Developer ID and the
+        # hardened runtime when a team is given.
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual
         ENABLE_HARDENED_RUNTIME: NO

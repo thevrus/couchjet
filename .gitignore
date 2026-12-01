@@ -19,3 +19,6 @@ docs/sony-baseline.md
 
 .playwright-mcp
 .claude/worktrees/
+# scripts/release-mac.sh output
+/build/
+/dist/

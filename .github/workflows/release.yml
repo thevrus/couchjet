@@ -1,5 +1,5 @@
-# Builds Couchjet for a version tag (v1.2.3): the Mac zip, the Android APK and an unsigned iPad
-# IPA go on GitHub Releases; the update feeds go on the gh-pages branch:
+# Builds Couchjet for a version tag (v1.2.3): the Mac app (a notarized DMG, or an ad hoc zip), the
+# Android APK and an unsigned iPad IPA go on GitHub Releases; the update feeds go on gh-pages:
 #   appcast.xml   Sparkle's signed feed for the Mac app.
 #   updates.json  the Android app's feed (APK URL, size, SHA-256; Updates.kt) and the iPad app's
 #                 "new version" notice (UpdateNotice.swift).
@@ -11,9 +11,17 @@
 #                           is signed with the same key as the installed app, so never change it.
 #                           Its certificate's SHA-256 is pinned in apps/android/release-cert.sha256.
 # The runner needs a JDK 17+, jq and the Android SDK (ANDROID_HOME) besides Xcode.
-# The Mac app is ad-hoc signed, not notarized (users choose Open Anyway on first launch). The IPA
-# is unsigned: iPadOS installs it only through a sideloading tool that signs it (AltStore,
-# Sideloadly), and it can't update itself, so the iPad feed is a notice with a link.
+#   DEVELOPER_ID_P12_BASE64, DEVELOPER_ID_P12_PASSWORD
+#                           the "Developer ID Application" certificate and key (.p12) of the
+#                           personal Apple Developer team.
+#   APPLE_TEAM_ID           that team's ID.
+#   ASC_KEY_P8_BASE64, ASC_KEY_ID, ASC_ISSUER_ID
+#                           an App Store Connect team API key (Developer role) for notarytool.
+# With the Developer ID secrets set, the Mac app ships as a notarized DMG that opens without a
+# warning (apps/apple/scripts/release-mac.sh). Without them it is an ad hoc signed zip and people
+# choose Open Anyway on first launch. The IPA is unsigned: iPadOS installs it only through a
+# sideloading tool that signs it (AltStore, Sideloadly), and it can't update itself, so the iPad
+# feed is a notice with a link.
 name: Release
 on:
   push:
@@ -26,6 +34,13 @@ concurrency:
 jobs:
   release:
     runs-on: xcode-27
+    # Developer ID signing for the Mac app (apps/apple/scripts/release-mac.sh); empty = ad hoc.
+    env:
+      TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_PATH: ${{ github.workspace }}/build/AuthKey.p8
+      SIGNING_KEYCHAIN: ${{ github.workspace }}/build/couchjet-signing.keychain-db
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,18 +62,34 @@ jobs:
           # Sparkle compares CFBundleVersion: derive it from the version so it only goes up.
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "BUILD=$((MA * 1000000 + MI * 1000 + PA))" >> "$GITHUB_ENV"
-      - name: Build
+      - name: Developer ID certificate and notary key (when set up)
+        env:
+          P12: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          ASC_P8: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: |
+          if [ -z "$TEAM_ID" ]; then echo "No APPLE_TEAM_ID secret: the Mac app stays ad hoc signed"; exit 0; fi
+          if [ -z "$P12" ] || [ -z "$P12_PASSWORD" ] || [ -z "$ASC_P8" ] || [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ]; then
+            echo "APPLE_TEAM_ID is set but another Developer ID secret is empty: set all six or none"; exit 1
+          fi
+          # A keychain of its own, removed by the last step: the runner may be a shared Mac.
+          mkdir -p build
+          KCPW=$(uuidgen)
+          security create-keychain -p "$KCPW" "$SIGNING_KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$SIGNING_KEYCHAIN"
+          security unlock-keychain -p "$KCPW" "$SIGNING_KEYCHAIN"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/devid.p12"
+          security import "$RUNNER_TEMP/devid.p12" -k "$SIGNING_KEYCHAIN" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/devid.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPW" "$SIGNING_KEYCHAIN" >/dev/null
+          # The list prints quoted paths; eval keeps paths with spaces whole.
+          eval "security list-keychains -d user -s \"\$SIGNING_KEYCHAIN\" $(security list-keychains -d user | tr '\n' ' ')"
+          printf '%s' "$ASC_P8" | base64 --decode > "$ASC_KEY_PATH"
+      - name: Mac app (notarized DMG with Developer ID, else ad hoc zip)
         run: |
           brew install xcodegen
           (cd apps/apple && xcodegen generate)
-          xcodebuild -project apps/apple/Couchjet.xcodeproj -scheme Couchjet -configuration Release \
-            -derivedDataPath build/dd \
-            -disableAutomaticPackageResolution \
-            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" build
-      - name: The built app can update itself
-        run: |
-          KEY=$(plutil -extract SUPublicEDKey raw build/dd/Build/Products/Release/Couchjet.app/Contents/Info.plist)
-          test -n "$KEY" || { echo "SUPublicEDKey is empty: this build could never receive updates"; exit 1; }
+          apps/apple/scripts/release-mac.sh
       - name: iPad (unsigned IPA)
         run: |
           rustup target add aarch64-apple-ios aarch64-linux-android
@@ -98,11 +129,6 @@ jobs:
           APKSIGNER="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner"
           GOT=$("$APKSIGNER" verify --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
           test "$GOT" = "$PIN" || { echo "APK signed with $GOT, expected $PIN"; exit 1; }
-      - name: Archive
-        run: |
-          mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent \
-            build/dd/Build/Products/Release/Couchjet.app "dist/Couchjet-$VERSION.zip"
       - name: Appcast (signed with the EdDSA key)
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
@@ -117,10 +143,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "dist/Couchjet-$VERSION.zip" \
+            gh release upload "$GITHUB_REF_NAME" dist/Couchjet-"$VERSION".* \
               "dist-extra/Couchjet-$VERSION.apk" "dist-extra/Couchjet-$VERSION.ipa" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "dist/Couchjet-$VERSION.zip" \
+            gh release create "$GITHUB_REF_NAME" dist/Couchjet-"$VERSION".* \
               "dist-extra/Couchjet-$VERSION.apk" "dist-extra/Couchjet-$VERSION.ipa" \
               --title "Couchjet $VERSION" --generate-notes
           fi
@@ -149,3 +175,8 @@ jobs:
           cd pages && git add appcast.xml updates.json
           git diff --cached --quiet || git commit -m "appcast for $VERSION"
           git push origin HEAD:gh-pages
+      - name: Remove the signing keychain and notary key
+        if: always()
+        run: |
+          if [ -f "$SIGNING_KEYCHAIN" ]; then security delete-keychain "$SIGNING_KEYCHAIN" || true; fi
+          rm -f "$ASC_KEY_PATH" "$RUNNER_TEMP/devid.p12"
