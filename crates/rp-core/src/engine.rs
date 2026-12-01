@@ -152,6 +152,8 @@ struct Meter {
     total: Counters,
     idr_requests: u64,
     asm_skipped: u64,
+    /// `asm_skipped` when the current stream started.
+    asm_base: u64,
     /// `set_read_timeout` calls on the stream socket (see [`ReadTimeout`]).
     timeout_sets: u64,
     /// Data messages that went out but found the resend buffer full (see [`send`]).
@@ -159,6 +161,8 @@ struct Meter {
     /// Shared with the input thread, which sends on a clone of the stream socket.
     send_errors: Arc<SendErrors>,
     rtt_us: Option<u64>,
+    /// The heartbeat waiting for its ack: seq, and when it went out (µs, stream clock).
+    hb_sent: Option<(u32, u64)>,
     prev_half_sink: SinkStats,
     half_start: Option<Instant>,
     sec_start: Option<Instant>,
@@ -169,6 +173,87 @@ impl Meter {
         f(&mut self.half);
         f(&mut self.sec);
         f(&mut self.total);
+    }
+
+    /// A complete frame from the assembler: FEC-recovered units, first unit to complete.
+    fn frame(&mut self, fec: u64, latency_us: u64) {
+        self.bump(|c| {
+            c.frames += 1;
+            c.fec += fec;
+            c.latency_sum_us += latency_us;
+        });
+    }
+
+    fn corrupt_frame(&mut self) {
+        self.bump(|c| c.corrupt += 1);
+    }
+
+    fn av_bytes(&mut self, n: u64) {
+        self.bump(|c| c.av_bytes += n);
+    }
+
+    /// Packets lost and received, as reported to congestion control.
+    fn packets(&mut self, lost: u64, received: u64) {
+        self.bump(|c| {
+            c.lost += lost;
+            c.received += received;
+        });
+    }
+
+    /// Packets lost and received over the whole session.
+    fn total_packets(&self) -> (u64, u64) {
+        (self.total.lost, self.total.received)
+    }
+
+    fn idr_requested(&mut self) {
+        self.idr_requests += 1;
+    }
+
+    /// A heartbeat went out as `seq` at `now_us`; its ack gives the round trip.
+    fn heartbeat_sent(&mut self, seq: u32, now_us: u64) {
+        self.hb_sent = Some((seq, now_us));
+    }
+
+    /// The console acknowledged data message `seq` at `now_us`.
+    fn acked(&mut self, seq: u32, now_us: u64) {
+        if let Some((hb, sent)) = self.hb_sent
+            && hb == seq
+        {
+            self.rtt_us = Some(now_us.saturating_sub(sent));
+            self.hb_sent = None;
+        }
+    }
+
+    fn rtt_ms(&self) -> Option<f32> {
+        self.rtt_us.map(|u| u as f32 / 1000.0)
+    }
+
+    fn read_timeout_set(&mut self) {
+        self.timeout_sets += 1;
+    }
+
+    fn send_overflow(&mut self) {
+        self.send_overflows += 1;
+    }
+
+    fn send_error(&self, e: &io::Error) {
+        self.send_errors.record(e);
+    }
+
+    /// Where the input thread, which sends on a clone of the stream socket, counts its errors.
+    fn input_send_errors(&self) -> Arc<SendErrors> {
+        self.send_errors.clone()
+    }
+
+    /// A new stream: its assembler counts IDR-wait skips from zero, and no heartbeat is out.
+    fn stream_started(&mut self) {
+        self.asm_base = self.asm_skipped;
+        self.hb_sent = None;
+    }
+
+    /// The current stream's assembler has skipped `n` frames waiting for an IDR.
+    fn stream_asm_skipped(&mut self, n: u64) {
+        self.asm_skipped = self.asm_base + n;
     }
 
     /// ~2 Hz `SessionStats`.
@@ -182,7 +267,7 @@ impl Meter {
         let shown = if sink.frames_presented > 0 { d.frames_presented } else { d.frames_decoded };
         let pkts = c.lost + c.received;
         SessionStats {
-            rtt_ms: self.rtt_us.map_or(0.0, |u| u as f32 / 1000.0),
+            rtt_ms: self.rtt_ms().unwrap_or(0.0),
             fps_net: c.frames as f32 / dt,
             fps_presented: shown as f32 / dt,
             fps_generated: d.frames_generated as f32 / dt,
@@ -854,8 +939,6 @@ struct Out<'a> {
     pending: Vec<Pending>,
     /// Size of the first frame's profile, once video arrived.
     got_video: Option<(u32, u32)>,
-    /// Heartbeat seq and send time, for the RTT estimate.
-    hb_sent: Option<(u32, u64)>,
     /// The connection verdict's measurement.
     check: netcheck::Window,
     v: bool,
@@ -895,14 +978,10 @@ impl Out<'_> {
                 self.pipe.frame(f.data, f.frame_index, f.is_idr, self.t0 + Duration::from_micros(f.first_unit_us));
                 let lat = now_us.saturating_sub(f.first_unit_us);
                 let fec = f.recovered_by_fec as u64;
-                self.meter.bump(|c| {
-                    c.frames += 1;
-                    c.fec += fec;
-                    c.latency_sum_us += lat;
-                });
+                self.meter.frame(fec, lat);
             }
             FrameEvent::CorruptFrame { from, to } => {
-                self.meter.bump(|c| c.corrupt += 1);
+                self.meter.corrupt_frame();
                 self.pending.push(Pending::Corrupt(from, to));
             }
             FrameEvent::RequestIdr => self.pending.push(Pending::RequestIdr),
@@ -980,8 +1059,6 @@ impl ReadTimeout {
 /// The rx side: socket + everything AV packets touch. Doubles as the Takion sink.
 struct Rx<'a> {
     sock: UdpSocket,
-    /// Assembler IDR-wait skips from earlier attempts.
-    asm_base: u64,
     now_us: u64,
     header_ready: bool,
     asm: FrameAssembler,
@@ -993,8 +1070,7 @@ struct Rx<'a> {
 
 impl Rx<'_> {
     fn on_av(&mut self, h: &AvHeader, data: &[u8]) {
-        let n = data.len() as u64;
-        self.out.meter.bump(|c| c.av_bytes += n);
+        self.out.meter.av_bytes(data.len() as u64);
         let now = self.now_us;
         let rumble = if h.is_video {
             self.audio.tick(now)
@@ -1015,7 +1091,7 @@ impl Rx<'_> {
     }
 
     fn asm_skipped_into_meter(&mut self) {
-        self.out.meter.asm_skipped = self.asm_base + self.asm.stats.frames_skipped_waiting_idr;
+        self.out.meter.stream_asm_skipped(self.asm.stats.frames_skipped_waiting_idr);
     }
 
     fn poll_assembler(&mut self, now: u64) {
@@ -1029,7 +1105,7 @@ impl TakionSink for Rx<'_> {
         // TODO: fail fast (ConnectionLost) on ENETDOWN / ENETUNREACH / EHOSTUNREACH that persist
         // for more than 500 ms with nothing received, instead of waiting out LINK_SILENT_US.
         if let Err(e) = self.sock.send(datagram) {
-            self.out.meter.send_errors.record(&e);
+            self.out.meter.send_error(&e);
         }
     }
 
@@ -1050,14 +1126,7 @@ impl TakionSink for Rx<'_> {
                 }
             }
             TakionEvent::Data { .. } => {}
-            TakionEvent::DataAck { seq_num } => {
-                if let Some((seq, sent)) = out.hb_sent
-                    && seq == seq_num
-                {
-                    out.meter.rtt_us = Some(self.now_us.saturating_sub(sent));
-                    out.hb_sent = None;
-                }
-            }
+            TakionEvent::DataAck { seq_num } => out.meter.acked(seq_num, self.now_us),
             TakionEvent::Av { header, data } => self.on_av(&header, data),
         }
     }
@@ -1078,7 +1147,7 @@ fn sent(r: Result<u32, TakionError>, meter: &mut Meter) -> Result<Option<u32>, F
     match r {
         Ok(seq) => Ok(Some(seq)),
         Err(TakionError::Overflow) => {
-            meter.send_overflows += 1;
+            meter.send_overflow();
             Ok(None)
         }
         Err(e) => Err(other(format!("takion send: {e}"))),
@@ -1263,11 +1332,11 @@ fn stream(
     let inner = cx.inner.clone();
     let pipe = cx.pipe;
     let deadline_us = cx.tuning.deadline_us.unwrap_or(2 * SECOND_US / fps as u64);
+    cx.meter.stream_started();
     let mut rx = Rx {
         sock,
         now_us: 0,
         header_ready: false,
-        asm_base: cx.meter.asm_skipped,
         asm: FrameAssembler::new(FrameAssemblerConfig { codec: Some(codec), deadline_us, ..Default::default() }),
         audio: AvAudio::new(if cx.tuning.no_audio { HapticsOut::off() } else { HapticsOut::open(cx.inner.audio.clone()) }),
         audio_sink: &mut *cx.audio,
@@ -1282,7 +1351,6 @@ fn stream(
             cur_profile: None,
             pending: vec![],
             got_video: None,
-            hb_sent: None,
             check: netcheck::Window::new(fps),
             v,
         },
@@ -1374,10 +1442,7 @@ fn stream(
             && let Some(p) = c.poll(t, &mut rx.pstats)
         {
             let (lost, received) = (p.lost as u64, p.received as u64);
-            rx.out.meter.bump(|c| {
-                c.lost += lost;
-                c.received += received;
-            });
+            rx.out.meter.packets(lost, received);
             takion.send_congestion(&p, &mut rx);
             if watch.as_mut().is_some_and(|w| w.feed(t, lost, received)) {
                 result = Err(Fail::StepDown);
@@ -1389,7 +1454,7 @@ fn stream(
         {
             // Without a seq the ack cannot be matched: no RTT sample from this one.
             if let Some(seq) = try_break!(result, 'outer, send(&mut takion, &mut rx, t, &stream::heartbeat())) {
-                rx.out.hb_sent = Some((seq, t));
+                rx.out.meter.heartbeat_sent(seq, t);
             }
             next_hb = Some(hb + SECOND_US);
         }
@@ -1412,12 +1477,12 @@ fn stream(
                 }
             }
         }
-        let total = rx.out.meter.total;
+        let (lost, received) = rx.out.meter.total_packets();
         if t >= next_stats
-            && let Some((loss, jitter)) = rx.out.check.poll(t, total.lost, total.received)
+            && let Some((loss, jitter)) = rx.out.check.poll(t, lost, received)
         {
             // Senkusha's ping RTT; the heartbeat estimate includes the console's reply delay.
-            let rtt = probe_rtt_ms.or(rx.out.meter.rtt_us.map(|u| u as f32 / 1000.0));
+            let rtt = probe_rtt_ms.or(rx.out.meter.rtt_ms());
             let link = Link::from_u8(inner.link.load(Ordering::Relaxed));
             let mut c = netcheck::verdict(rtt, path_mtu, loss, jitter, link);
             if vpn.is_some() {
@@ -1459,7 +1524,7 @@ fn stream(
         }
         let wait = wake.saturating_sub(now()).clamp(ReadTimeout::FLOOR_US, 100_000);
         if let Some(d) = read_timeout.update(wait) {
-            rx.out.meter.timeout_sets += 1;
+            rx.out.meter.read_timeout_set();
             if let Err(e) = rx.sock.set_read_timeout(Some(d)) {
                 result = Err(other(e.to_string()));
                 break;
@@ -1515,7 +1580,7 @@ fn stream(
                         try_break!(result, 'outer, send(&mut takion, &mut rx, t, &stream::corrupt_frame(from as u32, to as u32)));
                     }
                     Pending::RequestIdr => {
-                        rx.out.meter.idr_requests += 1;
+                        rx.out.meter.idr_requested();
                         try_break!(result, 'outer, send(&mut takion, &mut rx, t, &stream::idr_request()));
                     }
                     Pending::Data(d) => {
@@ -1575,7 +1640,7 @@ fn stream(
                                     next_hb = Some(t + SECOND_US);
                                     // Ask for an IDR now instead of waiting ~1.5 s for the first.
                                     if pacer.connected(at(t)) {
-                                        rx.out.meter.idr_requests += 1;
+                                        rx.out.meter.idr_requested();
                                         try_break!(result, 'outer, send(&mut takion, &mut rx, t, &stream::idr_request()));
                                     }
                                     if height > 1080 {
@@ -1587,7 +1652,7 @@ fn stream(
                                     }
                                     if let Some(s) = input_sock.take() {
                                         // Controller feedback; without it the stream still plays.
-                                        let sink = SockSink { sock: s, errors: rx.out.meter.send_errors.clone() };
+                                        let sink = SockSink { sock: s, errors: rx.out.meter.input_send_errors() };
                                         match spawn_input(takion.feedback_tx(), sink, inner.clone(), feedback_version, t0, input_stop.clone()) {
                                             Ok(h) => input.h = Some(h),
                                             Err(e) => log!(v, "input thread: {e}"),
