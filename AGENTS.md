@@ -29,7 +29,8 @@ Maintained by harness-factory from `.harness/config.json`. Edit the config and r
 
 ## Code structure
 
-- Run `deslop-please` (needs `rustup component add rust-analyzer`) to check for sloppy code structure. Advisory for now: it isn't a hook or a build check until the 18 errors it found on 2026-11-26 are fixed.
+- Run `deslop-please --allow .harness/deslop-allow.txt` (needs `rustup component add rust-analyzer`) so only new errors fail. The baseline lives in `.harness/deslop-allow.txt` (44 diagnostics on 2026-12-01). It isn't a hook or a build check yet.
+- These field leaks are kept on purpose because the accessor is the right interface: `Ctrl::out` (`take_outgoing` is the sans-IO output drain), `RudpChannel::read_timeout` (mirrors `TcpStream` and implements `CtrlIo`), `VtMetalSink::synchronous` (example-only mode toggle), `Inner::link` and `Inner::ps4` (single-writer atomic flags set by the shell).
 - Fix what it flags from first principles; don't make mechanical moves just to hide an error.
     - `module-cycle` and `tangle`: what is the intended layer of abstraction? Which module belongs on which layer?
     - `field-leak` and `shallow-module`: why do these fields or functions exist at all, and how are they used? Can they hide behind a narrow interface? Fix the leaks of one type together, not one at a time.

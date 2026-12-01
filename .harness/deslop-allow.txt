@@ -1,0 +1,51 @@
+# Existing architectural debt suppressed by `deslop-please --allow`.
+# Fixing an entry here never fails CI; new issues not listed here fail.
+module-cycle rp_psn::account,rp_psn::http,rp_psn::remote
+tangle rp_media::apple::Shared,rp_media::apple::framegen::FrameGen,rp_media::apple::framegen::Report,rp_media::apple::framegen::Slot,rp_media::apple::present::Flight,rp_media::apple::present::Presenter,rp_media::apple::present::draw_claimed,rp_media::apple::present::on_frame,rp_media::apple::present::on_frame_within,rp_media::apple::present::presented_handler
+field-leak rp_core::Inner::cmd_tx
+field-leak rp_core::Inner::controller
+field-leak rp_core::Inner::ended
+field-leak rp_core::Inner::events
+field-leak rp_core::Inner::input_cv
+# kept: single-writer atomic flag set by the shell
+field-leak rp_core::Inner::link
+field-leak rp_core::Inner::mic
+field-leak rp_core::Inner::mic_open
+field-leak rp_core::Inner::mic_q
+field-leak rp_core::Inner::passcode
+# kept: single-writer atomic flag set by the shell
+field-leak rp_core::Inner::ps4
+field-leak rp_core::Inner::stop
+field-leak rp_core::Inner::video_visible
+field-leak rp_core::engine::Meter::asm_skipped
+field-leak rp_core::engine::Meter::half
+field-leak rp_core::engine::Meter::idr_requests
+field-leak rp_core::engine::Meter::rtt_us
+field-leak rp_core::engine::Meter::sec
+field-leak rp_core::engine::Meter::total
+field-leak rp_core::pipeline::Pipeline::shared
+field-leak rp_core::pipeline::Shared::dropped_gated
+field-leak rp_core::pipeline::Shared::gate
+field-leak rp_core::pipeline::Shared::queued
+field-leak rp_core::pipeline::Shared::sink_needs_idr
+field-leak rp_core::pipeline::Shared::stats
+# kept: mirrors TcpStream and implements CtrlIo
+field-leak rp_core::rudp_channel::RudpChannel::read_timeout
+field-leak rp_ffi::Slot::stop
+field-leak rp_media::apple::Session::vt
+# kept: example-only mode toggle
+field-leak rp_media::apple::VtMetalSink::synchronous
+field-leak rp_media::apple::present::Flight::pending
+field-leak rp_media::apple::present::Flight::wake
+# kept: take_outgoing is the sans-IO output drain
+field-leak rp_proto::ctrl::Ctrl::out
+field-leak rp_proto::ctrl::Ctrl::remote_port
+field-leak rp_proto::rpcrypt::RpCrypt::ambassador
+field-leak rp_proto::rudp::Link::rudp
+field-leak rp_psn::account::Tokens::account_id
+shallow-module rp_proto::ctrl
+shallow-module rp_psn::holepunch
+wide-directory crates/rp-core/src/
+wide-directory crates/rp-proto/src/
+long-file crates/rp-media/src/apple/present.rs
+long-file crates/rp-proto/src/takion.rs

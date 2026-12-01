@@ -62,7 +62,7 @@ Rules for the hot path:
 ### ADR-2 Sans-IO protocol crate
 - **Decision:** `rp-proto` contains pure state machines with bytes in, bytes and events out, plus an explicit clock. It has no sockets, threads or `std::time::Instant::now()`. `discovery.rs` currently does I/O and will be split into `discovery` (codec) and `rp-net` (sockets).
 - **Why:** deterministic tests, fuzzing every parser, replaying captured sessions from pcap to reproduce lag bugs offline, and the same code running unchanged on iOS and Android.
-- **Sockets:** `rp-net` owns every socket. The state machines don't care where a socket came from, because PSN remote play hole-punches a UDP socket that then becomes the Takion socket. `rp-net` hands sockets from the control plane to the media plane.
+- **Sockets:** `rp-net` applies socket policy when the engine adopts a socket. Whoever binds a socket (`rp-core` for LAN, `rp-psn` for the hole-punched PSN socket), the engine adopts it at one point (`engine.rs` stream setup) and applies `rp-net`'s policy there (`mark_stream_socket`, `set_dont_fragment`, `tunnel_interface`, `on_physical_lan`). The state machines don't care where a socket came from, because PSN remote play hole-punches a UDP socket that then becomes the Takion socket.
 
 ### ADR-3 No async runtime on the hot path
 - **Decision:** the media and input paths use dedicated OS threads with SPSC rings. The control plane (registration HTTP, session handshake, later PSN holepunching) may use a small async runtime if it pays for itself; that will be decided when `rp-net` grows.
