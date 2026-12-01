@@ -435,6 +435,54 @@ mod tests {
         assert_eq!(seen[1..101], (0..100).map(rumble).collect::<Vec<_>>()[..]);
     }
 
+    /// A live producer and an ungated event thread: every state event arrives, in order.
+    #[test]
+    fn a_live_producer_loses_and_reorders_nothing() {
+        const N: usize = 5000;
+        struct Collect(Mutex<Vec<SessionEvent>>, Mutex<Option<mpsc::Sender<()>>>);
+        impl EventSink for Collect {
+            fn on_event(&self, ev: SessionEvent) {
+                let end = matches!(ev, SessionEvent::Ended { .. });
+                self.0.lock().unwrap().push(ev);
+                if end && let Some(tx) = self.1.lock().unwrap().take() {
+                    tx.send(()).unwrap();
+                }
+            }
+        }
+        let numbered = |i: usize| SessionEvent::Rumble(rp_proto::feedback::Rumble { left: (i >> 8) as u8, right: i as u8 });
+        let (dtx, done) = mpsc::channel();
+        let sink = Arc::new(Collect(Mutex::new(vec![]), Mutex::new(Some(dtx))));
+        let q = spawn(sink.clone(), None);
+        q.push(SessionEvent::Connecting);
+        let producer = {
+            let q = q.clone();
+            std::thread::spawn(move || {
+                // Two streams, as across a reconnect; the loop flushes each pass.
+                for half in [0..N / 2, N / 2..N] {
+                    let mut tx = q.ring_tx();
+                    for i in half {
+                        tx.push(numbered(i));
+                        if i % 7 == 0 {
+                            tx.flush();
+                        }
+                    }
+                    drop(tx);
+                    q.push(SessionEvent::Reconnecting);
+                }
+                q.push(SessionEvent::Ended { error: None });
+            })
+        };
+        producer.join().unwrap();
+        done.recv_timeout(Duration::from_secs(10)).expect("Ended delivered");
+        let mut want = vec![SessionEvent::Connecting];
+        want.extend((0..N / 2).map(numbered));
+        want.push(SessionEvent::Reconnecting);
+        want.extend((N / 2..N).map(numbered));
+        want.push(SessionEvent::Reconnecting);
+        want.push(SessionEvent::Ended { error: None });
+        assert_eq!(*sink.0.lock().unwrap(), want);
+    }
+
     #[test]
     fn reports_carry_the_ring_counters() {
         struct Null;
