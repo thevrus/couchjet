@@ -304,6 +304,8 @@ impl Meter {
             assembler_skipped_waiting_idr: self.asm_skipped,
             timeout_sets: self.timeout_sets,
             send_overflows: self.send_overflows,
+            // Stamped by the event queue when the report enters it.
+            events_dropped: 0,
             send_errors: self.send_errors.count.load(Ordering::Relaxed),
             last_send_errno: self.send_errors.last_errno(),
             first_presented_ms: sh.first_presented_ms(),

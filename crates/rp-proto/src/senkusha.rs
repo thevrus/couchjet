@@ -673,7 +673,9 @@ impl Senkusha {
     }
 
     /// Sends a protobuf DATA message with chunk flags 1. On a send error, finishes with it and
-    /// returns `None`.
+    /// returns `None`. If Takion's resend buffer was full the message went out untracked, so no
+    /// DataAck comes and the waiting phase ends by its deadline (the stream then uses defaults).
+    /// Senkusha sends a handful of messages against a 1024-slot buffer, so this is theoretical.
     fn send_msg(&mut self, now_us: u64, channel: u16, msg: &TakionMessage, sink: &mut impl SenkushaSink) -> Option<u32> {
         self.pb_buf.clear();
         // Encoding into a Vec cannot run out of space.

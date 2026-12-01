@@ -41,7 +41,7 @@ struct State {
 impl State {
     /// The drop policy. Returns false if the item was dropped (queue full and droppable, or
     /// already closed).
-    fn admit(&mut self, item: Item) -> bool {
+    fn admit(&mut self, mut item: Item) -> bool {
         if self.closed {
             return false;
         }
@@ -49,8 +49,11 @@ impl State {
             self.dropped += 1;
             return false;
         }
-        if matches!(item, Item::Event(SessionEvent::Ended { .. })) {
-            self.closed = true;
+        match &mut item {
+            Item::Event(SessionEvent::Ended { .. }) => self.closed = true,
+            // Stamped under the queue lock: the only release signal that the sink is too slow.
+            Item::Report(r) => r.events_dropped = self.dropped,
+            _ => {}
         }
         self.items.push_back(item);
         true
@@ -197,6 +200,14 @@ mod tests {
     use crate::{SessionError, SessionStats};
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn a_report_carries_the_drop_count_when_queued() {
+        let mut s = State { dropped: 5, ..Default::default() };
+        assert!(s.admit(Item::Report(Box::default())));
+        let Some(Item::Report(r)) = s.items.pop_back() else { panic!("report not queued") };
+        assert_eq!(r.events_dropped, 5);
+    }
 
     struct Null;
     impl EventSink for Null {
