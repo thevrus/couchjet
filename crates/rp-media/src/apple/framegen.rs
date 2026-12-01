@@ -63,7 +63,7 @@ use super::hud::Hud;
 use super::still::Locked;
 use super::{Counters, Frame, FrameTimes, Shared, lock, present};
 use crate::dedup::{Detector, Seen};
-use crate::pace::{Arrival, Pacer, Turn};
+use crate::pace::{self, Arrival, DueFrame, DueVerdict, Gone, Pacer, Turn};
 
 const ENV: &str = "RP_MEDIA_FRAMEGEN";
 
@@ -72,14 +72,6 @@ const ENV: &str = "RP_MEDIA_FRAMEGEN";
 /// what was on screen.
 const TRACE_ENV: &str = "RP_MEDIA_FRAMEGEN_TRACE";
 
-/// Drawables frames may claim beyond what the presenter counts as free. The presenter frees a
-/// drawable when it is reported on screen, 18 to 26 ms after it was presented on a composited
-/// window, which caps two in flight near 90 frames a second. The layer has the drawable back
-/// sooner: with one more claimed, a live 1080p60 session lost 2 real and 58 generated frames
-/// in 85 s (before: up to 30 and 60 every 5 s) and taking a drawable took 3 to 6 ms at worst,
-/// apart from one 363 ms call.
-const EXTRA: u32 = 1;
-
 /// The display's refresh rate when the layer's owner has not said (`Flight::refresh_hz`).
 /// The app says on every display it asks for generated frames on, 60 Hz and up.
 const REFRESH_HZ: f64 = 120.0;
@@ -87,26 +79,6 @@ const REFRESH_HZ: f64 = 120.0;
 /// Destination buffers the processor writes into, in turn. One is free again as soon as the GPU
 /// has sampled it, a few milliseconds after it is presented.
 const OUTPUTS: usize = 6;
-
-/// The most frames queued for their slots. Half of them at most are generated, which leaves
-/// buffers for the one being written and the ones on their way to the screen.
-const MAX_DUE: usize = 6;
-
-/// A generated frame this many seconds past its slot is not shown.
-const GENERATED_LATE: f64 = 0.004;
-
-/// How long before a frame's slot the second thread hands it to the presenter, in seconds.
-/// Metal holds it from there to the exact time. Short, because the frame occupies one of the
-/// layer's three drawables from this moment until it is on screen.
-const WAKE_EARLY: f64 = 0.0005;
-
-/// How long a frame may wait for a free drawable. A real frame waits most of a slot, since
-/// losing it loses picture the console sent. A generated one waits less than the gap between
-/// its slot and the refresh after it, so a late one still lands on its own refresh; at half a
-/// millisecond most generated frames were given up while the frame before was still on its
-/// way to the screen.
-const REAL_WAIT: Duration = Duration::from_millis(6);
-const GENERATED_WAIT: Duration = Duration::from_millis(3);
 
 /// How often the idle thread checks whether the sink is gone.
 const POLL: Duration = Duration::from_millis(100);
@@ -325,24 +297,41 @@ impl FrameGen {
     fn schedule(&self, counters: &Counters, epoch: u64, at: f64, real: bool, mut frame: Frame) {
         frame.times.present_at = at;
         let mut due = lock(&self.due);
-        if self.epoch.load(Relaxed) != epoch {
-            // Taken before frames went straight to the presenter again: too old to show.
-            if real {
-                counters.dropped_handover.fetch_add(1, Relaxed);
-            }
+        // Taken before frames went straight to the presenter again: too old to show.
+        if let Some(gone) = pace::admit(real, self.epoch.load(Relaxed) == epoch) {
+            self.count(counters, gone, real);
             return;
         }
         due.push_back(Due { real, epoch, frame });
-        while due.len() > MAX_DUE {
+        for _ in 0..pace::evictions(due.len()) {
             if let Some(old) = due.pop_front() {
-                self.lost[usize::from(!old.real)].fetch_add(1, Relaxed);
-                if old.real {
-                    counters.dropped_superseded.fetch_add(1, Relaxed);
-                }
+                self.count(counters, Gone::Superseded, old.real);
             }
         }
         drop(due);
         self.due_wake.notify_one();
+    }
+
+    /// Counts a frame that was not shown, each kind of [`Gone`] in its own counter.
+    fn count(&self, counters: &Counters, gone: Gone, real: bool) {
+        match gone {
+            Gone::Handover => {
+                counters.dropped_handover.fetch_add(1, Relaxed);
+            }
+            Gone::Hidden => {
+                counters.skipped_hidden.fetch_add(1, Relaxed);
+            }
+            Gone::LateGenerated => {
+                self.lost[1].fetch_add(1, Relaxed);
+            }
+            Gone::Superseded => {
+                self.lost[usize::from(!real)].fetch_add(1, Relaxed);
+                if real {
+                    counters.dropped_superseded.fetch_add(1, Relaxed);
+                }
+            }
+            Gone::Uncounted => {}
+        }
     }
 
     /// Body of the second thread: hands each queued frame to the presenter shortly before its
@@ -359,7 +348,7 @@ impl FrameGen {
             }
             let now = CACurrentMediaTime();
             let wait = match due.front() {
-                Some(next) => next.frame.times.present_at - WAKE_EARLY - now,
+                Some(next) => pace::due_in(next.frame.times.present_at, now),
                 None => POLL.as_secs_f64(),
             };
             if wait <= 0.0 {
@@ -367,34 +356,24 @@ impl FrameGen {
                     drop(due);
                     let at = frame.times.present_at;
                     frame.queued = Instant::now();
-                    // A generated frame this late would only delay the real one behind it.
-                    // One taken before generated frames went off is older than what the
-                    // decode thread shows now; one already waiting for a drawable at that
-                    // moment can still follow a newer frame, once. A hidden picture takes no
-                    // drawables.
-                    let stale = !real && now - at > GENERATED_LATE;
-                    let old = self.epoch.load(Relaxed) != epoch;
-                    let paused = strong.present_paused.load(Relaxed);
-                    if stale || old || paused || strong.present_stop.load(Relaxed) {
-                        // Lost to lateness alone: the others were not going to be shown.
-                        if stale && !old && !paused {
-                            self.lost[1].fetch_add(1, Relaxed);
-                        }
-                        if real && paused {
-                            strong.counters.skipped_hidden.fetch_add(1, Relaxed);
-                        }
-                        drop(strong);
-                        due = lock(&self.due);
-                        continue;
+                    let verdict = DueFrame {
+                        real,
+                        at,
+                        now,
+                        epoch_ok: self.epoch.load(Relaxed) == epoch,
+                        paused: strong.present_paused.load(Relaxed),
+                        stopping: strong.present_stop.load(Relaxed),
                     }
-                    let wait = if real { REAL_WAIT } else { GENERATED_WAIT };
-                    // A generated frame may take the last drawable: holding one back for the
-                    // real frame behind it lost four generated frames in five, and a real
-                    // frame lost between two generated ones leaves the motion even.
-                    if !present::on_frame_within(&strong, frame, wait, EXTRA) {
-                        self.lost[usize::from(!real)].fetch_add(1, Relaxed);
-                    } else if !real {
-                        strong.counters.generated.fetch_add(1, Relaxed);
+                    .verdict();
+                    match verdict {
+                        DueVerdict::Drop(gone) => self.count(&strong.counters, gone, real),
+                        DueVerdict::Present { wait, extra } => {
+                            if !present::on_frame_within(&strong, frame, wait, extra) {
+                                self.lost[usize::from(!real)].fetch_add(1, Relaxed);
+                            } else if !real {
+                                strong.counters.generated.fetch_add(1, Relaxed);
+                            }
+                        }
                     }
                     drop(strong);
                     due = lock(&self.due);

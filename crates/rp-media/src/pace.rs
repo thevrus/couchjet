@@ -7,6 +7,10 @@
 //! how long it took ([`Pacer::ran`]) and asks for the two presentation times
 //! ([`Pacer::place`]).
 //!
+//! The thread that shows the frames asks [`admit`] and [`evictions`] as it queues one, then
+//! [`due_in`] and, once that time has come, [`DueFrame::verdict`] (the due verdict): present it
+//! or drop it, and why ([`Gone`]). The clock is the caller's.
+//!
 //! No generated frame is made across a cut, where the two pictures have nothing in common, nor
 //! in front of a picture that barely differs from the one before, where it would show no
 //! motion (see [`crate::dedup::Seen`]).
@@ -16,6 +20,8 @@
 //! fails doubles the rest, up to [`REST_MAX`], because a try is paid for in lost frames; the
 //! rest is short again once the processor has kept up for [`REST_FRAMES`] runs. From the
 //! first failed try until then [`Pacer::behind`] is up, for whoever tells the player.
+
+use std::time::Duration;
 
 use crate::dedup::Seen;
 
@@ -424,9 +430,138 @@ fn next_slot(earliest: f64, half: f64, anchor: f64, last: f64, now: f64, refresh
     origin + ((earliest - origin) / half - SLOT_EARLY).ceil() * half
 }
 
+/// The most frames queued for their slots. Half of them at most are generated, which leaves
+/// buffers for the one being written and the ones on their way to the screen.
+pub const MAX_DUE: usize = 6;
+
+/// A generated frame this many seconds past its slot is not shown.
+pub const GENERATED_LATE: f64 = 0.004;
+
+/// How long before a frame's slot the second thread hands it to the presenter, in seconds.
+/// Metal holds it from there to the exact time. Short, because the frame occupies one of the
+/// layer's three drawables from this moment until it is on screen.
+pub const WAKE_EARLY: f64 = 0.0005;
+
+/// How long a frame may wait for a free drawable. A real frame waits most of a slot, since
+/// losing it loses picture the console sent. A generated one waits less than the gap between
+/// its slot and the refresh after it, so a late one still lands on its own refresh; at half a
+/// millisecond most generated frames were given up while the frame before was still on its
+/// way to the screen.
+pub const REAL_WAIT: Duration = Duration::from_millis(6);
+pub const GENERATED_WAIT: Duration = Duration::from_millis(3);
+
+/// Drawables frames may claim beyond what the presenter counts as free. The presenter frees a
+/// drawable when it is reported on screen, 18 to 26 ms after it was presented on a composited
+/// window, which caps two in flight near 90 frames a second. The layer has the drawable back
+/// sooner: with one more claimed, a live 1080p60 session lost 2 real and 58 generated frames
+/// in 85 s (before: up to 30 and 60 every 5 s) and taking a drawable took 3 to 6 ms at worst,
+/// apart from one 363 ms call.
+pub const EXTRA: u32 = 1;
+
+/// Why a frame on its way through the queue of `apple::framegen` was not shown. Each kind is
+/// counted in one place only, named on the variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gone {
+    /// A real frame taken before generated frames went off, turned away from the queue:
+    /// `dropped_handover`.
+    Handover,
+    /// A real frame not shown while the picture is hidden: `skipped_hidden`.
+    Hidden,
+    /// A generated frame too far past its slot, which would only delay the real one behind
+    /// it: lost generated.
+    LateGenerated,
+    /// The oldest frame, pushed out of a full queue: lost real or generated, and
+    /// `dropped_superseded` too for a real one.
+    Superseded,
+    /// Counted nowhere here: a generated frame turned away or not shown while hidden, a frame
+    /// of an earlier epoch reaching its slot (the real ones were counted as handed back when
+    /// the queue was cleared), or the sink stopping.
+    Uncounted,
+}
+
+/// A frame for the queue, taken at an `epoch` that is or is no longer the current one: too old
+/// to queue when generated frames went off since. `None` when it is to be queued.
+pub fn admit(real: bool, epoch_ok: bool) -> Option<Gone> {
+    if epoch_ok {
+        None
+    } else if real {
+        Some(Gone::Handover)
+    } else {
+        Some(Gone::Uncounted)
+    }
+}
+
+/// How many of the oldest frames give way, each as [`Gone::Superseded`], once the queue holds
+/// `queued` frames. When the second thread is stuck: a generated frame's buffer is written again
+/// some frames later.
+pub fn evictions(queued: usize) -> usize {
+    queued.saturating_sub(MAX_DUE)
+}
+
+/// Seconds until the frame due at `at` is to be handed to the presenter, on the clock `now`
+/// was read from. Zero or less: now.
+pub fn due_in(at: f64, now: f64) -> f64 {
+    at - WAKE_EARLY - now
+}
+
+/// A frame taken from the front of the queue once its time has come (see [`due_in`]).
+#[derive(Clone, Copy, Debug)]
+pub struct DueFrame {
+    pub real: bool,
+    /// Its slot, in seconds on the clock `now` is read from.
+    pub at: f64,
+    pub now: f64,
+    /// It was queued in the current epoch: generated frames have not gone off since.
+    pub epoch_ok: bool,
+    /// The picture is hidden.
+    pub paused: bool,
+    /// The sink is going away.
+    pub stopping: bool,
+}
+
+/// The due verdict: what the show thread does with a frame whose time has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DueVerdict {
+    /// Hand it to the presenter, which may wait `wait` for a drawable and claim `extra` beyond
+    /// the free ones.
+    Present { wait: Duration, extra: u32 },
+    Drop(Gone),
+}
+
+impl DueFrame {
+    /// A generated frame may take the last drawable: holding one back for the real frame
+    /// behind it lost four generated frames in five, and a real frame lost between two
+    /// generated ones leaves the motion even.
+    pub fn verdict(self) -> DueVerdict {
+        let DueFrame { real, at, now, epoch_ok, paused, stopping } = self;
+        // A generated frame this late would only delay the real one behind it. One taken
+        // before generated frames went off is older than what the decode thread shows now;
+        // one already waiting for a drawable at that moment can still follow a newer frame,
+        // once. A hidden picture takes no drawables.
+        let stale = !real && now - at > GENERATED_LATE;
+        let old = !epoch_ok;
+        if stale || old || paused || stopping {
+            // Lost to lateness alone: the others were not going to be shown.
+            let gone = if stale && !old && !paused {
+                Gone::LateGenerated
+            } else if real && paused {
+                Gone::Hidden
+            } else {
+                Gone::Uncounted
+            };
+            return DueVerdict::Drop(gone);
+        }
+        let wait = if real { REAL_WAIT } else { GENERATED_WAIT };
+        DueVerdict::Present { wait, extra: EXTRA }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Cadence, OFF_AT, OFF_STEP, ON_AFTER, SLOT_EARLY, next_slot};
+    use super::{
+        Cadence, DueFrame, DueVerdict, EXTRA, GENERATED_LATE, GENERATED_WAIT, Gone, MAX_DUE, OFF_AT, OFF_STEP,
+        ON_AFTER, REAL_WAIT, SLOT_EARLY, admit, evictions, next_slot,
+    };
 
     const HALF: f64 = 1.0 / 120.0;
 
@@ -619,6 +754,73 @@ mod tests {
         assert_eq!(next_slot(7.25, HALF, 6.0, 0.0, 7.0, 120.0), 7.25, "the anchor is a second old");
         assert_eq!(next_slot(7.25, 0.0, 6.99, 0.0, 7.0, 120.0), 7.25, "no frame interval yet");
     }
+
+    /// A frame due at 10 s, shown at `now`, of the current epoch, with the picture on screen.
+    fn due(real: bool, now: f64) -> DueFrame {
+        DueFrame { real, at: 10.0, now, epoch_ok: true, paused: false, stopping: false }
+    }
+
+    const GONE_LATE: DueVerdict = DueVerdict::Drop(Gone::LateGenerated);
+
+    #[test]
+    fn a_generated_frame_more_than_4_ms_late_is_lost() {
+        let late = 10.0 + GENERATED_LATE + 0.0005;
+        assert_eq!(due(false, late).verdict(), GONE_LATE);
+        let in_time = 10.0 + GENERATED_LATE - 0.0005;
+        assert_eq!(due(false, in_time).verdict(), DueVerdict::Present { wait: GENERATED_WAIT, extra: EXTRA });
+        // A real frame is shown however late.
+        assert_eq!(due(true, late + 1.0).verdict(), DueVerdict::Present { wait: REAL_WAIT, extra: EXTRA });
+        // Late, but not going to be shown anyway: not counted as lost to lateness.
+        let old = DueFrame { epoch_ok: false, ..due(false, late) };
+        assert_eq!(old.verdict(), DueVerdict::Drop(Gone::Uncounted));
+        let hidden = DueFrame { paused: true, ..due(false, late) };
+        assert_eq!(hidden.verdict(), DueVerdict::Drop(Gone::Uncounted));
+        // Stopping does not hide lateness.
+        let stopping = DueFrame { stopping: true, ..due(false, late) };
+        assert_eq!(stopping.verdict(), GONE_LATE);
+    }
+
+    #[test]
+    fn a_real_frame_of_an_earlier_epoch_is_a_handover_drop() {
+        assert_eq!(admit(true, false), Some(Gone::Handover));
+        assert_eq!(admit(false, false), Some(Gone::Uncounted));
+        assert_eq!(admit(true, true), None);
+        assert_eq!(admit(false, true), None);
+        // Reaching its slot after the queue was cleared, it was counted then.
+        let old = DueFrame { epoch_ok: false, ..due(true, 10.0) };
+        assert_eq!(old.verdict(), DueVerdict::Drop(Gone::Uncounted));
+    }
+
+    #[test]
+    fn a_hidden_picture_skips_real_frames_only() {
+        let real = DueFrame { paused: true, ..due(true, 10.0) };
+        assert_eq!(real.verdict(), DueVerdict::Drop(Gone::Hidden));
+        let old = DueFrame { epoch_ok: false, ..real };
+        assert_eq!(old.verdict(), DueVerdict::Drop(Gone::Hidden), "hidden even when old");
+        let generated = DueFrame { paused: true, ..due(false, 10.0) };
+        assert_eq!(generated.verdict(), DueVerdict::Drop(Gone::Uncounted));
+        let stopping = DueFrame { stopping: true, ..due(true, 10.0) };
+        assert_eq!(stopping.verdict(), DueVerdict::Drop(Gone::Uncounted));
+    }
+
+    /// The queue as `apple::framegen` keeps it: frames are pushed, then the oldest give way.
+    #[test]
+    fn the_seventh_due_frame_pushes_out_the_oldest() {
+        let mut queue = std::collections::VecDeque::new();
+        let mut gone = Vec::new();
+        // Real, generated, real, ...: the first, a real one, is the oldest.
+        for index in 0..MAX_DUE + 1 {
+            queue.push_back((index, index % 2 == 0));
+            for _ in 0..evictions(queue.len()) {
+                gone.extend(queue.pop_front());
+            }
+        }
+        assert_eq!(gone, [(0, true)], "one superseded real frame");
+        assert_eq!(queue.len(), MAX_DUE);
+        assert_eq!(queue.front(), Some(&(1, false)));
+        assert_eq!(evictions(MAX_DUE), 0);
+        assert_eq!(evictions(MAX_DUE + 2), 2);
+    }
 }
 
 /// Whole streams played through a [`Pacer`] on a clock of the test's own: frames arrive with
@@ -628,7 +830,7 @@ mod tests {
 /// straight to the screen while nothing is generated.
 #[cfg(test)]
 mod sim {
-    use super::{Arrival, MAX_GAP_US, Pacer, REST_FRAMES, Turn};
+    use super::{Arrival, DueFrame, DueVerdict, MAX_GAP_US, Pacer, REST_FRAMES, Turn, due_in};
     use crate::dedup::Seen;
 
     const FRAME_US: u64 = 16_667;
@@ -870,6 +1072,32 @@ mod sim {
             let delay = shown.at - stream.frames[shown.frame].0 as f64 / 1e6;
             assert!(delay < 0.045, "frame {} waited {delay} s", shown.frame);
         }
+    }
+
+    /// The pacer's slots through the show thread's due verdict, each frame taken up to a
+    /// millisecond after its time: all are presented, in order, one to a refresh.
+    #[test]
+    fn a_game_at_30_through_the_show_thread_keeps_order_and_one_frame_a_refresh() {
+        let mut stream = Stream::new(3_000);
+        stream.thirty(600);
+        let played = play(&mut Pacer::new(false), &stream, |_| FAST_US);
+        assert!(played.shown.len() > 900, "{} frames", played.shown.len());
+        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+        let mut presented = Played::default();
+        for shown in &played.shown {
+            // The thread wakes once nothing is left to wait, and a little later at worst.
+            let woken = due_in(shown.at, 0.0);
+            let now = woken + (1 + rng.below(1_000)) as f64 / 1e6;
+            assert!(due_in(shown.at, now) <= 0.0);
+            let frame = DueFrame { real: !shown.generated, at: shown.at, now, epoch_ok: true, paused: false, stopping: false };
+            match frame.verdict() {
+                DueVerdict::Present { .. } => presented.shown.push(*shown),
+                DueVerdict::Drop(gone) => panic!("{shown:?} dropped: {gone:?}"),
+            }
+        }
+        assert_eq!(presented.shown.len(), played.shown.len());
+        assert_in_order(&presented);
+        assert_eq!(sharing_a_refresh(&presented), 0);
     }
 
     #[test]
