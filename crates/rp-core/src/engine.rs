@@ -1233,6 +1233,10 @@ fn stream(
     // The socket itself failed: nothing more can be sent on it.
     let mut sock_failed = false;
 
+    // Every exit sets `result` and breaks, never `?` or `return`: the teardown after the loop
+    // must run, or the console keeps our session and answers the reconnect with Busy.
+    // TODO: a send that fails with TakionError::Overflow has already transmitted the datagram;
+    // it could be non-fatal, or map to ConnectionLost, instead of Other.
     'outer: loop {
         let t = now();
         rx.now_us = t;
@@ -1288,7 +1292,13 @@ fn stream(
         if let Some(hb) = next_hb
             && t >= hb
         {
-            let seq = send(&mut takion, &mut rx, t, &stream::heartbeat())?;
+            let seq = match send(&mut takion, &mut rx, t, &stream::heartbeat()) {
+                Ok(seq) => seq,
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            };
             rx.out.hb_sent = Some((seq, t));
             next_hb = Some(hb + SECOND_US);
         }
@@ -1388,10 +1398,15 @@ fn stream(
                 match p {
                     Pending::Connected => {
                         log!(v, "takion connected; sending BIG");
-                        let big = hs.start().map_err(|e| other(e.to_string()))?;
-                        takion
-                            .send_data_fragmented(t, path_mtu as usize, big.channel, &big.payload, &mut rx)
-                            .map_err(|e| other(format!("send BIG: {e}")))?;
+                        let sent = hs.start().map_err(|e| other(e.to_string())).and_then(|big| {
+                            takion
+                                .send_data_fragmented(t, path_mtu as usize, big.channel, &big.payload, &mut rx)
+                                .map_err(|e| other(format!("send BIG: {e}")))
+                        });
+                        if let Err(e) = sent {
+                            result = Err(e);
+                            break 'outer;
+                        }
                         cc = Some(CongestionControl::new(t, PACKET_LOSS_MAX));
                     }
                     Pending::Disconnected(e) => {
@@ -1401,11 +1416,17 @@ fn stream(
                         break 'outer;
                     }
                     Pending::Corrupt(from, to) => {
-                        send(&mut takion, &mut rx, t, &stream::corrupt_frame(from as u32, to as u32))?;
+                        if let Err(e) = send(&mut takion, &mut rx, t, &stream::corrupt_frame(from as u32, to as u32)) {
+                            result = Err(e);
+                            break 'outer;
+                        }
                     }
                     Pending::RequestIdr => {
                         rx.out.meter.idr_requests += 1;
-                        send(&mut takion, &mut rx, t, &stream::idr_request())?;
+                        if let Err(e) = send(&mut takion, &mut rx, t, &stream::idr_request()) {
+                            result = Err(e);
+                            break 'outer;
+                        }
                     }
                     Pending::Data(d) => {
                         let evs = match hs.handle_data(&d) {
@@ -1446,7 +1467,10 @@ fn stream(
                         for ev in evs {
                             match ev {
                                 StreamEvent::Send(m) => {
-                                    send(&mut takion, &mut rx, t, &m)?;
+                                    if let Err(e) = send(&mut takion, &mut rx, t, &m) {
+                                        result = Err(e);
+                                        break 'outer;
+                                    }
                                 }
                                 StreamEvent::CryptReady { local, remote } => {
                                     log!(v, "BANG accepted; crypto installed");
@@ -1465,7 +1489,10 @@ fn stream(
                                     // Ask for an IDR now instead of waiting ~1.5 s for the first.
                                     if pacer.connected(at(t)) {
                                         rx.out.meter.idr_requests += 1;
-                                        send(&mut takion, &mut rx, t, &stream::idr_request())?;
+                                        if let Err(e) = send(&mut takion, &mut rx, t, &stream::idr_request()) {
+                                            result = Err(e);
+                                            break 'outer;
+                                        }
                                     }
                                     if height > 1080 {
                                         video_deadline = Some(t + NO_VIDEO_US);
