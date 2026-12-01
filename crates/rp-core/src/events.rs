@@ -14,7 +14,7 @@
 use crate::{EventSink, Report, ReportHook, SessionEvent, lock};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::Thread;
 
@@ -57,8 +57,9 @@ pub(crate) struct EventQueue {
     ring_drops: AtomicU64,
     /// State items that found the ring full and waited in the [`EventTx`] spill instead.
     ring_spills: AtomicU64,
-    /// An [`EventTx`] holds the ring. For the debug check in [`EventQueue::push`].
-    ring_held: AtomicBool,
+    /// An [`EventTx`] holds the ring. For the debug check in [`EventQueue::push`]; debug builds only.
+    #[cfg(debug_assertions)]
+    ring_held: std::sync::atomic::AtomicBool,
 }
 
 impl EventQueue {
@@ -84,12 +85,14 @@ impl EventQueue {
     /// the ring until the holder hands it back, so this event would wait for the stream to
     /// end (stats would drop, state events pile up meanwhile). Checked in debug builds.
     pub(crate) fn push(&self, ev: SessionEvent) -> bool {
+        #[cfg(debug_assertions)]
         self.check_ring_free();
         self.push_item(Item::Event(ev))
     }
 
     /// The same rule as [`EventQueue::push`].
     pub(crate) fn push_report(&self, r: Report) -> bool {
+        #[cfg(debug_assertions)]
         self.check_ring_free();
         self.push_item(Item::Report(Box::new(self.stamp(r))))
     }
@@ -101,6 +104,7 @@ impl EventQueue {
         r
     }
 
+    #[cfg(debug_assertions)]
     fn check_ring_free(&self) {
         debug_assert!(
             !self.ring_held.load(Ordering::Relaxed),
@@ -121,6 +125,7 @@ impl EventQueue {
         if let Some(p) = slot.take_if(|p| p.slots() == RING) {
             if self.push_item(Item::ToRing) {
                 tx.ring = Some((p, wake));
+                #[cfg(debug_assertions)]
                 self.ring_held.store(true, Ordering::Relaxed);
                 tx.spill.reserve(CAPACITY);
             } else {
@@ -229,6 +234,7 @@ impl Drop for EventTx {
             self.q.push_item(i);
         }
         // After Back and the spill: from here on, mutex pushes are in order again.
+        #[cfg(debug_assertions)]
         self.q.ring_held.store(false, Ordering::Relaxed);
         *lock(&self.q.ring) = Some(p);
         wake.unpark();
@@ -271,7 +277,8 @@ pub(crate) fn spawn(sink: Arc<dyn EventSink>, mut report: Option<ReportHook>) ->
         consumer: OnceLock::new(),
         ring_drops: AtomicU64::new(0),
         ring_spills: AtomicU64::new(0),
-        ring_held: AtomicBool::new(false),
+        #[cfg(debug_assertions)]
+        ring_held: std::sync::atomic::AtomicBool::new(false),
     });
     let mut reader = Reader { q: q.clone(), ring: consumer, in_ring: false };
     let r = std::thread::Builder::new().name("rp-events".into()).spawn(move || {
