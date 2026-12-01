@@ -236,8 +236,9 @@ impl Meter {
         self.send_overflows += 1;
     }
 
-    fn send_error(&self, e: &io::Error) {
-        self.send_errors.record(e);
+    /// Sends one stream datagram; a failure is counted, not returned (see [`SendErrors::send`]).
+    fn send(&self, sock: &UdpSocket, datagram: &[u8]) {
+        self.send_errors.send(sock, datagram);
     }
 
     /// Where the input thread, which sends on a clone of the stream socket, counts its errors.
@@ -319,6 +320,15 @@ struct SendErrors {
 }
 
 impl SendErrors {
+    /// Sends one datagram on the connected socket; a failure is counted, not returned.
+    fn send(&self, sock: &UdpSocket, datagram: &[u8]) {
+        // TODO: fail fast (ConnectionLost) on ENETDOWN / ENETUNREACH / EHOSTUNREACH that persist
+        // for more than 500 ms with nothing received, instead of waiting out LINK_SILENT_US.
+        if let Err(e) = sock.send(datagram) {
+            self.record(&e);
+        }
+    }
+
     fn record(&self, e: &io::Error) {
         self.count.fetch_add(1, Ordering::Relaxed);
         self.last_errno.store(e.raw_os_error().unwrap_or(0), Ordering::Relaxed);
@@ -1102,11 +1112,7 @@ impl Rx<'_> {
 
 impl TakionSink for Rx<'_> {
     fn transmit(&mut self, datagram: &[u8]) {
-        // TODO: fail fast (ConnectionLost) on ENETDOWN / ENETUNREACH / EHOSTUNREACH that persist
-        // for more than 500 ms with nothing received, instead of waiting out LINK_SILENT_US.
-        if let Err(e) = self.sock.send(datagram) {
-            self.out.meter.send_error(&e);
-        }
+        self.out.meter.send(&self.sock, datagram);
     }
 
     fn event(&mut self, event: TakionEvent<'_>) {
@@ -1162,10 +1168,7 @@ struct SockSink {
 
 impl TakionSink for SockSink {
     fn transmit(&mut self, datagram: &[u8]) {
-        // See `Rx::transmit` for the fast-fail TODO.
-        if let Err(e) = self.sock.send(datagram) {
-            self.errors.record(&e);
-        }
+        self.errors.send(&self.sock, datagram);
     }
     fn event(&mut self, _: TakionEvent<'_>) {}
 }
