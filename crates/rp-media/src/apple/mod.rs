@@ -7,11 +7,11 @@
 //!   VTDecompressionSessionDecodeFrame (asynchronous: returns at once)
 //!
 //! output callback               a VideoToolbox thread
-//!   a drawable is free → draw and present right here; else the frame is parked, replacing a
-//!   frame still parked ("superseded")
+//!   a drawable is free → draw and present right here; else wait a few ms for one, then drop
+//!   (`direct`); or leave the frame for the display link, newest wins (`link`)
 //!
 //! presented handler             a Metal thread, when a drawable reaches the screen
-//!   draws the parked frame, if any, into the drawable that just came free
+//!   glass-time accounting; gives the drawable's claim back
 //!
 //! draw
 //!   CVPixelBuffer → CVMetalTextureCache: Y and CbCr planes as MTLTextures   no copy (IOSurface)
@@ -24,8 +24,8 @@
 //!   (the sink is `Send`); nothing here needs the main thread. `submit` does not wait for the
 //!   decoder: it costs one copy of the compressed frame plus the hand-off.
 //! * The decoder calls back on its own thread, one frame at a time in decode order, and presents
-//!   right there when a drawable is free. It never waits for one: the frame is parked instead,
-//!   newest wins, and the presented handler draws it the moment a drawable comes back.
+//!   right there when a drawable is free. It waits at most a few milliseconds for one and then
+//!   drops the frame; under the display link it only leaves the frame for the next refresh.
 //!   [`VtMetalSink::set_synchronous_decode`] moves the callback (and the present) inside `submit`
 //!   on the caller's thread instead, for callers that dedicate a real-time thread to decoding.
 //! * `request_idr` and `stats` only read atomics and are safe from any thread (`Sync`).
@@ -55,7 +55,7 @@ use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -197,19 +197,11 @@ impl VtMetalSink {
         // SAFETY: forwarded caller contract.
         let presenter = unsafe { Presenter::new(layer)? };
         let mut sink = Self::new(Some(presenter));
-        let threaded = sink.shared.flight.as_ref().is_some_and(|f| f.threaded());
-        if sink.shared.display_link || threaded {
+        if sink.shared.display_link {
             let shared = Arc::clone(&sink.shared);
-            let display_link = sink.shared.display_link;
             let thread = std::thread::Builder::new()
                 .name("rp-media-present".into())
-                .spawn(move || {
-                    if display_link {
-                        present::run_display_link(&shared)
-                    } else {
-                        present::run_present_thread(&shared)
-                    }
-                })
+                .spawn(move || present::run_display_link(&shared))
                 .map_err(|_| Error::Unsupported("could not start the present thread"))?;
             sink.link_thread = Some(thread);
         }
@@ -223,8 +215,7 @@ impl VtMetalSink {
         let framegen = (presenter.is_some() && !display_link)
             .then(framegen::FrameGen::new)
             .flatten();
-        let shared = Arc::new_cyclic(|this| Shared {
-            this: this.clone(),
+        let shared = Arc::new(Shared {
             // Start the clock a little in the past so an `arrival` taken just before the sink
             // existed still maps to a non-negative offset.
             epoch: now.checked_sub(Duration::from_secs(60)).unwrap_or(now),
@@ -592,9 +583,6 @@ impl Drop for VtMetalSink {
         // Tear the session down (which waits for callbacks) before `shared` can go away.
         self.session = None;
         self.shared.present_stop.store(true, Relaxed);
-        if let Some(flight) = &self.shared.flight {
-            flight.stop(&self.shared.present_stop);
-        }
         if let Some(thread) = self.link_thread.take() {
             let _ = thread.join();
         }
@@ -611,8 +599,6 @@ impl Drop for VtMetalSink {
 
 /// State reachable from the decoder's output callback.
 struct Shared {
-    /// A handle to itself for the presented handler, which outlives any one call.
-    this: Weak<Shared>,
     epoch: Instant,
     counters: Arc<Counters>,
     /// The public "please send an IDR" signal.

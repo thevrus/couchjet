@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -54,11 +54,10 @@ const LINK_DRAWABLES: usize = 2;
 /// Diagnostic override for the swap-queue depth (`2` or `3`), read once per sink.
 const MAX_DRAWABLES_ENV: &str = "RP_MEDIA_MAX_DRAWABLES";
 
-/// Present modes, read once per sink; unset means [`default_present`]. `direct`: a frame that
-/// finds every drawable claimed waits [`DRAWABLE_WAIT`] and is then dropped. `mailbox`: it is
-/// parked instead, newest wins, and the presented handler draws it when a drawable comes back.
-/// `thread`: every frame goes through a one-frame slot that a present thread drains.
-/// `link`: a `CAMetalDisplayLink` (macOS 14 / iOS 17) hands out the drawables.
+/// Present mode override, read once per sink; unset, or any other value, means
+/// [`default_present`]. `direct`: the decode callback draws, and a frame that finds every
+/// drawable claimed waits [`DRAWABLE_WAIT`] and is then dropped. `link`: a `CAMetalDisplayLink`
+/// (macOS 14 / iOS 17) hands out the drawables.
 const PRESENT_ENV: &str = "RP_MEDIA_PRESENT";
 
 /// `link` on iOS and iPadOS: measured on an iPad mini (A20 Pro, 1080p60 upscaled by
@@ -344,20 +343,7 @@ pub(super) struct Presenter {
     on_presented: Option<PresentedBlock>,
 }
 
-/// Tracks drawables between "presented" and "on screen", and holds the one frame that waits when
-/// all of them are on their way.
-/// What happens to a decoded frame that finds every drawable claimed.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Park {
-    /// Wait [`DRAWABLE_WAIT`], then drop it (`direct`, and any mode not named below).
-    No,
-    /// Park it; the presented handler draws it (`RP_MEDIA_PRESENT=mailbox`).
-    Handler,
-    /// Every frame goes through a one-frame slot that a present thread drains
-    /// (`RP_MEDIA_PRESENT=thread`); the presented handler only wakes that thread.
-    Thread,
-}
-
+/// Tracks drawables between "presented" and "on screen".
 pub(super) struct Flight {
     /// The layer, for taking drawables without the presenter lock.
     layer: Retained<CAMetalLayer>,
@@ -374,11 +360,6 @@ pub(super) struct Flight {
     pub(super) recoveries: AtomicU64,
     /// Drawables that may be on their way to the screen at once: all but one.
     busy: u32,
-    /// With every drawable claimed: park the frame for the presented handler (true), or wait
-    /// [`DRAWABLE_WAIT`] and then drop it (false, the default).
-    park: Park,
-    /// Wakes the present thread ([`Park::Thread`]): a frame arrived or a drawable came back.
-    wake: Condvar,
     pending: Mutex<Pending>,
     /// Decode-complete time of the frame in each recent drawable, by `drawableID % 8`.
     decoded_at: [AtomicU64; 8],
@@ -399,8 +380,6 @@ struct Pending {
     count: u32,
     /// When a drawable was last claimed or shown, µs since the sink's epoch.
     since_us: u64,
-    /// The newest decoded frame, parked because every drawable was claimed.
-    waiting: Option<Frame>,
 }
 
 impl Presenter {
@@ -459,13 +438,12 @@ impl Presenter {
 
         // CAMetalDisplayLink.h: macOS 14 / iOS 17. Looked up by name so older systems still load.
         let env = std::env::var(PRESENT_ENV).ok();
-        let mode = env.as_deref().unwrap_or_else(|| default_present(&layer));
+        let forced = env.as_deref().filter(|mode| matches!(*mode, "link" | "direct"));
+        if let (Some(value), None) = (env.as_deref(), forced) {
+            eprintln!("rp-media: {PRESENT_ENV}={value} is not a present mode, using the default");
+        }
+        let mode = forced.unwrap_or_else(|| default_present(&layer));
         let display_link = mode == "link" && AnyClass::get(c"CAMetalDisplayLink").is_some();
-        let park = match mode {
-            "mailbox" => Park::Handler,
-            "thread" => Park::Thread,
-            _ => Park::No,
-        };
 
         CATransaction::begin();
         CATransaction::setDisableActions(true);
@@ -495,8 +473,6 @@ impl Presenter {
         let flight = Arc::new(Flight {
             layer: layer.clone(),
             busy: max_drawables as u32 - 1,
-            park,
-            wake: Condvar::new(),
             pending: Mutex::new(Pending::default()),
             decoded_at: Default::default(),
             shown_host: AtomicU64::new(0),
@@ -898,19 +874,6 @@ impl Flight {
         free
     }
 
-    /// Claims a drawable for `frame` and hands the frame back for drawing, or parks it until a
-    /// drawable is shown. The flag reports a parked frame that was replaced undrawn.
-    fn admit(&self, frame: Frame, now_us: u64) -> (Option<Frame>, bool) {
-        let mut pending = lock(&self.pending);
-        if self.claim(&mut pending, now_us, 0) {
-            let stale = pending.waiting.take().is_some();
-            (Some(frame), stale)
-        } else {
-            let replaced = pending.waiting.replace(frame).is_some();
-            (None, replaced)
-        }
-    }
-
     /// Claims a drawable, waiting up to [`DRAWABLE_WAIT`] for one to be shown.
     fn claim_soon(&self, shared: &Shared, wait: Duration, extra: u32) -> bool {
         let deadline = Instant::now() + wait;
@@ -926,23 +889,12 @@ impl Flight {
         }
     }
 
-    /// A drawable reached the screen (or was skipped). Its claim passes to the parked frame,
-    /// which is returned for drawing; with nothing parked the claim is dropped.
-    fn shown(&self, now_us: u64) -> Option<Frame> {
+    /// A drawable reached the screen (or was skipped): its claim is given back.
+    fn shown(&self, now_us: u64) {
         self.stuck_until_us.store(0, Relaxed); // drawables are moving again
         let mut pending = lock(&self.pending);
         pending.since_us = now_us;
-        if self.park == Park::Thread {
-            pending.count = pending.count.saturating_sub(1);
-            drop(pending);
-            self.wake.notify_one();
-            return None;
-        }
-        let next = pending.waiting.take();
-        if next.is_none() {
-            pending.count = pending.count.saturating_sub(1);
-        }
-        next
+        pending.count = pending.count.saturating_sub(1);
     }
 
     /// Gives back the claim of a frame that was not presented after all.
@@ -1072,107 +1024,35 @@ impl Flight {
         drawable
     }
 
-    pub(super) fn threaded(&self) -> bool {
-        self.park == Park::Thread
-    }
-
-    /// Raises `stop` and wakes the present thread, if there is one. Done under the lock the
-    /// thread checks the flag under, so the wake-up cannot fall between its check and its wait.
-    pub(super) fn stop(&self, stop: &AtomicBool) {
-        let _pending = lock(&self.pending);
-        stop.store(true, Relaxed);
-        self.wake.notify_all();
-    }
-
-    /// Forgets the parked frame and ends the recovery probe (teardown).
+    /// Ends the recovery probe (teardown).
     pub(super) fn clear(&self) {
         self.closed.store(true, Relaxed);
-        lock(&self.pending).waiting = None;
     }
 }
 
-/// Decode callback, direct modes: present `frame` now if a drawable is free. If none is, the
-/// default waits a few milliseconds and drops the frame; `mailbox` mode parks it as the newest
-/// frame for the presented handler to draw and never waits.
+/// Decode callback, `direct` mode: present `frame` now if a drawable is free. If none is, it
+/// waits a few milliseconds and then drops the frame.
 pub(super) fn on_frame(shared: &Shared, frame: Frame) {
     on_frame_within(shared, frame, DRAWABLE_WAIT, 0);
 }
 
 /// [`on_frame`] for a caller that chooses how long the frame may wait for a drawable and how
-/// many it may claim beyond the usual limit (see [`Flight::claim`]); both only count in the
-/// `direct` present mode. False when the frame was dropped for want of a drawable.
+/// many it may claim beyond the usual limit (see [`Flight::claim`]). False when the frame was
+/// dropped for want of a drawable.
 pub(super) fn on_frame_within(shared: &Shared, frame: Frame, wait: Duration, extra: u32) -> bool {
     let Some(flight) = &shared.flight else {
         return true;
     };
-    if flight.park == Park::Thread {
-        let replaced = lock(&flight.pending).waiting.replace(frame).is_some();
-        if replaced {
-            shared.counters.dropped_superseded.fetch_add(1, Relaxed);
-        }
-        flight.wake.notify_one();
-        return true;
+    if flight.claim_soon(shared, wait, extra) {
+        return draw_claimed(shared, flight, &frame);
     }
-    if flight.park == Park::No {
-        if flight.claim_soon(shared, wait, extra) {
-            return draw_claimed(shared, flight, &frame);
-        } else {
-            let waited = frame.queued.elapsed().as_micros() as u64;
-            shared
-                .counters
-                .max_drawable_wait_us
-                .fetch_max(waited, Relaxed);
-            shared.counters.dropped_no_drawable.fetch_add(1, Relaxed);
-        }
-        return false;
-    }
-    let (claimed, replaced) = flight.admit(frame, shared.us(Instant::now()));
-    if replaced {
-        shared.counters.dropped_superseded.fetch_add(1, Relaxed);
-    }
-    if let Some(frame) = claimed {
-        draw_claimed(shared, flight, &frame);
-    }
-    true
-}
-
-/// Body of the present thread (`RP_MEDIA_PRESENT=thread`): draws the newest decoded frame as
-/// soon as there is both a frame and a free drawable, until the sink raises `present_stop`.
-/// `nextDrawable` is only ever called here, never inside a Metal callback.
-pub(super) fn run_present_thread(shared: &Arc<Shared>) {
-    unsafe extern "C" {
-        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
-    }
-    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21; // <sys/qos.h>
-    // SAFETY: plain libpthread call on the calling thread with a valid class; failure only
-    // leaves the default priority.
-    unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
-
-    let Some(flight) = &shared.flight else {
-        return;
-    };
-    loop {
-        let frame = {
-            let mut pending = lock(&flight.pending);
-            loop {
-                if shared.present_stop.load(Relaxed) {
-                    return;
-                }
-                if pending.waiting.is_some()
-                    && flight.claim(&mut pending, shared.us(Instant::now()), 0)
-                {
-                    break pending.waiting.take();
-                }
-                pending = match flight.wake.wait_timeout(pending, LINK_POLL) {
-                    Ok((guard, _)) => guard,
-                    Err(poisoned) => poisoned.into_inner().0,
-                };
-            }
-        };
-        if let Some(frame) = frame {
-            draw_claimed(shared, flight, &frame);
-        }
-    }
+    let waited = frame.queued.elapsed().as_micros() as u64;
+    shared
+        .counters
+        .max_drawable_wait_us
+        .fetch_max(waited, Relaxed);
+    shared.counters.dropped_no_drawable.fetch_add(1, Relaxed);
+    false
 }
 
 /// Draws a frame that holds a drawable claim, and gives the claim back if nothing was presented.
@@ -1207,12 +1087,11 @@ fn lock_briefly<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
 }
 
 /// The block Metal calls (on its own thread) when a drawable has reached the screen or has been
-/// skipped. It does the glass accounting and draws the parked frame into the freed drawable.
+/// skipped. It does the glass accounting and gives the drawable's claim back.
 fn presented_handler(flight: &Arc<Flight>, shared: &Shared) -> PresentedBlock {
     let flight = Arc::clone(flight);
     let counters = Arc::clone(&shared.counters);
     let epoch = shared.epoch;
-    let sink = shared.this.clone();
     RcBlock::new(move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
         // A panic must not unwind into Metal's callback thread.
         let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -1241,14 +1120,7 @@ fn presented_handler(flight: &Arc<Flight>, shared: &Shared) -> PresentedBlock {
             } else {
                 counters.glass_unreported.fetch_add(1, Relaxed);
             }
-            if let Some(frame) = flight.shown(now_us) {
-                match sink.upgrade() {
-                    Some(shared) => {
-                        draw_claimed(&shared, &flight, &frame);
-                    }
-                    None => flight.release(),
-                }
-            }
+            flight.shown(now_us);
         }));
     })
 }
@@ -1585,8 +1457,6 @@ mod tests {
         Flight {
             layer: CAMetalLayer::new(),
             busy: drawables - 1,
-            park: Park::No,
-            wake: Condvar::new(),
             pending: Mutex::new(Pending::default()),
             decoded_at: Default::default(),
             shown_host: AtomicU64::new(0),
