@@ -54,7 +54,7 @@ use ndk::native_window::NativeWindow;
 use super::gl::{Gl, Held};
 use super::{FLAG_END_OF_STREAM, OUTPUT_WAIT, Shared, monotonic_ns};
 use crate::dedup::Detector;
-use crate::pace::{Arrival, Pacer, Turn};
+use crate::pace::{Arrival, GENERATED_LATE, Pacer, Turn};
 use crate::windows::Counters;
 use crate::{ColorSpace, VideoFormat};
 
@@ -70,10 +70,6 @@ const MAX_IMAGES: i32 = 6;
 const GENERATED_EARLY: f64 = 0.001;
 /// And a real frame, which has to be drawn first.
 const REAL_EARLY: f64 = 0.003;
-
-/// A generated frame this many seconds past its slot is not shown: it would only delay the
-/// real one behind it.
-const GENERATED_LATE: f64 = 0.004;
 
 /// The longest the thread sleeps without looking at the stop flag.
 const POLL: Duration = Duration::from_millis(50);
@@ -342,6 +338,7 @@ impl Due {
             }
             self.generated = None;
             let c = &shared.counters;
+            // A generated frame this late would only delay the real one behind it.
             if now - at > GENERATED_LATE {
                 report.late += 1;
             } else if shared.presenting.load(Relaxed) && gl.swap(at) {
