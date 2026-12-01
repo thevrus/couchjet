@@ -560,7 +560,7 @@ impl DueFrame {
 mod tests {
     use super::{
         Cadence, DueFrame, DueVerdict, EXTRA, GENERATED_LATE, GENERATED_WAIT, Gone, MAX_DUE, OFF_AT, OFF_STEP,
-        ON_AFTER, REAL_WAIT, SLOT_EARLY, admit, evictions, next_slot,
+        ON_AFTER, REAL_WAIT, SLOT_EARLY, WAKE_EARLY, admit, due_in, evictions, next_slot,
     };
 
     const HALF: f64 = 1.0 / 120.0;
@@ -781,6 +781,24 @@ mod tests {
     }
 
     #[test]
+    fn a_generated_frame_exactly_4_ms_late_is_still_shown() {
+        // At 0 s, so that `now - at` is exactly the limit; the comparison is strict.
+        let frame = DueFrame { at: 0.0, now: GENERATED_LATE, ..due(false, 0.0) };
+        assert_eq!(frame.now - frame.at, GENERATED_LATE);
+        assert_eq!(frame.verdict(), DueVerdict::Present { wait: GENERATED_WAIT, extra: EXTRA });
+    }
+
+    #[test]
+    fn a_frame_with_no_time_left_to_wait_is_presented_now() {
+        // Woken exactly WAKE_EARLY before its slot: nothing left to wait (the show thread
+        // presents at `due_in <= 0`), and the verdict presents it.
+        let now = 10.0 - WAKE_EARLY;
+        assert_eq!(due_in(10.0, now), 0.0);
+        assert_eq!(due(false, now).verdict(), DueVerdict::Present { wait: GENERATED_WAIT, extra: EXTRA });
+        assert_eq!(due(true, now).verdict(), DueVerdict::Present { wait: REAL_WAIT, extra: EXTRA });
+    }
+
+    #[test]
     fn a_real_frame_of_an_earlier_epoch_is_a_handover_drop() {
         assert_eq!(admit(true, false), Some(Gone::Handover));
         assert_eq!(admit(false, false), Some(Gone::Uncounted));
@@ -830,7 +848,9 @@ mod tests {
 /// straight to the screen while nothing is generated.
 #[cfg(test)]
 mod sim {
-    use super::{Arrival, DueFrame, DueVerdict, MAX_GAP_US, Pacer, REST_FRAMES, Turn, due_in};
+    use super::{
+        Arrival, DueFrame, DueVerdict, GENERATED_LATE, Gone, MAX_GAP_US, Pacer, REST_FRAMES, Turn, WAKE_EARLY, due_in,
+    };
     use crate::dedup::Seen;
 
     const FRAME_US: u64 = 16_667;
@@ -1074,28 +1094,62 @@ mod sim {
         }
     }
 
-    /// The pacer's slots through the show thread's due verdict, each frame taken up to a
-    /// millisecond after its time: all are presented, in order, one to a refresh.
-    #[test]
-    fn a_game_at_30_through_the_show_thread_keeps_order_and_one_frame_a_refresh() {
+    /// A game at 30 through the pacer, then each slot through the show thread's due verdict.
+    /// The thread wakes once nothing is left to wait, up to a millisecond later, and `late`
+    /// more seconds after that for the frame with the index given. What was presented, and
+    /// what was dropped and why.
+    fn through_the_show_thread(mut late: impl FnMut(usize) -> f64) -> (Played, Played, Vec<(Shown, Gone)>) {
         let mut stream = Stream::new(3_000);
         stream.thirty(600);
         let played = play(&mut Pacer::new(false), &stream, |_| FAST_US);
         assert!(played.shown.len() > 900, "{} frames", played.shown.len());
         let mut rng = Rng(0x2545_F491_4F6C_DD1D);
         let mut presented = Played::default();
-        for shown in &played.shown {
-            // The thread wakes once nothing is left to wait, and a little later at worst.
+        let mut dropped = Vec::new();
+        for (index, shown) in played.shown.iter().enumerate() {
             let woken = due_in(shown.at, 0.0);
-            let now = woken + (1 + rng.below(1_000)) as f64 / 1e6;
+            let now = woken + (1 + rng.below(1_000)) as f64 / 1e6 + late(index);
             assert!(due_in(shown.at, now) <= 0.0);
             let frame = DueFrame { real: !shown.generated, at: shown.at, now, epoch_ok: true, paused: false, stopping: false };
             match frame.verdict() {
                 DueVerdict::Present { .. } => presented.shown.push(*shown),
-                DueVerdict::Drop(gone) => panic!("{shown:?} dropped: {gone:?}"),
+                DueVerdict::Drop(gone) => dropped.push((*shown, gone)),
             }
         }
+        (played, presented, dropped)
+    }
+
+    /// Taken at most half a millisecond past its slot, every frame is presented, in order, one
+    /// to a refresh.
+    #[test]
+    fn a_game_at_30_through_the_show_thread_keeps_order_and_one_frame_a_refresh() {
+        let (played, presented, dropped) = through_the_show_thread(|_| 0.0);
+        assert!(dropped.is_empty(), "{dropped:?}");
         assert_eq!(presented.shown.len(), played.shown.len());
+        assert_in_order(&presented);
+        assert_eq!(sharing_a_refresh(&presented), 0);
+    }
+
+    /// Every third frame taken up to 10 ms more than [`GENERATED_LATE`] past its slot: the late generated ones are
+    /// lost to lateness, and every real one is still presented, in order, one to a refresh.
+    #[test]
+    fn a_late_show_thread_loses_only_generated_frames() {
+        let mut rng = Rng(0x5851_F42D_4C95_7F2D);
+        let (played, presented, dropped) = through_the_show_thread(|index| {
+            // Past the early wake-up, then past the limit.
+            if index % 3 == 0 { WAKE_EARLY + GENERATED_LATE + (1 + rng.below(10_000)) as f64 / 1e6 } else { 0.0 }
+        });
+        let late = played.shown.iter().step_by(3);
+        assert!(late.clone().any(|shown| !shown.generated), "some real frames are late too");
+        assert_eq!(dropped.len(), late.filter(|shown| shown.generated).count());
+        assert!(dropped.len() > 100, "{} dropped", dropped.len());
+        for (shown, gone) in &dropped {
+            assert!(shown.generated, "{shown:?} dropped");
+            assert_eq!(*gone, Gone::LateGenerated, "{shown:?}");
+        }
+        let real = |p: &Played| p.shown.iter().filter(|shown| !shown.generated).count();
+        assert_eq!(real(&presented), real(&played), "every real frame is presented");
+        assert_eq!(presented.shown.len() + dropped.len(), played.shown.len());
         assert_in_order(&presented);
         assert_eq!(sharing_a_refresh(&presented), 0);
     }
