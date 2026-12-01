@@ -315,15 +315,20 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    /// Blocks inside `on_event` until released, then records everything.
-    struct SlowSink {
+    struct Null;
+    impl EventSink for Null {
+        fn on_event(&self, _: SessionEvent) {}
+    }
+
+    /// Records everything; while its gate is closed, `on_event` blocks.
+    struct Recorder {
         gate: Mutex<bool>,
         cv: Condvar,
         seen: Mutex<Vec<SessionEvent>>,
         done: Mutex<Option<mpsc::Sender<()>>>,
     }
 
-    impl EventSink for SlowSink {
+    impl EventSink for Recorder {
         fn on_event(&self, ev: SessionEvent) {
             let mut open = self.gate.lock().unwrap();
             while !*open {
@@ -340,13 +345,7 @@ mod tests {
 
     #[test]
     fn full_queue_drops_stats_never_state_events() {
-        let (tx, rx) = mpsc::channel();
-        let sink = Arc::new(SlowSink {
-            gate: Mutex::new(false),
-            cv: Condvar::new(),
-            seen: Mutex::new(vec![]),
-            done: Mutex::new(Some(tx)),
-        });
+        let (sink, rx) = gated();
         let q = spawn(sink.clone(), None);
         // The event thread takes this one and blocks in the sink.
         assert!(q.push(SessionEvent::Connecting));
@@ -374,15 +373,20 @@ mod tests {
         assert!(matches!(seen.last(), Some(SessionEvent::Ended { error: Some(SessionError::ConnectionLost) })));
     }
 
-    fn gated() -> (Arc<SlowSink>, mpsc::Receiver<()>) {
+    fn recorder(open: bool) -> (Arc<Recorder>, mpsc::Receiver<()>) {
         let (tx, rx) = mpsc::channel();
-        let sink = Arc::new(SlowSink {
-            gate: Mutex::new(false),
+        let sink = Arc::new(Recorder {
+            gate: Mutex::new(open),
             cv: Condvar::new(),
             seen: Mutex::new(vec![]),
             done: Mutex::new(Some(tx)),
         });
         (sink, rx)
+    }
+
+    /// A recorder whose gate starts closed.
+    fn gated() -> (Arc<Recorder>, mpsc::Receiver<()>) {
+        recorder(false)
     }
 
     fn rumble(i: u8) -> SessionEvent {
@@ -433,7 +437,7 @@ mod tests {
         assert_eq!(*seen, want);
     }
 
-    fn wait_for(sink: &SlowSink, n: usize) {
+    fn wait_for(sink: &Recorder, n: usize) {
         let t = std::time::Instant::now();
         while sink.seen.lock().unwrap().len() < n {
             assert!(t.elapsed() < Duration::from_secs(5), "only {} of {n} delivered", sink.seen.lock().unwrap().len());
@@ -470,19 +474,8 @@ mod tests {
     #[test]
     fn a_live_producer_loses_and_reorders_nothing() {
         const N: usize = 5000;
-        struct Collect(Mutex<Vec<SessionEvent>>, Mutex<Option<mpsc::Sender<()>>>);
-        impl EventSink for Collect {
-            fn on_event(&self, ev: SessionEvent) {
-                let end = matches!(ev, SessionEvent::Ended { .. });
-                self.0.lock().unwrap().push(ev);
-                if end && let Some(tx) = self.1.lock().unwrap().take() {
-                    tx.send(()).unwrap();
-                }
-            }
-        }
         let numbered = |i: usize| SessionEvent::Rumble(rp_proto::feedback::Rumble { left: (i >> 8) as u8, right: i as u8 });
-        let (dtx, done) = mpsc::channel();
-        let sink = Arc::new(Collect(Mutex::new(vec![]), Mutex::new(Some(dtx))));
+        let (sink, done) = recorder(true);
         let q = spawn(sink.clone(), None);
         q.push(SessionEvent::Connecting);
         let producer = {
@@ -511,7 +504,7 @@ mod tests {
         want.extend((N / 2..N).map(numbered));
         want.push(SessionEvent::Reconnecting);
         want.push(SessionEvent::Ended { error: None });
-        assert_eq!(*sink.0.lock().unwrap(), want);
+        assert_eq!(*sink.seen.lock().unwrap(), want);
     }
 
     /// The rule on `EventQueue::push`: not while an `EventTx` holds the ring.
@@ -519,10 +512,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "EventQueue::push while an EventTx holds the ring")]
     fn a_mutex_push_while_the_ring_is_held_trips_the_debug_check() {
-        struct Null;
-        impl EventSink for Null {
-            fn on_event(&self, _: SessionEvent) {}
-        }
         let q = spawn(Arc::new(Null), None);
         let tx = q.ring_tx();
         assert!(tx.ring.is_some());
@@ -553,10 +542,6 @@ mod tests {
 
     #[test]
     fn reports_carry_the_ring_counters() {
-        struct Null;
-        impl EventSink for Null {
-            fn on_event(&self, _: SessionEvent) {}
-        }
         let (rtx, rrx) = mpsc::channel();
         let q = spawn(Arc::new(Null), Some(Box::new(move |r: &Report| rtx.send(r.event_ring_drops).unwrap())));
         q.ring_drops.fetch_add(3, Ordering::Relaxed);
@@ -575,10 +560,6 @@ mod tests {
 
     #[test]
     fn reports_go_to_the_hook_on_the_event_thread() {
-        struct Null;
-        impl EventSink for Null {
-            fn on_event(&self, _: SessionEvent) {}
-        }
         let (tx, rx) = mpsc::channel();
         let q = spawn(
             Arc::new(Null),
