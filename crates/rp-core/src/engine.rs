@@ -11,8 +11,7 @@ use crate::pipeline::{Pipeline, Shared};
 use crate::probe::{self, Outcome, Probe};
 use crate::resilience::{self, Level, LossWatch};
 use rp_proto::senkusha::SenkushaResult;
-use crate::passcode;
-use crate::{Codec, Counters, CtrlCmd, Inner, Report, SessionConfig, SessionError, SessionEvent, SessionStats, Tuning, lock};
+use crate::{Codec, Counters, CtrlCmd, Inner, Report, SessionConfig, SessionError, SessionEvent, SessionStats, Tuning};
 use rp_audio::{AudioSink, AudioStats, HapticsOut};
 use rp_media::{SinkStats, VideoSink};
 use rp_proto::av::{AvHeader, PacketStats};
@@ -35,7 +34,7 @@ use rp_proto::target::Target;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -432,7 +431,7 @@ fn session(cx: &mut Ctx<'_>) -> Result<(), SessionError> {
         if cx.inner.stop.load(Ordering::SeqCst) {
             return Ok(());
         }
-        if let Some(p) = cx.inner.take_picture() {
+        if let Some(p) = cx.inner.picture.take() {
             policy.set_picture(p);
         }
         // Each attempt that comes up says so, at the size it got.
@@ -708,7 +707,7 @@ impl LoginLimits {
 fn ctrl_login(ctrl: &mut Ctrl, tcp: &mut impl CtrlIo, inner: &Inner, v: bool, limits: LoginLimits) -> Result<bool, Fail> {
     let r = login_loop(ctrl, tcp, inner, v, limits);
     // Whatever ended the login, a passcode typed now has nowhere to go.
-    *lock(&inner.passcode) = passcode::Slot::Idle;
+    inner.passcode.close();
     r
 }
 
@@ -734,7 +733,7 @@ fn login_loop(ctrl: &mut Ctrl, tcp: &mut impl CtrlIo, inner: &Inner, v: bool, li
         let now = Instant::now();
         match phase {
             Phase::Asking { until } => {
-                let typed = lock(&inner.passcode).take();
+                let typed = inner.passcode.take();
                 if let Some(p) = typed {
                     ctrl.send_login_pin(p.bytes()).map_err(|e| other(e.to_string()))?;
                     log!(v, "[{:>5} ms] ctrl passcode sent", start.elapsed().as_millis());
@@ -779,7 +778,7 @@ fn login_loop(ctrl: &mut Ctrl, tcp: &mut impl CtrlIo, inner: &Inner, v: bool, li
                                 return Err(Fail::Passcode);
                             }
                             let wrong = matches!(phase, Phase::Sent);
-                            *lock(&inner.passcode) = passcode::Slot::Wanted;
+                            inner.passcode.ask();
                             inner.events.push(SessionEvent::PasscodeNeeded { wrong });
                             phase = Phase::Asking { until: Instant::now() + limits.passcode };
                         }
@@ -902,24 +901,16 @@ fn run_opened(
 ) -> Result<(), Fail> {
     cx.passcode_login |= asked;
     // Asked for while logging in: restart now rather than stream the old picture first.
-    if cx.remote.is_none() && cx.inner.picture_pending.load(Ordering::SeqCst) {
+    if cx.remote.is_none() && cx.inner.picture.pending() {
         return Err(Fail::NewPicture);
     }
     let session_id = ctrl.session_id().ok_or_else(|| other("no session id"))?.to_string();
     if retry {
         // A new console session has never seen MIC_CONNECT.
-        let replay = lock(&cx.inner.mic).replay();
-        cx.inner.send_cmds(replay.into_iter().map(CtrlCmd::Mic));
+        cx.inner.ctrl.send(cx.inner.mic.replay().into_iter().map(CtrlCmd::Mic));
     }
     let done = Arc::new(AtomicBool::new(false));
-    let rx_cmds = match cx.cmd_rx.take() {
-        Some(r) => r,
-        None => {
-            let (tx, rx) = mpsc::channel();
-            *lock(&cx.inner.cmd_tx) = tx;
-            rx
-        }
-    };
+    let rx_cmds = cx.cmd_rx.take().unwrap_or_else(|| cx.inner.ctrl.reopen());
     let ctrl_thread = spawn_ctrl(ctrl, tcp, done.clone(), rx_cmds, cx.v).map_err(|e| other(format!("spawn: {e}")))?;
     let r = stream(cx, target, rpcrypt, session_id, level, codec, &done);
     done.store(true, Ordering::Release);
@@ -1165,7 +1156,7 @@ struct InputGuard {
 impl Drop for InputGuard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        self.inner.input_cv.notify_all();
+        self.inner.pad.wake();
         if let Some(h) = self.h.take() {
             let _ = h.join();
         }
@@ -1188,13 +1179,13 @@ fn spawn_input(
         let mut fs = FeedbackSender::new(version, now());
         // The queue outlives streams: start from where the pad is now, not a replay of presses
         // made during connect or a reconnect.
-        let latest = lock(&inner.controller).take_latest();
+        let latest = inner.pad.take_latest();
         if let Some(st) = latest {
             fs.set_state(&st, now());
         }
         loop {
             // Copy out under the lock, record outside it: one history event per edge, in order.
-            let mut batch = lock(&inner.controller).take();
+            let mut batch = inner.pad.take();
             while let Some(st) = batch.pop() {
                 fs.set_state(&st, now());
             }
@@ -1209,14 +1200,13 @@ fn spawn_input(
                     };
                 }
             }
-            let c = lock(&inner.controller);
-            if stop.load(Ordering::Relaxed) || inner.stop.load(Ordering::Relaxed) {
-                break;
-            }
-            if c.is_empty() {
+            let stopped = || stop.load(Ordering::Relaxed) || inner.stop.load(Ordering::Relaxed);
+            let timeout = || {
                 let t = now();
-                let wait = fs.next_wake_us(t).saturating_sub(t).clamp(500, 200_000);
-                let _ = inner.input_cv.wait_timeout(c, Duration::from_micros(wait));
+                Duration::from_micros(fs.next_wake_us(t).saturating_sub(t).clamp(500, 200_000))
+            };
+            if !inner.pad.wait(stopped, timeout) {
+                break;
             }
         }
     })
@@ -1356,7 +1346,7 @@ fn stream(
     let mut pacer = IdrPacer::default();
     let mut buf = [0u8; 2048];
     let mut ended_by_console = false;
-    let mut mic_frames: Vec<[u8; 40]> = Vec::with_capacity(crate::MIC_QUEUE);
+    let mut mic_frames: Vec<[u8; 40]> = Vec::with_capacity(crate::mic::MIC_QUEUE);
     let input_stop = Arc::new(AtomicBool::new(false));
     let mut input = InputGuard { stop: input_stop.clone(), inner: inner.clone(), h: None };
     let mut input_sock = Some(input_sock);
@@ -1414,7 +1404,7 @@ fn stream(
             log!(v, "stop requested; ending stream");
             break;
         }
-        if cx.remote.is_none() && inner.picture_pending.load(Ordering::Relaxed) {
+        if cx.remote.is_none() && inner.picture.pending() {
             log!(v, "picture change requested; restarting the stream");
             result = Err(Fail::NewPicture);
             break;
@@ -1451,11 +1441,9 @@ fn stream(
             }
             // Mic: drain what the app pushed, sealed here on the Takion thread. Closed, the
             // queue is empty (muting clears it, pushes are refused), so skip its lock.
-            if inner.mic_open.load(Ordering::Relaxed) {
-                mic_frames.extend(lock(&inner.mic_q).drain(..));
-            }
+            inner.mic.drain_into(&mut mic_frames);
             for f in mic_frames.drain(..) {
-                if inner.mic_open.load(Ordering::Relaxed)
+                if inner.mic.is_open()
                     && let Some(p) = cx.packetizer.push(&f)
                 {
                     takion.send_mic(p, &mut rx);
@@ -1504,7 +1492,7 @@ fn stream(
         .flatten()
         .min()
         .unwrap_or(t + 100_000);
-        if connected && inner.mic_open.load(Ordering::Relaxed) {
+        if connected && inner.mic.is_open() {
             wake = wake.min(t + 5_000);
         }
         let wait = wake.saturating_sub(now()).clamp(ReadTimeout::FLOOR_US, 100_000);
@@ -1674,7 +1662,7 @@ fn stream(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{Mutex, mpsc};
     use super::*;
 
     #[test]
@@ -1881,13 +1869,13 @@ mod tests {
         thread::sleep(Duration::from_millis(600));
         console.send(msg::HEARTBEAT_REQ, &[]);
         console.recv_until(msg::HEARTBEAT_REP);
-        assert!(inner.submit_passcode("12x4").is_err());
-        inner.submit_passcode("0429").unwrap();
+        assert!(inner.passcode.submit("12x4").is_err());
+        inner.passcode.submit("0429").unwrap();
         assert_eq!(console.recv_until(msg::LOGIN_PIN_REP), b"0429");
         console.send(msg::LOGIN, &[0]);
         console.session_id();
         assert_eq!(client.join().unwrap(), Ok(()));
-        assert!(inner.submit_passcode("0429").is_err(), "nothing pending after login");
+        assert!(inner.passcode.submit("0429").is_err(), "nothing pending after login");
     }
 
     #[test]
@@ -1895,13 +1883,13 @@ mod tests {
         let (inner, rx) = test_inner();
         let (mut console, client) = login_with_passcode_request(&inner, LONG);
         assert!(!next_passcode_event(&rx));
-        inner.submit_passcode("1111").unwrap();
+        inner.passcode.submit("1111").unwrap();
         assert_eq!(console.recv_until(msg::LOGIN_PIN_REP), b"1111");
         // The console re-asks on LOGIN = 1; a console may also repeat the request. One prompt only.
         console.send(msg::LOGIN, &[1]);
         console.send(msg::LOGIN_PIN_REQ, &[]);
         assert!(next_passcode_event(&rx), "second request says the last one was wrong");
-        inner.submit_passcode("2222").unwrap();
+        inner.passcode.submit("2222").unwrap();
         assert_eq!(console.recv_until(msg::LOGIN_PIN_REP), b"2222");
         console.send(msg::LOGIN, &[0]);
         console.session_id();
@@ -1919,7 +1907,7 @@ mod tests {
         inner.stop.store(true, Ordering::SeqCst);
         assert_eq!(client.join().unwrap(), Err("stopped".into()));
         assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
-        assert!(inner.submit_passcode("1234").is_err());
+        assert!(inner.passcode.submit("1234").is_err());
     }
 
     #[test]
@@ -1931,7 +1919,7 @@ mod tests {
         assert_eq!(client.join().unwrap(), Err("passcode on restart".into()));
         assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
         assert!(rx.try_iter().all(|e| !matches!(e, SessionEvent::PasscodeNeeded { .. })), "no prompt");
-        assert!(inner.submit_passcode("1234").is_err());
+        assert!(inner.passcode.submit("1234").is_err());
     }
 
     #[test]
@@ -1944,6 +1932,6 @@ mod tests {
         let e = client.join().unwrap().unwrap_err();
         assert!(t.elapsed() >= Duration::from_millis(350), "{:?}", t.elapsed());
         assert!(e.contains("passcode") && !e.contains("PIN"), "{e}");
-        assert!(inner.submit_passcode("1234").is_err(), "nothing pending after the wait ended");
+        assert!(inner.passcode.submit("1234").is_err(), "nothing pending after the wait ended");
     }
 }

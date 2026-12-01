@@ -2,7 +2,8 @@
 //! (LOGIN_PIN_REQ), typed by a person, sent once as LOGIN_PIN_REP. Never logged, printed,
 //! formatted into an error or stored; the bytes are zeroed when dropped.
 
-use crate::SessionError;
+use crate::{SessionError, lock};
+use std::sync::Mutex;
 
 /// Digits in a PS5 login passcode (exactly `[0-9]{4}`).
 pub(crate) const DIGITS: usize = 4;
@@ -74,6 +75,32 @@ impl Slot {
                 None
             }
         }
+    }
+}
+
+/// The [`Slot`] as ctrl login and [`crate::Session::submit_passcode`] share it.
+#[derive(Default)]
+pub(crate) struct Exchange(Mutex<Slot>);
+
+impl Exchange {
+    /// See [`Slot::submit`].
+    pub(crate) fn submit(&self, s: &str) -> Result<(), SessionError> {
+        lock(&self.0).submit(s)
+    }
+
+    /// The console asked: the next [`Exchange::submit`] is accepted.
+    pub(crate) fn ask(&self) {
+        *lock(&self.0) = Slot::Wanted;
+    }
+
+    /// See [`Slot::take`].
+    pub(crate) fn take(&self) -> Option<Passcode> {
+        lock(&self.0).take()
+    }
+
+    /// Login is over: a passcode typed now has nowhere to go.
+    pub(crate) fn close(&self) {
+        *lock(&self.0) = Slot::Idle;
     }
 }
 

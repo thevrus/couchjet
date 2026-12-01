@@ -25,11 +25,10 @@ pub mod rudp_channel;
 
 use events::EventQueue;
 use mic::MicState;
-use std::collections::VecDeque;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 
 pub use engine::remote::RemoteLink;
@@ -264,21 +263,19 @@ pub(crate) enum CtrlCmd {
     GotoBed,
 }
 
-/// Mic frames buffered for the rx thread; oldest dropped beyond this.
-const MIC_QUEUE: usize = 8;
-
+/// The session's state shared between [`Session`] (any app thread) and the session's own
+/// threads. A record, not an abstraction: each part keeps its own invariant (and lock), and
+/// nothing here ties two parts together.
 pub(crate) struct Inner {
+    /// [`Session::stop`]: every loop checks it.
     pub stop: AtomicBool,
+    /// `Ended` has been pushed.
     pub ended: AtomicBool,
     pub events: Arc<EventQueue>,
-    pub cmd_tx: Mutex<mpsc::Sender<CtrlCmd>>,
-    pub mic: Mutex<MicState>,
-    /// `mic.accepts()`, readable without the lock.
-    pub mic_open: AtomicBool,
-    pub mic_q: Mutex<VecDeque<[u8; 40]>>,
-    /// Controller states not yet read by the input thread; `input_cv` wakes it.
-    pub controller: Mutex<input::InputQueue>,
-    pub input_cv: Condvar,
+    pub ctrl: CtrlCmds,
+    pub mic: mic::MicIn,
+    /// Controller states for the input thread.
+    pub pad: input::Pad,
     /// UI visibility. While false the sink keeps decoding (references stay current) but skips
     /// present; no IDR is needed on return. Read by the decode thread, which owns the sink.
     pub video_visible: AtomicBool,
@@ -289,11 +286,8 @@ pub(crate) struct Inner {
     /// Set once discovery says the console is a PS4; see [`Session::console`].
     pub ps4: AtomicBool,
     /// The console's login passcode request and the person's answer.
-    pub passcode: Mutex<passcode::Slot>,
-    /// The latest [`Session::change_picture`] not yet applied; `picture_pending` mirrors
-    /// `is_some()` for the stream loop, which checks it without the lock.
-    pub picture: Mutex<Option<Picture>>,
-    pub picture_pending: AtomicBool,
+    pub passcode: passcode::Exchange,
+    pub picture: PictureSlot,
 }
 
 impl Inner {
@@ -307,44 +301,68 @@ impl Inner {
             stop: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             events,
-            cmd_tx: Mutex::new(cmd_tx),
-            mic_open: AtomicBool::new(mic.accepts()),
-            mic: Mutex::new(mic),
-            mic_q: Mutex::new(VecDeque::with_capacity(MIC_QUEUE)),
-            controller: Mutex::new(input::InputQueue::new()),
-            input_cv: Condvar::new(),
+            ctrl: CtrlCmds(Mutex::new(cmd_tx)),
+            mic: mic::MicIn::new(mic),
+            pad: input::Pad::new(),
             video_visible: AtomicBool::new(true),
             audio,
             link: AtomicU8::new(Link::Unknown as u8),
-            passcode: Mutex::new(passcode::Slot::Idle),
+            passcode: passcode::Exchange::default(),
             ps4: AtomicBool::new(false),
-            picture: Mutex::new(None),
-            picture_pending: AtomicBool::new(false),
+            picture: PictureSlot::default(),
         }
     }
 
-    /// A later request replaces one not yet applied.
-    pub(crate) fn request_picture(&self, p: Picture) {
-        let mut slot = lock(&self.picture);
-        *slot = Some(p);
-        self.picture_pending.store(true, Ordering::SeqCst);
+    /// Stopped, or already ended.
+    fn over(&self) -> bool {
+        self.ended.load(Ordering::SeqCst) || self.stop.load(Ordering::SeqCst)
     }
+}
 
-    pub(crate) fn take_picture(&self) -> Option<Picture> {
-        let mut slot = lock(&self.picture);
-        self.picture_pending.store(false, Ordering::SeqCst);
-        slot.take()
-    }
+/// Commands for the ctrl thread of the current stream, queued from any thread.
+pub(crate) struct CtrlCmds(Mutex<mpsc::Sender<CtrlCmd>>);
 
-    pub(crate) fn submit_passcode(&self, passcode: &str) -> Result<(), SessionError> {
-        lock(&self.passcode).submit(passcode)
-    }
-
-    pub(crate) fn send_cmds(&self, cmds: impl IntoIterator<Item = CtrlCmd>) {
-        let tx = lock(&self.cmd_tx);
+impl CtrlCmds {
+    pub(crate) fn send(&self, cmds: impl IntoIterator<Item = CtrlCmd>) {
+        let tx = lock(&self.0);
         for c in cmds {
             let _ = tx.send(c);
         }
+    }
+
+    /// A new channel for a new ctrl thread; commands sent from now on go to it.
+    pub(crate) fn reopen(&self) -> mpsc::Receiver<CtrlCmd> {
+        let (tx, rx) = mpsc::channel();
+        *lock(&self.0) = tx;
+        rx
+    }
+}
+
+/// The latest [`Session::change_picture`] not yet applied.
+#[derive(Default)]
+pub(crate) struct PictureSlot {
+    slot: Mutex<Option<Picture>>,
+    /// `slot.is_some()`, for the stream loop, which checks it without the lock.
+    pending: AtomicBool,
+}
+
+impl PictureSlot {
+    /// A later request replaces one not yet applied.
+    pub(crate) fn request(&self, p: Picture) {
+        let mut slot = lock(&self.slot);
+        *slot = Some(p);
+        self.pending.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn take(&self) -> Option<Picture> {
+        let mut slot = lock(&self.slot);
+        self.pending.store(false, Ordering::SeqCst);
+        slot.take()
+    }
+
+    /// A request is waiting. Never locks.
+    pub(crate) fn pending(&self) -> bool {
+        self.pending.load(Ordering::SeqCst)
     }
 }
 
@@ -400,7 +418,7 @@ impl Session {
             if tuning.no_audio { Box::new(rp_audio::NullAudioSink::new()) } else { rp_audio::open_default() };
         let inner = Arc::new(Inner::new(queue, cmd_tx, mic, audio.control()));
         // Queued until ctrl has its session id (after the two MIC_TOGGLEs).
-        inner.send_cmds(mic_cmds.into_iter().map(CtrlCmd::Mic));
+        inner.ctrl.send(mic_cmds.into_iter().map(CtrlCmd::Mic));
         let i = inner.clone();
         let spawned = std::thread::Builder::new()
             .name("rp-session".into())
@@ -450,29 +468,13 @@ impl Session {
     /// Never blocks. Queues the state for the input thread: stick and motion changes coalesce,
     /// button, trigger and touch edges are kept in order (bounded, oldest dropped when full).
     pub fn set_controller(&self, state: &ControllerState) {
-        let mut c = lock(&self.inner.controller);
-        c.push(state);
-        self.inner.input_cv.notify_one();
+        self.inner.pad.push(state);
     }
 
     /// Never blocks; bounded queue, oldest dropped. Dropped silently before MIC_CONNECT or
     /// while muted.
     pub fn push_mic_frame(&self, frame: &[u8; 40]) {
-        if !self.inner.mic_open.load(Ordering::Relaxed) {
-            return;
-        }
-        let mut q = lock(&self.inner.mic_q);
-        // Again under the lock: a mute that landed since the check above has cleared the queue,
-        // and this frame must not outlive it (the stream loop keeps a closed mic's queue as is,
-        // so it would go out after the next unmute). `set_mic_muted` stores `mic_open` before
-        // it takes this lock, so the store is visible here once it has cleared.
-        if !self.inner.mic_open.load(Ordering::Relaxed) {
-            return;
-        }
-        if q.len() >= MIC_QUEUE {
-            q.pop_front();
-        }
-        q.push_back(*frame);
+        self.inner.mic.push_frame(frame);
     }
 
     /// MIC_TOGGLE (and MIC_CONNECT on the first unmute).
@@ -482,22 +484,16 @@ impl Session {
     }
 
     pub fn set_mic_muted(&self, muted: bool) {
-        let mut m = lock(&self.inner.mic);
-        let cmds = m.set_muted(muted);
-        self.inner.mic_open.store(m.accepts(), Ordering::Relaxed);
-        drop(m);
-        if muted {
-            lock(&self.inner.mic_q).clear();
-        }
-        self.inner.send_cmds(cmds.into_iter().map(CtrlCmd::Mic));
+        let cmds = self.inner.mic.set_muted(muted);
+        self.inner.ctrl.send(cmds.into_iter().map(CtrlCmd::Mic));
     }
 
     /// Puts the console into rest mode, then the session ends.
     pub fn rest(&self) -> Result<(), SessionError> {
-        if self.inner.ended.load(Ordering::SeqCst) || self.inner.stop.load(Ordering::SeqCst) {
+        if self.inner.over() {
             return Err(SessionError::Other("the session has ended".into()));
         }
-        self.inner.send_cmds([CtrlCmd::GotoBed]);
+        self.inner.ctrl.send([CtrlCmd::GotoBed]);
         self.stop();
         Ok(())
     }
@@ -516,10 +512,10 @@ impl Session {
         if self.remote {
             return Err(SessionError::Other("a session over the internet cannot change its picture".into()));
         }
-        if self.inner.ended.load(Ordering::SeqCst) || self.inner.stop.load(Ordering::SeqCst) {
+        if self.inner.over() {
             return Err(SessionError::Other("the session has ended".into()));
         }
-        self.inner.request_picture(picture);
+        self.inner.picture.request(picture);
         Ok(())
     }
 
@@ -527,13 +523,13 @@ impl Session {
     /// console is not asking or the input is not 4 digits; the error never contains the input.
     /// Never blocks; any thread. The passcode is sent once and not kept.
     pub fn submit_passcode(&self, passcode: &str) -> Result<(), SessionError> {
-        self.inner.submit_passcode(passcode)
+        self.inner.passcode.submit(passcode)
     }
 
     /// Idempotent; `Ended` follows. Also cancels a pending passcode request.
     pub fn stop(&self) {
         self.inner.stop.store(true, Ordering::SeqCst);
-        self.inner.input_cv.notify_all();
+        self.inner.pad.wake();
     }
 }
 
@@ -567,13 +563,13 @@ mod picture_tests {
     #[test]
     fn the_latest_request_wins_and_taking_clears_it() {
         let s = session(false);
-        assert_eq!(s.inner.take_picture(), None);
+        assert_eq!(s.inner.picture.take(), None);
         s.change_picture(P720).unwrap();
         s.change_picture(P1080).unwrap();
-        assert!(s.inner.picture_pending.load(Ordering::SeqCst));
-        assert_eq!(s.inner.take_picture(), Some(P1080));
-        assert!(!s.inner.picture_pending.load(Ordering::SeqCst));
-        assert_eq!(s.inner.take_picture(), None);
+        assert!(s.inner.picture.pending());
+        assert_eq!(s.inner.picture.take(), Some(P1080));
+        assert!(!s.inner.picture.pending());
+        assert_eq!(s.inner.picture.take(), None);
     }
 
     #[test]
@@ -586,40 +582,7 @@ mod picture_tests {
         let s = session(false);
         s.inner.ended.store(true, Ordering::SeqCst);
         assert!(s.change_picture(P720).is_err());
-        assert!(!s.inner.picture_pending.load(Ordering::SeqCst));
-    }
-
-    fn mic_session() -> Session {
-        let (cmd_tx, _) = mpsc::channel();
-        let (mic, _) = MicState::new(true);
-        let audio = rp_audio::NullAudioSink::new();
-        let inner = Arc::new(Inner::new(events::spawn(Arc::new(NoEvents), None), cmd_tx, mic, audio.control()));
-        Session { inner, remote: false }
-    }
-
-    /// A mute between `push_mic_frame`'s first check and its lock: the queue was already
-    /// cleared, so the frame must not land in it, or it would go out after the next unmute.
-    #[test]
-    fn a_frame_racing_a_mute_never_survives_it() {
-        let s = mic_session();
-        assert!(s.inner.mic_open.load(Ordering::SeqCst));
-        std::thread::scope(|sc| {
-            let held = lock(&s.inner.mic_q);
-            // Passes the open check, then waits for the lock.
-            let pusher = sc.spawn(|| s.push_mic_frame(&[7; 40]));
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            // The mute: closes, then clears (here, an empty queue, under the lock it waits for).
-            s.inner.mic_open.store(false, Ordering::Relaxed);
-            drop(held);
-            pusher.join().unwrap();
-        });
-        assert!(lock(&s.inner.mic_q).is_empty());
-        // Open, frames still queue.
-        s.set_mic_muted(false);
-        s.push_mic_frame(&[1; 40]);
-        assert_eq!(lock(&s.inner.mic_q).len(), 1);
-        s.set_mic_muted(true);
-        assert!(lock(&s.inner.mic_q).is_empty());
+        assert!(!s.inner.picture.pending());
     }
 }
 
