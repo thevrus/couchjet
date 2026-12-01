@@ -222,6 +222,11 @@ pub struct Report {
     pub assembler_skipped_waiting_idr: u64,
     /// Read-timeout changes on the stream socket (each one a syscall next to the recv).
     pub timeout_sets: u64,
+    /// Failed sends on the stream socket (rx and input threads). They do not end the session.
+    pub send_errors: u64,
+    /// Raw OS error (errno) of the latest failed send; `std::io::Error::from_raw_os_error`
+    /// gives its kind.
+    pub last_send_errno: Option<i32>,
     /// Stream connected -> first frame presented / decoded (headless sinks only decode).
     pub first_presented_ms: Option<f64>,
     pub first_decoded_ms: Option<f64>,

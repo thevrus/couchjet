@@ -33,7 +33,7 @@ use rp_proto::takion::{CongestionControl, DataType, FeedbackTx, Takion, TakionCo
 use rp_proto::target::Target;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -153,6 +153,8 @@ struct Meter {
     asm_skipped: u64,
     /// `set_read_timeout` calls on the stream socket (see [`ReadTimeout`]).
     timeout_sets: u64,
+    /// Shared with the input thread, which sends on a clone of the stream socket.
+    send_errors: Arc<SendErrors>,
     rtt_us: Option<u64>,
     prev_half_sink: SinkStats,
     half_start: Option<Instant>,
@@ -206,10 +208,32 @@ impl Meter {
             idr_requests: self.idr_requests,
             assembler_skipped_waiting_idr: self.asm_skipped,
             timeout_sets: self.timeout_sets,
+            send_errors: self.send_errors.count.load(Ordering::Relaxed),
+            last_send_errno: self.send_errors.last_errno(),
             first_presented_ms: sh.first_presented_ms(),
             first_decoded_ms: sh.first_decoded_ms(),
             last,
         }
+    }
+}
+
+/// Failed sends on the stream socket. Counted, not fatal: a transient ENOBUFS on Wi-Fi must
+/// not end the session.
+#[derive(Default)]
+struct SendErrors {
+    count: AtomicU64,
+    /// Raw OS error of the latest failure; 0 = none (or not an OS error).
+    last_errno: AtomicI32,
+}
+
+impl SendErrors {
+    fn record(&self, e: &io::Error) {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.last_errno.store(e.raw_os_error().unwrap_or(0), Ordering::Relaxed);
+    }
+
+    fn last_errno(&self) -> Option<i32> {
+        Some(self.last_errno.load(Ordering::Relaxed)).filter(|&n| n != 0)
     }
 }
 
@@ -993,7 +1017,11 @@ impl Rx<'_> {
 
 impl TakionSink for Rx<'_> {
     fn transmit(&mut self, datagram: &[u8]) {
-        let _ = self.sock.send(datagram);
+        // TODO: fail fast (ConnectionLost) on ENETDOWN / ENETUNREACH / EHOSTUNREACH that persist
+        // for more than 500 ms with nothing received, instead of waiting out LINK_SILENT_US.
+        if let Err(e) = self.sock.send(datagram) {
+            self.out.meter.send_errors.record(&e);
+        }
     }
 
     fn event(&mut self, event: TakionEvent<'_>) {
@@ -1033,11 +1061,17 @@ fn send(takion: &mut Takion<GkCrypt>, rx: &mut Rx<'_>, now: u64, m: &DataMessage
 }
 
 /// Transmit-only Takion sink for the input thread.
-struct SockSink(UdpSocket);
+struct SockSink {
+    sock: UdpSocket,
+    errors: Arc<SendErrors>,
+}
 
 impl TakionSink for SockSink {
     fn transmit(&mut self, datagram: &[u8]) {
-        let _ = self.0.send(datagram);
+        // See `Rx::transmit` for the fast-fail TODO.
+        if let Err(e) = self.sock.send(datagram) {
+            self.errors.record(&e);
+        }
     }
     fn event(&mut self, _: TakionEvent<'_>) {}
 }
@@ -1063,7 +1097,7 @@ impl Drop for InputGuard {
 /// through `tx`, which shares only the local crypto with the receive thread's Takion.
 fn spawn_input(
     tx: FeedbackTx<GkCrypt>,
-    sock: UdpSocket,
+    mut sink: SockSink,
     inner: Arc<Inner>,
     version: StateVersion,
     t0: Instant,
@@ -1073,7 +1107,6 @@ fn spawn_input(
         crate::qos::set_current(crate::qos::Qos::UserInteractive);
         let now = || t0.elapsed().as_micros() as u64;
         let mut fs = FeedbackSender::new(version, now());
-        let mut sink = SockSink(sock);
         // The queue outlives streams: start from where the pad is now, not a replay of presses
         // made during connect or a reconnect.
         let latest = lock(&inner.controller).take_latest();
@@ -1527,7 +1560,8 @@ fn stream(
                                     }
                                     if let Some(s) = input_sock.take() {
                                         // Controller feedback; without it the stream still plays.
-                                        match spawn_input(takion.feedback_tx(), s, inner.clone(), feedback_version, t0, input_stop.clone()) {
+                                        let sink = SockSink { sock: s, errors: rx.out.meter.send_errors.clone() };
+                                        match spawn_input(takion.feedback_tx(), sink, inner.clone(), feedback_version, t0, input_stop.clone()) {
                                             Ok(h) => input.h = Some(h),
                                             Err(e) => log!(v, "input thread: {e}"),
                                         }
@@ -1568,6 +1602,18 @@ fn stream(
 mod tests {
     use std::sync::Mutex;
     use super::*;
+
+    #[test]
+    fn send_errors_keep_the_count_and_the_latest_errno() {
+        let e = SendErrors::default();
+        assert_eq!((e.count.load(Ordering::Relaxed), e.last_errno()), (0, None));
+        e.record(&io::Error::from_raw_os_error(55));
+        e.record(&io::Error::from_raw_os_error(51));
+        assert_eq!((e.count.load(Ordering::Relaxed), e.last_errno()), (2, Some(51)));
+        // Not an OS error: counted, errno unknown.
+        e.record(&io::Error::other("x"));
+        assert_eq!((e.count.load(Ordering::Relaxed), e.last_errno()), (3, None));
+    }
 
     #[test]
     fn read_timeout_rounds_down_to_ms_and_is_set_only_on_change() {
