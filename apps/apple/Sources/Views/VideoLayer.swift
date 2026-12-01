@@ -19,7 +19,7 @@ final class VideoLayer {
 
     #if os(iOS)
     /// Picture in Picture's copy of the picture, laid out under `layer`.
-    let pip = PadPictureInPicture()
+    let pip = PictureInPicture()
     #endif
 
     /// For `StreamOptions.videoLayer`.

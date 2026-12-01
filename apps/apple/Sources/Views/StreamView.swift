@@ -67,13 +67,13 @@ struct StreamView: View {
 
     #if os(macOS)
     /// Picture in Picture: the game in a small window that floats over other apps.
-    @State private var mini = MiniWindow()
+    @State private var miniWindow = MiniWindow()
     /// The setting: switching to another app puts the game in Picture in Picture.
-    @AppStorage(SettingKey.pictureInPicture) private var autoMini = false
+    @AppStorage(SettingKey.pictureInPicture) private var autoPiP = false
     #endif
-    private var isMini: Bool {
+    private var inPiP: Bool {
         #if os(macOS)
-        mini.isOn
+        miniWindow.isOn
         #else
         false
         #endif
@@ -94,7 +94,7 @@ struct StreamView: View {
     /// What `Controllers` needs to know to hold the pointer over this game (`PointerHold`).
     private var pointerGame: PointerGame {
         PointerGame(playing: session.phase == .streaming && !arrivalPending && switchingTo == nil,
-                    small: isMini, menuOpen: quickMenuOpen)
+                    small: inPiP, menuOpen: quickMenuOpen)
     }
 
     private func updatePointer() {
@@ -228,7 +228,7 @@ struct StreamView: View {
                           })
         }
         .overlay(alignment: .top) {
-            if session.phase == .streaming, !arrivalPending, !quickMenuOpen, chromeVisible, switchingTo == nil, !isMini, let console {
+            if session.phase == .streaming, !arrivalPending, !quickMenuOpen, chromeVisible, switchingTo == nil, !inPiP, let console {
                 HUD(stats: session.stats, netCheck: session.netCheck, consoleName: console.name, turningOff: session.isTurningOff,
                     notice: session.turnOffError, showDetails: $detailsOpen,
                     picture: session.format?.summary ?? "–",
@@ -236,20 +236,20 @@ struct StreamView: View {
                     micMuted: hasMic ? session.micMuted : nil,
                     toggleMic: toggleMic, soundMuted: soundMuted, volume: $soundVolume,
                     toggleSound: { soundMuted.toggle() }, pressPS: { controllers.tap(Controllers.psBit) },
-                    openMenu: toggleQuickMenu, pictureInPicture: miniAction, end: { dismiss() },
+                    openMenu: toggleQuickMenu, pictureInPicture: pipAction, end: { dismiss() },
                     endAndRest: endAndRest)
                     .padding(.top, 14)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
         }
-        .miniControls(isMini: isMini,
-                      showing: isMini && chromeVisible && session.phase == .streaming && !quickMenuOpen,
-                      expand: toggleMini, end: { dismiss() })
+        .pipControls(inPiP: inPiP,
+                      showing: inPiP && chromeVisible && session.phase == .streaming && !quickMenuOpen,
+                      expand: togglePiP, end: { dismiss() })
         .animation(.smooth(duration: 0.35), value: session.phase)
         .animation(.smooth(duration: 0.3), value: chromeVisible)
         // Opened from a key or the PS button many times a session: a short fade, no travel.
         .animation(Motion.toggle, value: quickMenuOpen)
-        .onChange(of: isMini) { _, small in if small { quickMenuOpen = false } }
+        .onChange(of: inPiP) { _, small in if small { quickMenuOpen = false } }
         // Mid-game, a controller dying or waking is worth a word; it never covers the bar.
         .onChange(of: controllers.pads) { old, new in
             guard session.phase == .streaming else { return }
@@ -357,7 +357,7 @@ struct StreamView: View {
                 sayGoodbye()
                 // The failure screen and its buttons need the full window; full screen only if
                 // Couchjet is in front, or it would pull the person out of their other app.
-                leaveMini(toFullScreen: AppActivity.isActive)
+                stopPiP(toFullScreen: AppActivity.isActive)
             default: break
             }
             if phase == .streaming, playingSince == nil { playingSince = .now }
@@ -371,7 +371,7 @@ struct StreamView: View {
         // During a switch the stream is restarting: the Stream menu must not offer Turn Off or Mute.
         .onChange(of: ControlsState(phase: switchingTo != nil ? .connecting : session.phase, turningOff: session.isTurningOff,
                                     micMuted: hasMic ? session.micMuted : nil, soundMuted: soundMuted,
-                                    name: console?.name, mini: isMini),
+                                    name: console?.name, pip: inPiP),
                   initial: true) { _, state in publishControls(state) }
         // Sound is set at start (StreamOptions); this re-applies it at the first picture and on
         // every change while streaming.
@@ -408,11 +408,11 @@ struct StreamView: View {
             showWindow(retry: false)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            autoEnterMini()
+            autoStartPiP()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didUnhideNotification)) { _ in bringBack() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            returnFromMini()
+            returnFromPiP()
             bringBack()
         }
         #else
@@ -426,9 +426,8 @@ struct StreamView: View {
             LastClick.install()
             // The pad plays in the background while any game is small, however it got small or
             // stopped being so (a full-screen exit that never finished gives up on its own).
-            mini.onChange = { [controllers, library, controlsOwner] on in
-                controllers.playsInBackground = on || library.streamControlsByWindow
-                    .contains { $0.key != controlsOwner && $0.value.inPictureInPicture }
+            miniWindow.onChange = { [controllers, controlsOwner] on in
+                controllers.updatePlaysInBackground(window: controlsOwner, inPictureInPicture: on)
             }
             #endif
             controllers.streamWindows += 1
@@ -450,7 +449,7 @@ struct StreamView: View {
             controllers.releasePointer(from: window)
             // MiniWindow puts the window back as it closes; the pad stays in the background only
             // for another game still in Picture in Picture.
-            controllers.playsInBackground = library.streamControlsByWindow.values.contains(where: \.inPictureInPicture)
+            controllers.updatePlaysInBackground(window: controlsOwner, inPictureInPicture: false)
             #else
             video.pip.setEnabled(false)
             #endif
@@ -506,8 +505,8 @@ struct StreamView: View {
             toggleSound: { soundMuted.toggle() }, soundMuted: state.soundMuted,
             canQuickMenu: state.phase == .streaming, toggleQuickMenu: toggleQuickMenu,
             toggleBar: toggleBar,
-            canPictureInPicture: canMini && state.phase == .streaming, inPictureInPicture: state.mini,
-            togglePictureInPicture: toggleMini)
+            canPictureInPicture: canPiP && state.phase == .streaming, inPictureInPicture: state.pip,
+            togglePictureInPicture: togglePiP)
     }
 
     /// A full-screen stream lives in its own Space; after a switch away, AppKit brings back only
@@ -532,34 +531,34 @@ struct StreamView: View {
 
     /// Switching to another app while the game is in front puts it in Picture in Picture, when
     /// the setting is on. Hiding Couchjet (⌘H) or leaving from another of its windows doesn't.
-    private func autoEnterMini() {
-        guard autoMini, !mini.isOn, canMini, !leftFromOtherWindow, !NSApp.isHidden,
+    private func autoStartPiP() {
+        guard autoPiP, !miniWindow.isOn, canPiP, !leftFromOtherWindow, !NSApp.isHidden,
               let window, !window.isMiniaturized else { return }
         streamLog.info("resign: game to picture in picture")
-        enterMini(window, automatic: true)
+        startPiP(window, automatic: true)
     }
 
     /// Back in Couchjet from the Dock or ⌘Tab: a game that went small on its own comes back to
     /// full size. A click on the small window (or another Couchjet window) leaves it small.
-    private func returnFromMini() {
-        guard mini.isAutomatic else { return }
+    private func returnFromPiP() {
+        guard miniWindow.isAutomatic else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            guard mini.isAutomatic, !LastClick.recentlyHit() else { return }
-            leaveMini()
+            guard miniWindow.isAutomatic, !LastClick.recentlyHit() else { return }
+            stopPiP()
             window?.makeKeyAndOrderFront(nil)
         }
     }
 
-    private func enterMini(_ window: NSWindow, automatic: Bool = false) {
+    private func startPiP(_ window: NSWindow, automatic: Bool = false) {
         detailsOpen = false
         quickMenuOpen = false
-        mini.enter(window, automatic: automatic)
+        miniWindow.enter(window, automatic: automatic)
     }
     #endif
 
-    /// Picture in Picture can start once the game is up and not mid-switch. Mac only for now:
-    /// iPadOS's needs the engine to hand frames to an `AVSampleBufferDisplayLayer`.
-    private var canMini: Bool {
+    /// The Mac's small window (`MiniWindow`) can open once the game is up and not mid-switch.
+    /// iPad's Picture in Picture (`PictureInPicture`) opens by itself on leaving the app.
+    private var canPiP: Bool {
         #if os(macOS)
         session.phase == .streaming && !arrivalPending && switchingTo == nil
         #else
@@ -568,27 +567,27 @@ struct StreamView: View {
     }
 
     /// For the bar's Picture in Picture button.
-    private var miniAction: (() -> Void)? {
-        guard canMini else { return nil }
-        return { toggleMini() }
+    private var pipAction: (() -> Void)? {
+        guard canPiP else { return nil }
+        return { togglePiP() }
     }
 
     /// The Game menu's Picture in Picture, the bar's button, and a double-click on the small window.
-    private func toggleMini() {
+    private func togglePiP() {
         #if os(macOS)
         guard let window else { return }
-        if mini.isOn {
-            leaveMini()
-        } else if canMini {
-            enterMini(window)
+        if miniWindow.isOn {
+            stopPiP()
+        } else if canPiP {
+            startPiP(window)
         }
         #endif
     }
 
-    private func leaveMini(toFullScreen: Bool = true) {
+    private func stopPiP(toFullScreen: Bool = true) {
         #if os(macOS)
-        guard mini.isOn, let window else { return }
-        mini.leave(window, toFullScreen: toFullScreen)
+        guard miniWindow.isOn, let window else { return }
+        miniWindow.leave(window, toFullScreen: toFullScreen)
         #endif
     }
 
@@ -632,7 +631,7 @@ struct StreamView: View {
         }
         // Not in Picture in Picture: the pad's PS button would open it in a small window,
         // possibly behind another app.
-        guard session.phase == .streaming, !arrivalPending, switchingTo == nil, !isMini else { return }
+        guard session.phase == .streaming, !arrivalPending, switchingTo == nil, !inPiP else { return }
         detailsOpen = false
         hideTask?.cancel()
         quickMenuOpen = true
@@ -668,7 +667,7 @@ struct StreamView: View {
     ///
     /// Unless Picture in Picture took the game into the small window: it opens as the app leaves,
     /// so this waits a moment for it. Closing the small window ends the session then
-    /// (`PadPictureInPicture.closedInBackground`).
+    /// (`PictureInPicture.closedInBackground`).
     private func endInBackground() {
         guard session.phase.isLive else { return }
         guard feedsPictureInPicture else { return Self.endHoldingOn(session) }
@@ -799,7 +798,7 @@ struct StreamView: View {
         let scale = screen?.backingScaleFactor ?? 1
         let fills = !wentFullScreen || window?.styleMask.contains(.fullScreen) == true
         // In Picture in Picture the full-size picture counts, not the corner's.
-        let area = window.flatMap(mini.fullSizeArea(of:))
+        let area = window.flatMap(miniWindow.fullSizeArea(of:))
             ?? (fills ? screen?.frame.size : window?.contentLayoutRect.size)
         let points = area.map { min($0.height, $0.width * 9 / 16) } ?? 1080
         return Int(points * scale)
@@ -950,15 +949,15 @@ extension View {
     /// Picture in Picture: two buttons in place of the bar, and a double-click for full size.
     /// A no-op on iPad, which has no Picture in Picture yet.
     @ViewBuilder
-    fileprivate func miniControls(isMini: Bool, showing: Bool, expand: @escaping () -> Void,
+    fileprivate func pipControls(inPiP: Bool, showing: Bool, expand: @escaping () -> Void,
                                   end: @escaping () -> Void) -> some View {
         #if os(macOS)
         // The double-click is on the picture only, under the buttons.
-        simultaneousGesture(TapGesture(count: 2).onEnded(expand), isEnabled: isMini)
+        simultaneousGesture(TapGesture(count: 2).onEnded(expand), isEnabled: inPiP)
         .overlay {
             if showing {
                 // On the picture's own edges: the hidden title bar still keeps a safe area at the top.
-                MiniControls(expand: expand, end: end)
+                PiPControls(expand: expand, end: end)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .ignoresSafeArea()
                     .transition(.opacity)
@@ -996,20 +995,23 @@ private struct GlassIconButton: View {
 
 #if os(macOS)
 /// Over the game in Picture in Picture, in place of the bar and the window's own buttons:
-/// close and back to full size, top-left where Safari's and the window's own sit.
-private struct MiniControls: View {
+/// close in the top-left corner and back to full size in the top-right, as in the system's
+/// own Picture in Picture window.
+private struct PiPControls: View {
     let expand: () -> Void
     let end: () -> Void
 
     var body: some View {
-        GlassEffectContainer(spacing: 6) {
-            HStack(spacing: 6) {
+        // One container renders both glass shapes together; they sit too far apart to morph.
+        GlassEffectContainer {
+            HStack {
                 GlassIconButton(title: "Stop Playing", symbol: "xmark", help: "Stop playing (⌘.)", small: true, action: end)
+                Spacer()
                 GlassIconButton(title: "Back to Full Size", symbol: "pip.exit", help: "Back to full size (⌥⌘P)",
                                 small: true, action: expand)
             }
         }
-        .padding(8)
+        .padding(10)
         // Keeps the buttons readable over a bright game.
         .background(alignment: .top) {
             LinearGradient(colors: [.black.opacity(0.35), .clear], startPoint: .top, endPoint: .bottom)
@@ -1102,7 +1104,7 @@ private struct ControlsState: Equatable {
     var micMuted: Bool?
     var soundMuted: Bool
     var name: String?
-    var mini: Bool
+    var pip: Bool
 }
 
 private struct StartKey: Hashable {

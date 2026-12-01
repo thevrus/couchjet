@@ -15,7 +15,7 @@
 	</array>
 	<!-- One window: games open over the library (LibraryView's full-screen cover), and the library
 	     hands Library.openStream to a single window. -->
-	<!-- Picture in Picture (PadPictureInPicture.swift): game sound and the small window keep going
+	<!-- Picture in Picture (PictureInPicture.swift): game sound and the small window keep going
 	     while Couchjet is in the background. AVKit's Picture in Picture needs this mode. -->
 	<key>UIBackgroundModes</key>
 	<array>

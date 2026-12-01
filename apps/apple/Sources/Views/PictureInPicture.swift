@@ -5,13 +5,18 @@ import UIKit
 /// Picture in Picture on iPad: leaving Couchjet mid-game keeps the game showing in the system's
 /// small window. AVKit's Picture in Picture shows only an `AVSampleBufferDisplayLayer` (or a
 /// player), never the engine's `CAMetalLayer`, so while this is on the engine also hands every
-/// frame to `layer` (rp-media `pip.rs`), which the system decodes and draws, in the background
-/// too. Sharper picture, Smoother motion and the other picture settings don't reach it.
+/// frame to `layer` (rp-media `pip.rs`), which the system
+/// decodes and draws, in the background too. Sharper picture, Smoother motion and the other
+/// picture settings don't reach it.
 ///
 /// iPadOS gives an app in the background no controller input, so the small window is for
 /// watching: a cutscene, a queue, a download.
+///
+/// Not on the Mac (`MiniWindow` there): on macOS 27.2 AVKit's sample-buffer Picture in Picture
+/// showed the picture unscaled and cropped under a blank panel, and trapped on a NaN frame when
+/// started before the first picture (2026-12-01; Apple forums thread 821582, FB22411168).
 @MainActor
-final class PadPictureInPicture: NSObject {
+final class PictureInPicture: NSObject {
     /// Under the engine's layer in the app (the same size), and what the small window shows.
     let layer: AVSampleBufferDisplayLayer = {
         let layer = AVSampleBufferDisplayLayer()
@@ -70,7 +75,7 @@ final class PadPictureInPicture: NSObject {
     }
 }
 
-extension PadPictureInPicture: AVPictureInPictureSampleBufferPlaybackDelegate {
+extension PictureInPicture: AVPictureInPictureSampleBufferPlaybackDelegate {
     // A live game can't pause from here: the console keeps playing.
     nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {}
 
@@ -90,7 +95,7 @@ extension PadPictureInPicture: AVPictureInPictureSampleBufferPlaybackDelegate {
     }
 }
 
-extension PadPictureInPicture: AVPictureInPictureControllerDelegate {
+extension PictureInPicture: AVPictureInPictureControllerDelegate {
     // AVKit calls its delegate on the main thread. Handled in place, not in a Task each, so a
     // restore is always seen before the stop that follows it.
     nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {

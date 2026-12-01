@@ -142,7 +142,7 @@ final class MiniWindow {
         // throw in the next exit from full screen (NSWindow.m:1086 in _reallySetFrame), which
         // froze the game in a half-finished transition. Reproduced in a bare SwiftUI window,
         // 2026-11-30. A drag to another shape letterboxes instead.
-        // The game's own close and back buttons take their place (MiniControls).
+        // The game's own close and back buttons take their place (PiPControls).
         showWindowButtons(false, in: window)
         // No animated resize, here or anywhere in this file: each step resizes the game's drawable,
         // and the picture stalled for 1-2 s on every switch in the live test (2026-11-30).

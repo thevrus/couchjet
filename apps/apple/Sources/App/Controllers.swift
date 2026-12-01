@@ -40,15 +40,22 @@ final class Controllers {
         }
     }
     var isStreaming: Bool { streamWindows > 0 }
-    /// A game is in Picture in Picture (MiniWindow): the pad keeps playing it while another app
+    /// A game is in Picture in Picture: the pad keeps playing it while another app
     /// is in front. Otherwise macOS sends pad input only to the frontmost app.
-    @ObservationIgnored var playsInBackground = false {
+    @ObservationIgnored private(set) var playsInBackground = false {
         didSet {
+            guard playsInBackground != oldValue else { return }
             #if os(macOS)
             GCController.shouldMonitorBackgroundEvents = playsInBackground
             #endif
             if !playsInBackground, !AppActivity.isActive, isStreaming { releaseInput() }
         }
+    }
+    /// One stream window's Picture in Picture opened or closed (`on` false also when it closes):
+    /// the pad plays in the background while any game is in it.
+    func updatePlaysInBackground(window: UUID, inPictureInPicture on: Bool) {
+        playsInBackground = on || (library?.streamControlsByWindow
+            .contains { $0.key != window && $0.value.inPictureInPicture } ?? false)
     }
     /// Pad input reaches the game: Couchjet is in front, or a game floats in Picture in Picture.
     private var takesInput: Bool { AppActivity.isActive || playsInBackground }
