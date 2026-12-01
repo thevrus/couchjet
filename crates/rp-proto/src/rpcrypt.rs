@@ -123,7 +123,7 @@ fn table_key(target: Target, ps5: &'static [u8], ps4: &'static [u8], off: usize)
 
 impl RpCrypt {
     /// Aeropause for targets before PS4 10, from this crypt's ambassador.
-    pub fn aeropause_ps4_pre10(&self) -> Key {
+    pub(crate) fn aeropause_ps4_pre10(&self) -> Key {
         let mut out = [0u8; KEY_SIZE];
         for i in 0..KEY_SIZE {
             out[i] = self.ambassador[i].wrapping_sub(i as u8).wrapping_sub(0x29) ^ ECHO_B[i];
@@ -133,7 +133,7 @@ impl RpCrypt {
 
     /// Aeropause, `target >= Ps4_10` only. `key_1_off` must be `< 0x20`; larger values are an
     /// error.
-    pub fn aeropause(&self, key_1_off: usize) -> Result<Key, RpCryptError> {
+    pub(crate) fn aeropause(&self, key_1_off: usize) -> Result<Key, RpCryptError> {
         let keys = table_key(self.target, &PS5_KEYS_1, &PS4_KEYS_1, key_1_off)?;
         let wurzelbert = if self.target.is_ps5() { 0xd3u8 } else { 0x29u8 };
         let ambassador = &self.ambassador;
@@ -142,7 +142,7 @@ impl RpCrypt {
 
     /// The aeropause for registration through PSN. Its key tables are byte-for-byte the ones
     /// `aeropause` uses; only the mixing differs.
-    pub fn aeropause_psn(&self, key_1_off: usize) -> Result<Key, RpCryptError> {
+    pub(crate) fn aeropause_psn(&self, key_1_off: usize) -> Result<Key, RpCryptError> {
         let keys = table_key(self.target, &PS5_KEYS_1, &PS4_KEYS_1, key_1_off)?;
         // 0xd7 is `-0x29` as a byte.
         let wurzelbert = if self.target.is_ps5() { 0x2bu8 } else { 0xd7u8 };
@@ -434,6 +434,23 @@ mod tests {
         }
         assert!(RpCrypt::init_regist_psn(Target::Ps4_9, &BRIGHT_AMBASSADOR, 0, &custom, &data1, &data2).is_err());
         assert!(RpCrypt::init_regist_psn(Target::Ps5_1, &BRIGHT_AMBASSADOR, 0x20, &custom, &data1, &data2).is_err());
+    }
+
+    /// The definition, written out without the method: byte `i` is `(ambassador[i] ^ table
+    /// byte) + wurzelbert + i`, the table byte being row `i`, column `off` of the 16 x 0x20
+    /// table, and wurzelbert 0xd3 for PS5 and 0x29 for PS4.
+    #[test]
+    fn aeropause_adds_the_wurzelbert_after_the_table_xor() {
+        let a = BRIGHT_AMBASSADOR;
+        for (target, table, wurzelbert) in [(Target::Ps5_1, &PS5_KEYS_1[..], 0xd3u8), (Target::Ps4_10, &PS4_KEYS_1[..], 0x29u8)] {
+            for off in [0usize, 3, 0x1f] {
+                let got = RpCrypt::init_regist(target, &a, 0, 0).unwrap().aeropause(off).unwrap();
+                for i in 0..KEY_SIZE {
+                    let expected = (a[i] ^ table[i * 0x20 + off]).wrapping_add(wurzelbert).wrapping_add(i as u8);
+                    assert_eq!(got[i], expected, "{target:?} off {off} byte {i}");
+                }
+            }
+        }
     }
 
     #[test]
