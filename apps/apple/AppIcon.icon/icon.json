@@ -8,7 +8,7 @@
         {
           "image-name" : "C.svg",
           "name" : "C",
-          "position" : { "scale" : 1, "translation-in-points" : [ 0, 0 ] }
+          "position" : { "scale" : 1.2, "translation-in-points" : [ 0, 0 ] }
         }
       ],
       "shadow" : { "kind" : "neutral", "opacity" : 0.5 },
