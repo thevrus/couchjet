@@ -462,6 +462,13 @@ impl Session {
             return;
         }
         let mut q = lock(&self.inner.mic_q);
+        // Again under the lock: a mute that landed since the check above has cleared the queue,
+        // and this frame must not outlive it (the stream loop keeps a closed mic's queue as is,
+        // so it would go out after the next unmute). `set_mic_muted` stores `mic_open` before
+        // it takes this lock, so the store is visible here once it has cleared.
+        if !self.inner.mic_open.load(Ordering::Relaxed) {
+            return;
+        }
         if q.len() >= MIC_QUEUE {
             q.pop_front();
         }
@@ -580,6 +587,39 @@ mod picture_tests {
         s.inner.ended.store(true, Ordering::SeqCst);
         assert!(s.change_picture(P720).is_err());
         assert!(!s.inner.picture_pending.load(Ordering::SeqCst));
+    }
+
+    fn mic_session() -> Session {
+        let (cmd_tx, _) = mpsc::channel();
+        let (mic, _) = MicState::new(true);
+        let audio = rp_audio::NullAudioSink::new();
+        let inner = Arc::new(Inner::new(events::spawn(Arc::new(NoEvents), None), cmd_tx, mic, audio.control()));
+        Session { inner, remote: false }
+    }
+
+    /// A mute between `push_mic_frame`'s first check and its lock: the queue was already
+    /// cleared, so the frame must not land in it, or it would go out after the next unmute.
+    #[test]
+    fn a_frame_racing_a_mute_never_survives_it() {
+        let s = mic_session();
+        assert!(s.inner.mic_open.load(Ordering::SeqCst));
+        std::thread::scope(|sc| {
+            let held = lock(&s.inner.mic_q);
+            // Passes the open check, then waits for the lock.
+            let pusher = sc.spawn(|| s.push_mic_frame(&[7; 40]));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            // The mute: closes, then clears (here, an empty queue, under the lock it waits for).
+            s.inner.mic_open.store(false, Ordering::Relaxed);
+            drop(held);
+            pusher.join().unwrap();
+        });
+        assert!(lock(&s.inner.mic_q).is_empty());
+        // Open, frames still queue.
+        s.set_mic_muted(false);
+        s.push_mic_frame(&[1; 40]);
+        assert_eq!(lock(&s.inner.mic_q).len(), 1);
+        s.set_mic_muted(true);
+        assert!(lock(&s.inner.mic_q).is_empty());
     }
 }
 
