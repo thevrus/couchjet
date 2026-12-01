@@ -222,6 +222,9 @@ pub struct Report {
     pub assembler_skipped_waiting_idr: u64,
     /// Read-timeout changes on the stream socket (each one a syscall next to the recv).
     pub timeout_sets: u64,
+    /// Data messages (heartbeat, IDR request, ...) that went out but found Takion's resend
+    /// buffer full, so they will not be resent. Counted; the stream goes on.
+    pub send_overflows: u64,
     /// Failed sends on the stream socket (rx and input threads). They do not end the session.
     pub send_errors: u64,
     /// Raw OS error (errno) of the latest failed send; `std::io::Error::from_raw_os_error`

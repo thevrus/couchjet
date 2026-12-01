@@ -154,6 +154,8 @@ struct Meter {
     asm_skipped: u64,
     /// `set_read_timeout` calls on the stream socket (see [`ReadTimeout`]).
     timeout_sets: u64,
+    /// Data messages that went out but found the resend buffer full (see [`send`]).
+    send_overflows: u64,
     /// Shared with the input thread, which sends on a clone of the stream socket.
     send_errors: Arc<SendErrors>,
     rtt_us: Option<u64>,
@@ -209,6 +211,7 @@ impl Meter {
             idr_requests: self.idr_requests,
             assembler_skipped_waiting_idr: self.asm_skipped,
             timeout_sets: self.timeout_sets,
+            send_overflows: self.send_overflows,
             send_errors: self.send_errors.count.load(Ordering::Relaxed),
             last_send_errno: self.send_errors.last_errno(),
             // Filled in by the event queue when the report is pushed.
@@ -1060,10 +1063,26 @@ impl TakionSink for Rx<'_> {
     }
 }
 
-fn send(takion: &mut Takion<GkCrypt>, rx: &mut Rx<'_>, now: u64, m: &DataMessage) -> Result<u32, Fail> {
-    takion
-        .send_data(now, m.chunk_flags, m.channel, &m.payload, rx)
-        .map_err(|e| other(format!("takion send: {e}")))
+/// One data message; its seq, or None if it went out but cannot be resent.
+///
+/// `Takion::send_data` transmits before it files the datagram for resend, so `Overflow` (the
+/// resend buffer is full of unacknowledged data) means the datagram did go out. That is not
+/// worth ending the stream for: it is counted, and a link that really is dead ends through
+/// `LINK_SILENT_US` or the loss watch. Every other error ends the stream as before.
+fn send(takion: &mut Takion<GkCrypt>, rx: &mut Rx<'_>, now: u64, m: &DataMessage) -> Result<Option<u32>, Fail> {
+    let r = takion.send_data(now, m.chunk_flags, m.channel, &m.payload, rx);
+    sent(r, rx.out.meter)
+}
+
+fn sent(r: Result<u32, TakionError>, meter: &mut Meter) -> Result<Option<u32>, Fail> {
+    match r {
+        Ok(seq) => Ok(Some(seq)),
+        Err(TakionError::Overflow) => {
+            meter.send_overflows += 1;
+            Ok(None)
+        }
+        Err(e) => Err(other(format!("takion send: {e}"))),
+    }
 }
 
 /// Transmit-only Takion sink for the input thread.
@@ -1298,8 +1317,7 @@ fn stream(
 
     // Every exit sets `result` and breaks, never `?` or `return`: the teardown after the loop
     // must run, or the console keeps our session and answers the reconnect with Busy.
-    // TODO: a send that fails with TakionError::Overflow has already transmitted the datagram;
-    // it could be non-fatal, or map to ConnectionLost, instead of Other.
+    // A full resend buffer is not an exit: see `send`.
     // TODO: move the loop body into a fn returning Result so `?` is safe again and this goes.
     // Labels and locals are hygienic in macro_rules!, so both are passed in.
     macro_rules! try_break {
@@ -1368,8 +1386,10 @@ fn stream(
         if let Some(hb) = next_hb
             && t >= hb
         {
-            let seq = try_break!(result, 'outer, send(&mut takion, &mut rx, t, &stream::heartbeat()));
-            rx.out.hb_sent = Some((seq, t));
+            // Without a seq the ack cannot be matched: no RTT sample from this one.
+            if let Some(seq) = try_break!(result, 'outer, send(&mut takion, &mut rx, t, &stream::heartbeat())) {
+                rx.out.hb_sent = Some((seq, t));
+            }
             next_hb = Some(hb + SECOND_US);
         }
         if connected {
@@ -1608,6 +1628,18 @@ fn stream(
 mod tests {
     use std::sync::Mutex;
     use super::*;
+
+    #[test]
+    fn a_full_resend_buffer_is_counted_not_fatal() {
+        let mut m = Meter::default();
+        assert!(matches!(sent(Ok(7), &mut m), Ok(Some(7))));
+        assert!(matches!(sent(Err(TakionError::Overflow), &mut m), Ok(None)));
+        assert_eq!(m.send_overflows, 1);
+        // Anything else ends the stream with the same Fail as before.
+        let e = sent(Err(TakionError::Disconnected), &mut m).unwrap_err();
+        assert!(matches!(e, Fail::Err(SessionError::Other(ref s)) if s == &format!("takion send: {}", TakionError::Disconnected)));
+        assert_eq!(m.send_overflows, 1);
+    }
 
     #[test]
     fn send_errors_keep_the_count_and_the_latest_errno() {
