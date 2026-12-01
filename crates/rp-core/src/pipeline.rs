@@ -47,15 +47,34 @@ pub(crate) struct Shared {
     base: Instant,
     queued: AtomicUsize,
     /// `sink.request_idr()`, as of the decode thread's last iteration.
-    pub sink_needs_idr: AtomicBool,
-    pub gate: IdrGate,
-    pub dropped_pool: AtomicU64,
-    pub dropped_gated: AtomicU64,
+    sink_needs_idr: AtomicBool,
+    gate: IdrGate,
+    dropped_pool: AtomicU64,
+    dropped_gated: AtomicU64,
     /// Micros since `base`: stream connected, first frame presented / decoded.
     connected_us: AtomicU64,
     first_presented_us: AtomicU64,
     first_decoded_us: AtomicU64,
-    pub stats: Mutex<SinkStats>,
+    stats: Mutex<SinkStats>,
+}
+
+/// What the pipeline has done so far, for stats and reports.
+#[derive(Clone, Copy)]
+pub(crate) struct PipeStats {
+    pub sink: SinkStats,
+    /// No free buffer when a frame came in.
+    pub dropped_pool: u64,
+    /// Not decoded: a frame before it was lost, and no IDR has come since.
+    pub dropped_gated: u64,
+    pub first_presented_ms: Option<f64>,
+    pub first_decoded_ms: Option<f64>,
+}
+
+impl PipeStats {
+    /// Frames lost before decode, for either reason.
+    pub(crate) fn drops(&self) -> u64 {
+        self.dropped_pool + self.dropped_gated
+    }
 }
 
 impl Shared {
@@ -87,8 +106,67 @@ impl Shared {
         }
     }
 
-    pub(crate) fn stats(&self) -> SinkStats {
-        *lock(&self.stats)
+    /// rx side: a frame is going into the queue. Counts it and returns the gate generation to
+    /// stamp it with.
+    fn enqueue(&self) -> u64 {
+        let generation = self.gate.generation();
+        self.queued.fetch_add(1, Relaxed);
+        generation
+    }
+
+    /// rx side: an [`Shared::enqueue`]d frame did not make it into the queue after all.
+    fn enqueue_failed(&self, frame_index: u16, is_idr: Option<bool>) {
+        self.queued.fetch_sub(1, Relaxed);
+        self.dropped_pool(frame_index, is_idr);
+    }
+
+    /// Decode side: a frame came out of the queue. False if the gate holds it back (counted).
+    fn admit(&self, is_idr: Option<bool>, generation: u64) -> bool {
+        self.queued.fetch_sub(1, Relaxed);
+        let admitted = self.gate.admit(is_idr, generation);
+        if !admitted {
+            self.dropped_gated.fetch_add(1, Relaxed);
+        }
+        admitted
+    }
+
+    /// Decode side, after every iteration: what the rx side reads from the sink. Its
+    /// `request_idr()` each time, its stats every `STATS_PUBLISH` (and first-frame times until
+    /// one is presented).
+    fn observe(&self, sink: &dyn VideoSink, last_publish: &mut Instant) {
+        self.sink_needs_idr.store(sink.request_idr(), Relaxed);
+        if self.before_first_frame() {
+            self.note_first(&sink.stats());
+        }
+        if last_publish.elapsed() >= STATS_PUBLISH {
+            self.publish(sink.stats());
+            *last_publish = Instant::now();
+        }
+    }
+
+    /// Decode side: nothing presented yet.
+    fn before_first_frame(&self) -> bool {
+        self.first_presented_us.load(Relaxed) == NONE
+    }
+
+    /// Decode side: the sink's latest stats, for [`Shared::stats`].
+    fn publish(&self, s: SinkStats) {
+        *lock(&self.stats) = s;
+    }
+
+    /// rx side: the sink asked for an IDR, or the gate is waiting for one.
+    fn needs_idr(&self) -> bool {
+        self.sink_needs_idr.load(Relaxed) || self.gate.waiting()
+    }
+
+    fn stats(&self) -> PipeStats {
+        PipeStats {
+            sink: *lock(&self.stats),
+            dropped_pool: self.dropped_pool.load(Relaxed),
+            dropped_gated: self.dropped_gated.load(Relaxed),
+            first_presented_ms: self.first_presented_ms(),
+            first_decoded_ms: self.first_decoded_ms(),
+        }
     }
 
     fn us(&self, t: Instant) -> u64 {
@@ -96,7 +174,7 @@ impl Shared {
     }
 
     /// The stream (re)connected; first-frame times count from here.
-    pub(crate) fn mark_connected(&self, t: Instant) {
+    fn mark_connected(&self, t: Instant) {
         self.connected_us.store(self.us(t), Relaxed);
     }
 
@@ -105,11 +183,11 @@ impl Shared {
         (v != NONE).then(|| v.saturating_sub(self.connected_us.load(Relaxed)) as f64 / 1000.0)
     }
 
-    pub(crate) fn first_presented_ms(&self) -> Option<f64> {
+    fn first_presented_ms(&self) -> Option<f64> {
         self.first_ms(&self.first_presented_us)
     }
 
-    pub(crate) fn first_decoded_ms(&self) -> Option<f64> {
+    fn first_decoded_ms(&self) -> Option<f64> {
         self.first_ms(&self.first_decoded_us)
     }
 
@@ -127,7 +205,7 @@ impl Shared {
 pub(crate) struct Pipeline {
     full: Option<SyncSender<Msg>>,
     free: Receiver<Buf>,
-    pub shared: Arc<Shared>,
+    shared: Arc<Shared>,
     decoder: Option<JoinHandle<()>>,
 }
 
@@ -166,6 +244,21 @@ impl Pipeline {
         }
     }
 
+    /// The sink asked for an IDR, or the gate is waiting for one.
+    pub(crate) fn needs_idr(&self) -> bool {
+        self.shared.needs_idr()
+    }
+
+    /// The stream (re)connected; first-frame times count from here.
+    pub(crate) fn mark_connected(&self, t: Instant) {
+        self.shared.mark_connected(t);
+    }
+
+    /// The decode thread publishes the sink's part every `STATS_PUBLISH`.
+    pub(crate) fn stats(&self) -> PipeStats {
+        self.shared.stats()
+    }
+
     /// Stops the decode thread (which flushes and drops the sink) and waits for it.
     pub(crate) fn finish(&mut self) {
         self.full = None;
@@ -200,12 +293,10 @@ fn queue_frame(
     b.frame_index = frame_index;
     b.is_idr = is_idr;
     b.arrival = arrival;
-    b.generation = sh.gate.generation();
-    sh.queued.fetch_add(1, Relaxed);
+    b.generation = sh.enqueue();
     if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = full.try_send(Msg::Frame(b)) {
         // Unreachable by construction (capacity > pool); the buffer is lost, not leaked.
-        sh.queued.fetch_sub(1, Relaxed);
-        sh.dropped_pool(frame_index, is_idr);
+        sh.enqueue_failed(frame_index, is_idr);
     }
 }
 
@@ -225,7 +316,7 @@ fn decode_loop(
             sink.set_presenting(want);
             presenting = want;
         }
-        let wait = if sh.first_presented_us.load(Relaxed) == NONE { FIRST_FRAME_POLL } else { STATS_PUBLISH };
+        let wait = if sh.before_first_frame() { FIRST_FRAME_POLL } else { STATS_PUBLISH };
         match full.recv_timeout(wait) {
             Ok(Msg::Configure(codec, header)) => {
                 if let Err(e) = sink.configure(codec, &header) {
@@ -233,11 +324,8 @@ fn decode_loop(
                 }
             }
             Ok(Msg::Frame(b)) => {
-                sh.queued.fetch_sub(1, Relaxed);
                 // However many are queued behind it: see the module docs.
-                if !sh.gate.admit(b.is_idr, b.generation) {
-                    sh.dropped_gated.fetch_add(1, Relaxed);
-                } else {
+                if sh.admit(b.is_idr, b.generation) {
                     // Err: the sink counts it and raises request_idr().
                     let _ = sink.submit(&b.data, b.frame_index, b.is_idr, b.arrival);
                 }
@@ -247,18 +335,11 @@ fn decode_loop(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        sh.sink_needs_idr.store(sink.request_idr(), Relaxed);
-        if sh.first_presented_us.load(Relaxed) == NONE {
-            sh.note_first(&sink.stats());
-        }
-        if last_publish.elapsed() >= STATS_PUBLISH {
-            *lock(&sh.stats) = sink.stats();
-            last_publish = Instant::now();
-        }
+        sh.observe(&*sink, &mut last_publish);
     }
     let s = sink.stats();
     sh.note_first(&s);
-    *lock(&sh.stats) = s;
+    sh.publish(s);
 }
 
 #[cfg(test)]

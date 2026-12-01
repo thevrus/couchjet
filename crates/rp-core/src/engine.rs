@@ -7,7 +7,7 @@ use crate::events::EventBatch;
 use crate::idr::IdrPacer;
 use crate::mic::MicCmd;
 use crate::netcheck::{self, Link};
-use crate::pipeline::{Pipeline, Shared};
+use crate::pipeline::{PipeStats, Pipeline};
 use crate::probe::{self, Outcome, Probe};
 use crate::resilience::{self, Level, LossWatch};
 use rp_proto::senkusha::SenkushaResult;
@@ -264,11 +264,11 @@ impl Meter {
     }
 
     /// ~2 Hz `SessionStats`.
-    fn stats(&mut self, sh: &Shared, now: Instant) -> SessionStats {
+    fn stats(&mut self, p: &PipeStats, now: Instant) -> SessionStats {
         let dt = self.half_start.map_or(0.5, |t| now.duration_since(t).as_secs_f32()).max(1e-3);
         self.half_start = Some(now);
         let c = std::mem::take(&mut self.half);
-        let sink = sh.stats();
+        let sink = p.sink;
         let d = sink.since(&self.prev_half_sink);
         self.prev_half_sink = sink;
         let shown = if sink.frames_presented > 0 { d.frames_presented } else { d.frames_decoded };
@@ -280,7 +280,7 @@ impl Meter {
             fps_generated: d.frames_generated as f32 / dt,
             mbps: c.av_bytes as f32 * 8.0 / dt / 1e6,
             loss_pct: if pkts > 0 { c.lost as f32 * 100.0 / pkts as f32 } else { 0.0 },
-            frames_dropped: drops(sh) + sink.frames_dropped,
+            frames_dropped: p.drops() + sink.frames_dropped,
             assembly_ms: if c.frames > 0 { c.latency_sum_us as f32 / c.frames as f32 / 1000.0 } else { 0.0 },
             decode_ms: d.avg_decode_us() as f32 / 1000.0,
             glass_ms: d.avg_glass_us() as f32 / 1000.0,
@@ -288,18 +288,18 @@ impl Meter {
         }
     }
 
-    fn report(&mut self, sh: &Shared, now: Instant, last: bool, audio: AudioStats) -> Report {
+    fn report(&mut self, p: &PipeStats, now: Instant, last: bool, audio: AudioStats) -> Report {
         let interval = self.sec_start.map_or(Duration::from_secs(1), |t| now.duration_since(t));
         self.sec_start = Some(now);
         Report {
             interval,
             net: std::mem::take(&mut self.sec),
             total: self.total,
-            sink: sh.stats(),
+            sink: p.sink,
             audio,
             dropped_late: 0,
-            dropped_pool: sh.dropped_pool.load(Ordering::Relaxed),
-            dropped_gated: sh.dropped_gated.load(Ordering::Relaxed),
+            dropped_pool: p.dropped_pool,
+            dropped_gated: p.dropped_gated,
             idr_requests: self.idr_requests,
             assembler_skipped_waiting_idr: self.asm_skipped,
             timeout_sets: self.timeout_sets,
@@ -308,8 +308,8 @@ impl Meter {
             events_dropped: 0,
             send_errors: self.send_errors.count.load(Ordering::Relaxed),
             last_send_errno: self.send_errors.last_errno(),
-            first_presented_ms: sh.first_presented_ms(),
-            first_decoded_ms: sh.first_decoded_ms(),
+            first_presented_ms: p.first_presented_ms,
+            first_decoded_ms: p.first_decoded_ms,
             last,
         }
     }
@@ -342,11 +342,6 @@ impl SendErrors {
     fn last_errno(&self) -> Option<i32> {
         Some(self.last_errno.load(Ordering::Relaxed)).filter(|&n| n != 0)
     }
-}
-
-fn drops(sh: &Shared) -> u64 {
-    sh.dropped_pool.load(Ordering::Relaxed)
-        + sh.dropped_gated.load(Ordering::Relaxed)
 }
 
 /// Everything an attempt needs that outlives it.
@@ -406,7 +401,7 @@ pub(crate) fn run(
             let r = session(&mut cx);
             let Ctx { mut meter, audio, .. } = cx;
             pipe.finish();
-            inner.events.push_report(meter.report(&pipe.shared, Instant::now(), true, audio.stats()));
+            inner.events.push_report(meter.report(&pipe.stats(), Instant::now(), true, audio.stats()));
             r
         }
     };
@@ -1424,9 +1419,7 @@ fn stream(
             next_hb = Some(hb + SECOND_US);
         }
         if connected {
-            let sh = &pipe.shared;
-            let needed = sh.sink_needs_idr.load(Ordering::Relaxed) || sh.gate.waiting();
-            if pacer.poll(at(t), needed) {
+            if pacer.poll(at(t), pipe.needs_idr()) {
                 rx.out.pending.push(Pending::RequestIdr);
             }
             // Mic: drain what the app pushed, sealed here on the Takion thread. Closed, the
@@ -1456,14 +1449,14 @@ fn stream(
         }
         if t >= next_stats {
             rx.counts_into_meter(&takion);
-            let s = rx.out.meter.stats(&pipe.shared, at(t));
+            let s = rx.out.meter.stats(&pipe.stats(), at(t));
             rx.out.events.push(SessionEvent::Stats(s));
             next_stats += STATS_US;
         }
         if t >= next_report {
             let a = rx.audio_sink.stats();
             log!(v, "{a}");
-            let r = rx.out.meter.report(&pipe.shared, at(t), false, a);
+            let r = rx.out.meter.report(&pipe.stats(), at(t), false, a);
             rx.out.events.push_report(r);
             next_report += SECOND_US;
         }
@@ -1598,7 +1591,7 @@ fn stream(
                                     if !cx.passcode_login && cx.remote.is_none() && resilience::lower(level).is_some() {
                                         watch = Some(LossWatch::new(t));
                                     }
-                                    pipe.shared.mark_connected(at(t));
+                                    pipe.mark_connected(at(t));
                                     next_hb = Some(t + SECOND_US);
                                     // Ask for an IDR now instead of waiting ~1.5 s for the first.
                                     if pacer.connected(at(t)) {
