@@ -24,6 +24,10 @@ impl ReadTimeout {
             }
         }
         let d = Duration::from_micros((wait_us * 3 / 4 / 1000 * 1000).max(Self::FLOOR_US));
+        // Under ~1.33 ms the new value rounds down to the floor; skip a no-op setsockopt.
+        if self.0 == Some(d) {
+            return None;
+        }
         self.0 = Some(d);
         Some(d)
     }
@@ -67,5 +71,12 @@ mod tests {
         assert_eq!(rt.update(10_000), Some(us(7_000)));
         assert_eq!(rt.update(14_000), None);
         assert_eq!(rt.update(14_001), Some(us(10_000)));
+
+        // A short wait that would re-set to the same floor value is not a re-set.
+        let mut rt = ReadTimeout::default();
+        assert_eq!(rt.update(200), Some(us(200)));
+        assert_eq!(rt.update(999), None);
+        assert_eq!(rt.update(1_000), None);
+        assert_eq!(rt.update(1_333), None);
     }
 }
