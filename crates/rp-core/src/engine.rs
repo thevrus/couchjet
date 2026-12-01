@@ -31,7 +31,7 @@ use rp_proto::stream::{
 };
 use rp_proto::takion::{CongestionControl, DataType, FeedbackTx, Takion, TakionConfig, TakionError, TakionEvent, TakionSink};
 use rp_proto::target::Target;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
@@ -598,8 +598,7 @@ fn http_exchange(addr: SocketAddr, req: &[u8], target: Target) -> Result<InitRes
         if left.is_zero() {
             return Err(Fail::Err(SessionError::Unreachable));
         }
-        tcp.set_read_timeout(Some(left)).map_err(|e| other(e.to_string()))?;
-        match tcp.read(&mut chunk) {
+        match tcp.read_within(&mut chunk, left) {
             Ok(0) => return Err(other("session: connection closed before response")),
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
@@ -756,8 +755,7 @@ fn login_loop(ctrl: &mut Ctrl, tcp: &mut impl CtrlIo, inner: &Inner, v: bool, li
         if !out.is_empty() {
             tcp.write_all(&out).map_err(|e| other(format!("ctrl send: {e}")))?;
         }
-        tcp.set_read_timeout(Some(LOGIN_POLL)).map_err(|e| other(e.to_string()))?;
-        match tcp.read(&mut chunk) {
+        match tcp.read_within(&mut chunk, LOGIN_POLL) {
             Ok(0) => return Err(other("ctrl: console closed the connection")),
             Ok(n) => {
                 for ev in ctrl.feed(&chunk[..n]).map_err(|e| other(e.to_string()))? {
@@ -824,7 +822,6 @@ fn spawn_ctrl(
 ) -> io::Result<JoinHandle<Receiver<CtrlCmd>>> {
     thread::Builder::new().name("rp-ctrl".into()).spawn(move || {
         let start = Instant::now();
-        let _ = tcp.set_read_timeout(Some(Duration::from_millis(20)));
         let mut chunk = [0u8; 1024];
         loop {
             let stopping = done.load(Ordering::Acquire);
@@ -832,7 +829,7 @@ fn spawn_ctrl(
                 apply_cmd(&mut ctrl, c);
             }
             if !stopping {
-                match tcp.read(&mut chunk) {
+                match tcp.read_within(&mut chunk, Duration::from_millis(20)) {
                     Ok(0) => {
                         log!(v, "ctrl: console closed the connection");
                         done.store(true, Ordering::Release);
@@ -867,10 +864,9 @@ fn spawn_ctrl(
         // delivered, then drain briefly. Closing with unread input can make the stack send RST
         // and discard data still in flight.
         tcp.finish_writes();
-        let _ = tcp.set_read_timeout(Some(Duration::from_millis(50)));
         let drain_until = Instant::now() + Duration::from_millis(300);
         while Instant::now() < drain_until {
-            match tcp.read(&mut chunk) {
+            match tcp.read_within(&mut chunk, Duration::from_millis(50)) {
                 Ok(0) => break,
                 Ok(_) => {}
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
@@ -1650,6 +1646,7 @@ fn stream(
 #[cfg(test)]
 mod tests {
     use std::sync::{Mutex, mpsc};
+    use std::io::Read;
     use super::*;
 
     #[test]

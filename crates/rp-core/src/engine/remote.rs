@@ -77,15 +77,18 @@ impl State {
 }
 
 /// The control connection's transport: TCP on the LAN, RUDP through PSN.
-pub(crate) trait CtrlIo: Read + Write + Send + 'static {
-    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()>;
+pub(crate) trait CtrlIo: Write + Send + 'static {
+    /// Reads what the console sent, waiting up to `timeout` (not zero). Nothing in time is
+    /// `WouldBlock` or `TimedOut`; `Ok(0)` means the console closed the connection.
+    fn read_within(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize>;
     /// Nothing more will be written: let what is queued reach the console.
     fn finish_writes(&mut self);
 }
 
 impl CtrlIo for TcpStream {
-    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
-        TcpStream::set_read_timeout(self, timeout)
+    fn read_within(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        self.set_read_timeout(Some(timeout))?;
+        self.read(buf)
     }
 
     fn finish_writes(&mut self) {
@@ -94,9 +97,8 @@ impl CtrlIo for TcpStream {
 }
 
 impl CtrlIo for RudpChannel {
-    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
-        RudpChannel::set_read_timeout(self, timeout);
-        Ok(())
+    fn read_within(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        RudpChannel::read_within(self, buf, timeout)
     }
 
     /// The reads that follow resend what the console has not acknowledged.
@@ -290,9 +292,8 @@ fn pump(ctrl: &mut Ctrl, channel: &mut RudpChannel, v: bool) -> Result<Vec<CtrlE
         if out.is_empty() { Ok(()) } else { channel.write_all(&out).map_err(|e| other(format!("ctrl send: {e}"))) }
     };
     send(ctrl, channel)?;
-    channel.set_read_timeout(Some(LOGIN_POLL));
     let mut chunk = [0u8; 1024];
-    let events = match channel.read(&mut chunk) {
+    let events = match channel.read_within(&mut chunk, LOGIN_POLL) {
         Ok(0) => return Err(other("ctrl: console closed the connection")),
         Ok(n) => ctrl.feed(&chunk[..n]).map_err(|e| other(e.to_string()))?,
         Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Vec::new(),

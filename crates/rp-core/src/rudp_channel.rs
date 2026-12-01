@@ -10,7 +10,7 @@
 
 use rp_proto::ctrl::{self, msg};
 use rp_proto::rudp::{self, Link, Rudp, Want};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,6 @@ const DATAGRAM_MAX: usize = 1500;
 pub struct RudpChannel {
     sock: UdpSocket,
     link: Link,
-    read_timeout: Option<Duration>,
     /// Control bytes received and not yet read.
     pending: Vec<u8>,
     finished: bool,
@@ -40,7 +39,6 @@ impl RudpChannel {
         RudpChannel {
             sock,
             link: Link::new(Rudp::new(random_counter, random_tag)),
-            read_timeout: None,
             pending: Vec::new(),
             finished: false,
             heartbeat_at: None,
@@ -118,11 +116,6 @@ impl RudpChannel {
         self.sock.send(&packet).map(drop)
     }
 
-    /// Like `TcpStream::set_read_timeout`. None waits until something arrives.
-    pub fn set_read_timeout(&mut self, timeout: Option<Duration>) {
-        self.read_timeout = timeout;
-    }
-
     /// Handles one datagram: acknowledgements out, control bytes into `pending`.
     fn take(&mut self, datagram: &[u8]) -> io::Result<()> {
         let received = self.link.receive(datagram);
@@ -157,25 +150,22 @@ impl RudpChannel {
     }
 }
 
-impl Read for RudpChannel {
-    /// Control bytes from the console. `Ok(0)` means the console closed the channel; a
-    /// timeout is `WouldBlock`, as on a TCP stream.
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let deadline = self.read_timeout.map(|t| Instant::now() + t);
+impl RudpChannel {
+    /// Control bytes from the console, waiting up to `timeout` for some. `Ok(0)` means the
+    /// console closed the channel; nothing in time is `WouldBlock`, as on a TCP stream. While
+    /// it waits, the channel sends its heartbeats and resends what is not acknowledged.
+    pub fn read_within(&mut self, out: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        let deadline = Instant::now() + timeout;
         let mut buf = [0u8; DATAGRAM_MAX];
         self.heartbeat()?;
         while self.pending.is_empty() && !self.finished {
             self.heartbeat()?;
             self.resend()?;
-            let mut wait = rudp::RESEND_POLL;
-            if let Some(deadline) = deadline {
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return Err(io::ErrorKind::WouldBlock.into());
-                }
-                wait = wait.min(left);
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::WouldBlock.into());
             }
-            self.sock.set_read_timeout(Some(wait))?;
+            self.sock.set_read_timeout(Some(rudp::RESEND_POLL.min(left)))?;
             match self.sock.recv(&mut buf) {
                 Ok(n) => self.take(&buf[..n])?,
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
@@ -353,14 +343,13 @@ mod tests {
         let (a, b) = (ctrl_msg(0x01fe, &[]), ctrl_msg(0x0030, &[0, 0]));
         // The first packet is lost. Reading keeps the channel going: it is sent again.
         channel.write_all(&a).unwrap();
-        channel.set_read_timeout(Some(Duration::from_millis(1500)));
         let mut buf = [0u8; 64];
-        assert_eq!(channel.read(&mut buf).unwrap_err().kind(), io::ErrorKind::WouldBlock, "the console sent no control bytes");
+        assert_eq!(channel.read_within(&mut buf, Duration::from_millis(1500)).unwrap_err().kind(), io::ErrorKind::WouldBlock, "the console sent no control bytes");
         assert_eq!(saw.try_iter().collect::<Vec<_>>(), [Saw::Ctrl(a.clone())], "the lost one arrived on the resend");
         assert_eq!(channel.link.unacked(), 0);
         // Two messages in one write are two packets, each acknowledged.
         channel.write_all(&[&b[..], &a].concat()).unwrap();
-        assert_eq!(channel.read(&mut buf).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(channel.read_within(&mut buf, Duration::from_millis(1500)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert_eq!(saw.try_iter().collect::<Vec<_>>(), [Saw::Ctrl(b), Saw::Ctrl(a)]);
         assert_eq!(channel.link.unacked(), 0);
         assert_eq!(channel.write(&[0, 0, 0, 9, 0, 1, 0, 0]).unwrap_err().kind(), io::ErrorKind::InvalidInput, "half a message");
@@ -372,11 +361,10 @@ mod tests {
         let (a, b) = (ctrl_msg(0x0033, b"session"), ctrl_msg(0x00fe, &[]));
         server.send(&frame(rudp::kind::CTRL_MESSAGE, &[&[0x50, 0x00][..], &a].concat())).unwrap();
         server.send(&frame(rudp::kind::CTRL_MESSAGE, &[&[0x50, 0x01][..], &b].concat())).unwrap();
-        channel.set_read_timeout(Some(Duration::from_secs(5)));
         let mut got = Vec::new();
         let mut buf = [0u8; 10];
         while got.len() < a.len() + b.len() {
-            let n = channel.read(&mut buf).unwrap();
+            let n = channel.read_within(&mut buf, Duration::from_secs(5)).unwrap();
             got.extend_from_slice(&buf[..n]);
         }
         assert_eq!(got, [a, b].concat());
@@ -389,21 +377,20 @@ mod tests {
         probe[0] = 0x06;
         server.send(&probe).unwrap();
         server.send(&frame(rudp::kind::FINISH, &[0x50, 0x02])).unwrap();
-        assert_eq!(channel.read(&mut buf).unwrap(), 0);
+        assert_eq!(channel.read_within(&mut buf, Duration::from_secs(5)).unwrap(), 0);
     }
 
     #[test]
     fn heartbeat_replies_keep_going_once_the_first_was_written() {
         let (mut channel, saw, _server) = console(0);
         channel.heartbeat_every = Duration::from_millis(150);
-        channel.set_read_timeout(Some(Duration::from_millis(400)));
         let mut buf = [0u8; 64];
         // Nothing unasked before the console's first heartbeat was answered.
-        assert_eq!(channel.read(&mut buf).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(channel.read_within(&mut buf, Duration::from_millis(400)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert_eq!(saw.try_iter().count(), 0);
         let reply = ctrl_msg(0x01fe, &[]);
         channel.write_all(&reply).unwrap();
-        assert_eq!(channel.read(&mut buf).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(channel.read_within(&mut buf, Duration::from_millis(400)).unwrap_err().kind(), io::ErrorKind::WouldBlock);
         // The written reply and two unasked ones.
         for _ in 0..3 {
             assert_eq!(saw.recv_timeout(Duration::from_secs(5)).unwrap(), Saw::Ctrl(reply.clone()));
