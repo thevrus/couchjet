@@ -1040,9 +1040,9 @@ enum LinkCheck {
         for await path in NWPathMonitor() {
             return path.usesInterfaceType(.wifi)
                 ? "Connected over Wi-Fi. Staying close to your router helps the picture stay sharp."
-                : "This iPad isn’t connected to Wi-Fi or a cable."
+                : "This \(ThisDevice.name) isn’t connected to Wi-Fi or a cable."
         }
-        return "This iPad isn’t connected to Wi-Fi or a cable."
+        return "This \(ThisDevice.name) isn’t connected to Wi-Fi or a cable."
         #endif
     }
 

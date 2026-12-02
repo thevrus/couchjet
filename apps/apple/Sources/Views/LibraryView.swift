@@ -10,6 +10,8 @@ struct LibraryView: View {
     #endif
     /// Nil until the sidebar is toggled by hand; after that it is the person's, not ours.
     @State private var chosenColumns: NavigationSplitViewVisibility?
+    /// The same for a compact width (iPhone, Slide Over), which shows one column at a time.
+    @State private var chosenCompactColumn: NavigationSplitViewColumn?
     @State private var toast: Toast?
     /// Controllers found while the window opens were already there; only later changes are news.
     @State private var padsSettleAt = Date.distantFuture
@@ -46,7 +48,13 @@ struct LibraryView: View {
             // The split view may echo back what it was given; only a different value is a choice.
             if $0 != (chosenColumns ?? automatic) { chosenColumns = $0 }
         }
-        NavigationSplitView(columnVisibility: columns) {
+        // A compact width shows the page, not an empty list: the finding screen and Settings live there.
+        let compactColumn = Binding {
+            chosenCompactColumn ?? (library.consoles.count <= 1 ? .detail : .sidebar)
+        } set: {
+            chosenCompactColumn = $0
+        }
+        NavigationSplitView(columnVisibility: columns, preferredCompactColumn: compactColumn) {
             Sidebar()
                 .navigationSplitViewColumnWidth(min: 210, ideal: 236, max: 300)
                 // A collapsed sidebar keeps reporting its old frame inside the window, so the pad

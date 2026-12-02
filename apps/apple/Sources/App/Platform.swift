@@ -143,7 +143,7 @@ struct GeneratedFramesReach: Equatable {
             guard let scene = $0 as? UIWindowScene, scene.session.role == .windowApplication else { return false }
             return scene.screen.maximumFramesPerSecond >= minRefresh
         }
-        return fast ? Self(displays: ["this iPad"]) : Self()
+        return fast ? Self(displays: ["this \(ThisDevice.name)"]) : Self()
         #endif
         #endif
     }
@@ -194,7 +194,19 @@ enum ThisDevice {
     static let name = "Mac"
     static let privacySettings = "System Settings ›\u{00A0}Privacy & Security"
     #else
-    static let name = "iPad"
+    static let name = isPhone ? "iPhone" : "iPad"
+    /// From the model identifier ("iPhone17,3"), which any thread can read; `UIDevice` is main-actor only.
+    /// The simulator reports the Mac's, so it names the simulated model in its environment.
+    static let isPhone: Bool = {
+        if let model = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] {
+            return model.hasPrefix("iPhone")
+        }
+        var size = 0
+        sysctlbyname("hw.machine", nil, &size, nil, 0)
+        var machine = [CChar](repeating: 0, count: size)
+        sysctlbyname("hw.machine", &machine, &size, nil, 0)
+        return String(cString: machine).hasPrefix("iPhone")
+    }()
     static let privacySettings = "Settings ›\u{00A0}Privacy & Security"
     #endif
 }

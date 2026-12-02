@@ -67,7 +67,7 @@ enum InstallCount {
     #if os(macOS)
     static let platform = "macos"
     #else
-    static let platform = "ipados"
+    static let platform = ThisDevice.isPhone ? "ios" : "ipados"
     #endif
 
     private static let installSentKey = "count.installSent"
