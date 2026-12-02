@@ -348,6 +348,11 @@ Deletion test: one caller (Stream), so the test is about concentration, not reus
 
 ### 5.4 MediaRx
 
+For H.265, MediaRx's frame path passes each assembled frame through `RefGate` before `frame`.
+After a loss, it holds back only the frames that predict from a lost picture, and asks for an IDR
+through the pacer once that has gone on for 150 ms. See
+[video-loss-concealment.md](video-loss-concealment.md).
+
 ```rust
 pub struct MediaConfig { pub codec: Codec, pub fps: u32, pub deadline_us: u64, pub verbose: bool }
 
