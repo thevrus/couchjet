@@ -368,7 +368,7 @@ impl FrameGen {
                     match verdict {
                         DueVerdict::Drop(gone) => self.count(&strong.counters, gone, real),
                         DueVerdict::Present { wait, extra } => {
-                            if !present::on_frame_within(&strong, frame, wait, extra) {
+                            if !present::on_frame_within(&strong, frame, real, wait, extra) {
                                 self.lost[usize::from(!real)].fetch_add(1, Relaxed);
                             } else if !real {
                                 strong.counters.generated.fetch_add(1, Relaxed);

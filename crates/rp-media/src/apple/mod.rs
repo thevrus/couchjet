@@ -713,7 +713,10 @@ struct Counters {
     presented: AtomicU64,
     dropped_waiting_idr: AtomicU64,
     dropped_by_decoder: AtomicU64,
-    dropped_no_drawable: AtomicU64,
+    /// Frames not drawn, by reason; `dropped_no_drawable` is their real-frame sum.
+    skips: crate::skip::SkipCounters,
+    /// [`SinkStats::max_claim_to_shown_us`].
+    max_claim_to_shown_us: AtomicU64,
     dropped_superseded: AtomicU64,
     /// Decoded frames frame generation forgets when it hands presenting back (a frame or two
     /// each time). Reported as superseded, but kept apart from `dropped_superseded` because
@@ -754,7 +757,8 @@ impl Counters {
     fn snapshot(&self) -> SinkStats {
         let dropped_waiting_idr = self.dropped_waiting_idr.load(Relaxed);
         let dropped_by_decoder = self.dropped_by_decoder.load(Relaxed);
-        let dropped_no_drawable = self.dropped_no_drawable.load(Relaxed);
+        let skips = self.skips.snapshot();
+        let dropped_no_drawable = skips.real_drops();
         let dropped_superseded =
             self.dropped_superseded.load(Relaxed) + self.dropped_handover.load(Relaxed);
         SinkStats {
@@ -768,6 +772,8 @@ impl Counters {
             dropped_waiting_idr,
             dropped_by_decoder,
             dropped_no_drawable,
+            skips,
+            max_claim_to_shown_us: self.max_claim_to_shown_us.load(Relaxed),
             dropped_superseded,
             skipped_hidden: self.skipped_hidden.load(Relaxed),
             display_ticks: self.display_ticks.load(Relaxed),

@@ -39,6 +39,7 @@ use objc2_quartz_core::{
 
 use super::ledger::{self, Asked, Claim, DrawableLedger};
 use super::{Counters, Frame, FrameTimes, Shared, lock};
+use crate::skip::Skip;
 use crate::color::YuvToRgb;
 use crate::{ColorSpace, Error, PixelFormat, Result, VideoFormat};
 
@@ -342,6 +343,9 @@ pub(super) struct Flight {
     ledger: Mutex<DrawableLedger>,
     /// Decode-complete time of the frame in each recent drawable, by `drawableID % 8`.
     decoded_at: [AtomicU64; 8],
+    /// When the drawable of each recent slot was claimed (µs since the epoch, at least 1; 0
+    /// before the first), by `drawableID % 8`.
+    claimed_at: [AtomicU64; 8],
     /// When a drawable last reached the screen: the bits of an `f64`, seconds on the
     /// `CACurrentMediaTime` clock; 0 before the first.
     shown_host: AtomicU64,
@@ -440,6 +444,7 @@ impl Presenter {
             layer: layer.clone(),
             ledger: Mutex::new(DrawableLedger::new(max_drawables)),
             decoded_at: Default::default(),
+            claimed_at: Default::default(),
             shown_host: AtomicU64::new(0),
             stuck_until_us: AtomicU64::new(ledger::OPEN),
             probing: AtomicBool::new(false),
@@ -555,17 +560,19 @@ impl Presenter {
         Ok(())
     }
 
-    /// Draws `image` into `drawable` and presents it. False when nothing was presented.
+    /// Draws `image` into `drawable` and presents it. `claimed_us`: when the drawable was
+    /// claimed (µs since the sink's epoch), for the claim-to-shown time. `Err`: why nothing was
+    /// presented.
     fn render(
         &mut self,
         drawable: &ProtocolObject<dyn CAMetalDrawable>,
         image: &CVImageBuffer,
         times: FrameTimes,
+        claimed_us: u64,
         shared: &Shared,
-    ) -> bool {
+    ) -> std::result::Result<(), Skip> {
         let counters = &shared.counters;
-        let drops =
-            counters.dropped_no_drawable.load(Relaxed) + counters.dropped_superseded.load(Relaxed);
+        let drops = counters.skips.real_drops() + counters.dropped_superseded.load(Relaxed);
         // (deband, cubic chroma): what the layer asks for, unless the governor is resting them.
         let asked = (
             self.deband_forced || layer_flag(&self.layer, ns_string!("rpDeband")),
@@ -574,28 +581,28 @@ impl Presenter {
         let allowed = self.governor.allow(drops, asked.0 || asked.1);
         let extras = (allowed && asked.0, allowed && asked.1);
         let Some((format, pipeline)) = self.pipeline.clone() else {
-            return false;
+            return Err(Skip::NoPipeline);
         };
         let target = drawable.texture();
         if target.pixelFormat() != format {
-            return false; // a drawable handed out before the layer was reconfigured
+            return Err(Skip::StaleDrawable); // handed out before the layer was reconfigured
         }
 
         // Zero-copy: each plane of the decoder's IOSurface becomes a texture.
         let Some(luma) = self.plane_texture(image, 0, self.planes.0) else {
-            return false;
+            return Err(Skip::Texture);
         };
         let Some(chroma) = self.plane_texture(image, 1, self.planes.1) else {
-            return false;
+            return Err(Skip::Texture);
         };
         let (Some(luma_tex), Some(chroma_tex)) = (
             CVMetalTextureGetTexture(&luma),
             CVMetalTextureGetTexture(&chroma),
         ) else {
-            return false;
+            return Err(Skip::Texture);
         };
         let Some(commands) = self.queue.commandBuffer() else {
-            return false;
+            return Err(Skip::Commands);
         };
         // A generated picture may still be on the GPU: nothing below runs before it is done.
         if times.ready > 0
@@ -629,7 +636,7 @@ impl Presenter {
         unsafe { self.pass.colorAttachments().objectAtIndexedSubscript(0) }
             .setTexture(Some(&target));
         let Some(encoder) = commands.renderCommandEncoderWithDescriptor(&self.pass) else {
-            return false;
+            return Err(Skip::Commands);
         };
         encoder.setViewport(viewport);
         match (&scaled, &self.copy_pipeline) {
@@ -676,6 +683,7 @@ impl Presenter {
         // 0 marks a frame that is not timed (see `FrameTimes::timed`).
         let decoded_us = if times.timed { times.decoded_us } else { 0 };
         self.flight.decoded_at[slot].store(decoded_us, Relaxed);
+        self.flight.claimed_at[slot].store(claimed_us.max(1), Relaxed);
         let on_presented = self
             .on_presented
             .get_or_insert_with(|| presented_handler(&self.flight, shared));
@@ -706,7 +714,7 @@ impl Presenter {
                 presented_us.saturating_sub(times.arrival_us),
             );
         }
-        true
+        Ok(())
     }
 
     /// Draws the Y and CbCr planes through `rp_fragment` into the encoder's target.
@@ -935,7 +943,7 @@ impl Flight {
         &self,
         shared: &Shared,
         queued: Instant,
-    ) -> Option<Retained<ProtocolObject<dyn CAMetalDrawable>>> {
+    ) -> std::result::Result<Retained<ProtocolObject<dyn CAMetalDrawable>>, Skip> {
         let asked = Instant::now();
         let drawable = if self.stuck(shared.us(asked)) {
             // A probe that exited just as a slow call re-stuck the layer, or one that failed to
@@ -946,7 +954,7 @@ impl Flight {
             {
                 Flight::spawn_probe(Arc::clone(flight));
             }
-            None
+            Err(Skip::LayerStuck)
         } else {
             let drawable = self.layer.nextDrawable();
             match Asked::of(asked.elapsed(), drawable.is_some()) {
@@ -962,7 +970,7 @@ impl Flight {
                     self.stuck_until_us.store(retry_at, Relaxed);
                 }
             }
-            drawable
+            drawable.ok_or(Skip::LayerRefused)
         };
         // The whole wait of this frame: from the decode callback to here.
         shared
@@ -981,45 +989,56 @@ impl Flight {
 /// Decode callback, `direct` mode: present `frame` now if a drawable is free. If none is, it
 /// waits a few milliseconds and then drops the frame.
 pub(super) fn on_frame(shared: &Shared, frame: Frame) {
-    on_frame_within(shared, frame, DRAWABLE_WAIT, 0);
+    on_frame_within(shared, frame, true, DRAWABLE_WAIT, 0);
 }
 
 /// [`on_frame`] for a caller that chooses how long the frame may wait for a drawable and how
 /// many it may claim beyond the usual limit (see [`DrawableLedger::claim`]). False when the frame was
-/// dropped for want of a drawable.
-pub(super) fn on_frame_within(shared: &Shared, frame: Frame, wait: Duration, extra: u32) -> bool {
+/// dropped for want of a drawable. `real`: a decoded frame of the stream, not one made by frame
+/// generation; a generated frame that is given up counts as [`Skip::GeneratedLate`], never as a
+/// drop.
+pub(super) fn on_frame_within(
+    shared: &Shared,
+    frame: Frame,
+    real: bool,
+    wait: Duration,
+    extra: u32,
+) -> bool {
     let Some(flight) = &shared.flight else {
         return true;
     };
     if flight.claim_soon(shared, wait, extra) {
-        return draw_claimed(shared, flight, &frame);
+        return draw_claimed(shared, flight, &frame, real);
     }
     let waited = frame.queued.elapsed().as_micros() as u64;
     shared
         .counters
         .max_drawable_wait_us
         .fetch_max(waited, Relaxed);
-    shared.counters.dropped_no_drawable.fetch_add(1, Relaxed);
+    shared.counters.skips.add(if real { Skip::PoolFull } else { Skip::GeneratedLate });
     false
 }
 
 /// Draws a frame that holds a drawable claim, and gives the claim back if nothing was presented.
 /// The drawable is taken first and the presenter lock only for the draw itself.
-fn draw_claimed(shared: &Shared, flight: &Flight, frame: &Frame) -> bool {
+fn draw_claimed(shared: &Shared, flight: &Flight, frame: &Frame, real: bool) -> bool {
+    let claimed_us = shared.us(Instant::now());
     // Callback threads have no autorelease pool of their own, and the drawable must be released
     // promptly: CAMetalLayer only recycles a drawable once it is deallocated.
     let drawn = autoreleasepool(|_| {
         let drawable = flight.next_drawable(shared, frame.queued)?;
-        let mut presenter = lock_briefly(shared.presenter.as_ref()?)?;
-        presenter
-            .render(&drawable, &frame.image, frame.times, shared)
-            .then_some(())
+        let presenter = shared.presenter.as_ref().ok_or(Skip::NoPipeline)?;
+        let mut presenter = lock_briefly(presenter).ok_or(Skip::PresenterBusy)?;
+        presenter.render(&drawable, &frame.image, frame.times, claimed_us, shared)
     });
-    if drawn.is_none() {
+    if let Err(reason) = drawn {
         flight.release();
-        shared.counters.dropped_no_drawable.fetch_add(1, Relaxed);
+        shared
+            .counters
+            .skips
+            .add(if real { reason } else { Skip::GeneratedLate });
     }
-    drawn.is_some()
+    drawn.is_ok()
 }
 
 /// Locks `m` without ever waiting long: a callback that draws gives its frame up instead.
@@ -1052,6 +1071,15 @@ fn presented_handler(flight: &Arc<Flight>, shared: &Shared) -> PresentedBlock {
             let shown_at = drawable.presentedTime();
             if shown_at > 0.0 {
                 flight.shown_host.store(shown_at.to_bits(), Relaxed);
+                let slot = drawable.drawableID() % flight.claimed_at.len();
+                let claimed_us = flight.claimed_at[slot].load(Relaxed);
+                // Claim to this callback, not to `presentedTime`: the callback is what frees the
+                // ledger slot, so its latency is what starves the next claim.
+                if claimed_us != 0 {
+                    counters
+                        .max_claim_to_shown_us
+                        .fetch_max(now_us.saturating_sub(claimed_us), Relaxed);
+                }
                 // Map it onto our clock through "now" on both; it may lie slightly in the future.
                 let ago_us = ((CACurrentMediaTime() - shown_at) * 1e6) as i64;
                 let shown_us = now_us.saturating_add_signed(-ago_us);
@@ -1335,8 +1363,11 @@ fn on_display_tick(shared: &Shared, update: &CAMetalDisplayLinkUpdate) {
     counters
         .max_drawable_wait_us
         .fetch_max(frame.queued.elapsed().as_micros() as u64, Relaxed);
-    if !lock(presenter).render(&drawable, &frame.image, frame.times, shared) {
-        counters.dropped_no_drawable.fetch_add(1, Relaxed);
+    let claimed_us = shared.us(Instant::now());
+    if let Err(reason) =
+        lock(presenter).render(&drawable, &frame.image, frame.times, claimed_us, shared)
+    {
+        counters.skips.add(reason);
     }
 }
 
@@ -1406,6 +1437,7 @@ mod tests {
             layer: CAMetalLayer::new(),
             ledger: Mutex::new(DrawableLedger::new(drawables)),
             decoded_at: Default::default(),
+            claimed_at: Default::default(),
             shown_host: AtomicU64::new(0),
             stuck_until_us: AtomicU64::new(0),
             probing: AtomicBool::new(false),

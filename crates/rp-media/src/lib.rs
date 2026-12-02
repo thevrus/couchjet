@@ -27,6 +27,7 @@ pub mod color;
 pub mod dedup;
 pub mod motion;
 pub mod pace;
+pub mod skip;
 pub mod sps;
 
 #[cfg(target_vendor = "apple")]
@@ -247,6 +248,7 @@ pub struct SinkStats {
     /// Frames the decoder skipped without reporting an error.
     pub dropped_by_decoder: u64,
     /// Decoded frames not shown because no drawable was free in time (or the presenter was busy).
+    /// On Apple this is `skips.real_drops()`: every reason but `GeneratedLate`.
     pub dropped_no_drawable: u64,
     /// Decoded frames replaced by a newer one before the display asked for a picture. Expected
     /// whenever the stream outruns the display, or the window is hidden.
@@ -294,6 +296,12 @@ pub struct SinkStats {
     pub glass_us_sum: u64,
     /// Longest wait for a drawable so far.
     pub max_drawable_wait_us: u64,
+    /// Frames not drawn, by reason (Apple; all 0 elsewhere). See [`skip::Skip`].
+    pub skips: skip::SkipCounts,
+    /// Longest time so far from a drawable being claimed for a frame to the compositor
+    /// reporting it shown, in microseconds (Apple; 0 elsewhere). A running maximum like
+    /// `max_drawable_wait_us`: `since` keeps the current value.
+    pub max_claim_to_shown_us: u64,
     /// Tries by the stuck-layer recovery probe to get a drawable. After a `nextDrawable` call
     /// slower than 20 ms the layer is closed and a probe asks again every 500 ms; non-zero means
     /// the layer stalled at least once (zero does not rule out a stall that cleared within 500 ms).
@@ -390,6 +398,7 @@ impl SinkStats {
             dropped_superseded: self
                 .dropped_superseded
                 .saturating_sub(earlier.dropped_superseded),
+            skips: self.skips.since(&earlier.skips),
             skipped_hidden: self.skipped_hidden.saturating_sub(earlier.skipped_hidden),
             display_ticks: self.display_ticks.saturating_sub(earlier.display_ticks),
             frames_generated: self.frames_generated.saturating_sub(earlier.frames_generated),
