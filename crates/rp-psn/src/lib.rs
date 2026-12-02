@@ -80,14 +80,33 @@ impl std::error::Error for Error {}
 /// The URL to open in a browser. After sign-in Sony redirects to
 /// `REDIRECT_URL?code=...`; that page may show an error, which is fine,
 /// because only the address bar matters.
+///
+/// It carries a fresh device ID (`duid`): a sign-in without one works for the session API but
+/// is refused (403) when the push WebSocket opens, so play over the internet can't start.
 pub fn login_url() -> String {
     format!(
         "https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/authorize\
          ?service_entity=urn:service-entity:psn&response_type=code&client_id={CLIENT_ID}\
-         &redirect_uri={REDIRECT_URL}&scope={}&request_locale=en_US&ui=pr&service_logo=ps\
+         &redirect_uri={REDIRECT_URL}&scope={}&duid={}&request_locale=en_US&ui=pr&service_logo=ps\
          &layout_type=popup&smcid=remoteplay&prompt=always&PlatformPrivacyWs1=minimal",
-        SCOPE.replace(' ', "%20")
+        SCOPE.replace(' ', "%20"),
+        client_duid(),
     )
+}
+
+/// What the device ID of a Remote Play client looks like: this fixed prefix, then 16 random bytes.
+const DUID_PREFIX: &str = "0000000700410080";
+
+/// A new client device ID, 48 hex digits. Only the sign-in uses it; nothing keeps it.
+fn client_duid() -> String {
+    let mut bytes = [0u8; 16];
+    // Without random numbers, a fixed ID is still better than none.
+    let _ = getrandom::fill(&mut bytes);
+    let mut id = String::from(DUID_PREFIX);
+    for b in bytes {
+        id.push_str(&format!("{b:02x}"));
+    }
+    id
 }
 
 /// Accepts either the full redirect URL or the bare code.
@@ -179,5 +198,14 @@ mod tests {
         let u = login_url();
         assert!(!u.contains(' '));
         assert!(u.contains(CLIENT_ID));
+    }
+
+    #[test]
+    fn login_url_carries_a_fresh_client_duid() {
+        let duid = |u: String| u.split("&duid=").nth(1).and_then(|r| r.split('&').next()).map(str::to_owned);
+        let (a, b) = (duid(login_url()).unwrap(), duid(login_url()).unwrap());
+        assert_eq!(a.len(), 48);
+        assert!(a.starts_with(DUID_PREFIX) && a.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b, "each sign-in gets its own ID");
     }
 }
