@@ -177,11 +177,12 @@ struct Meter {
     /// Shared with the input thread, which sends on a clone of the stream socket.
     send_errors: Arc<SendErrors>,
     rtt_us: Option<u64>,
-    /// The heartbeat waiting for its ack: seq, and when it went out (µs, stream clock).
+    /// The heartbeat waiting for its ack: seq, and when it went out (µs, session clock).
     hb_sent: Option<(u32, u64)>,
     prev_half_sink: SinkStats,
-    half_start: Option<Instant>,
-    sec_start: Option<Instant>,
+    /// When the last stats sample and the last report were taken (µs, session clock).
+    half_start_us: Option<u64>,
+    sec_start_us: Option<u64>,
 }
 
 impl Meter {
@@ -276,9 +277,9 @@ impl Meter {
     }
 
     /// ~2 Hz `SessionStats`.
-    fn stats(&mut self, p: &PipeStats, now: Instant) -> SessionStats {
-        let dt = self.half_start.map_or(0.5, |t| now.duration_since(t).as_secs_f32()).max(1e-3);
-        self.half_start = Some(now);
+    fn stats(&mut self, p: &PipeStats, now_us: u64) -> SessionStats {
+        let dt = self.half_start_us.map_or(0.5, |t| Duration::from_micros(now_us.saturating_sub(t)).as_secs_f32()).max(1e-3);
+        self.half_start_us = Some(now_us);
         let c = std::mem::take(&mut self.half);
         let sink = p.sink;
         let d = sink.since(&self.prev_half_sink);
@@ -300,9 +301,9 @@ impl Meter {
         }
     }
 
-    fn report(&mut self, p: &PipeStats, now: Instant, last: bool, audio: AudioStats) -> Report {
-        let interval = self.sec_start.map_or(Duration::from_secs(1), |t| now.duration_since(t));
-        self.sec_start = Some(now);
+    fn report(&mut self, p: &PipeStats, now_us: u64, last: bool, audio: AudioStats) -> Report {
+        let interval = self.sec_start_us.map_or(Duration::from_secs(1), |t| Duration::from_micros(now_us.saturating_sub(t)));
+        self.sec_start_us = Some(now_us);
         Report {
             interval,
             net: std::mem::take(&mut self.sec),
@@ -362,6 +363,9 @@ struct Ctx<'a> {
     tuning: &'a Tuning,
     inner: &'a Arc<Inner>,
     pipe: &'a Pipeline,
+    /// The session clock: every stream's `now_us` is µs since this instant, the one the
+    /// Pipeline counts from too.
+    base: Instant,
     audio: Box<dyn AudioSink>,
     meter: Meter,
     cmd_rx: Option<Receiver<CtrlCmd>>,
@@ -398,6 +402,7 @@ pub(crate) fn run(
                 tuning: &tuning,
                 inner: &inner,
                 pipe: &pipe,
+                base,
                 audio,
                 meter: Meter::default(),
                 cmd_rx: Some(cmd_rx),
@@ -413,7 +418,7 @@ pub(crate) fn run(
             let r = session(&mut cx);
             let Ctx { mut meter, audio, .. } = cx;
             pipe.finish();
-            inner.events.push_report(meter.report(&pipe.stats(), Instant::now(), true, audio.stats()));
+            inner.events.push_report(meter.report(&pipe.stats(), us_since(base), true, audio.stats()));
             r
         }
     };
@@ -944,7 +949,10 @@ struct Out<'a> {
     events: EventBatch,
     meter: &'a mut Meter,
     codec: ProtoCodec,
-    t0: Instant,
+    /// The session clock's base, for frame arrival instants.
+    base: Instant,
+    /// When this stream's Takion started (µs, session clock).
+    start_us: u64,
     profiles: Vec<VideoProfile>,
     cur_profile: Option<u8>,
     pending: Vec<Pending>,
@@ -979,14 +987,14 @@ impl Out<'_> {
                     log!(
                         self.v,
                         "first frame assembled at {} ms after takion start (idr {:?}, {} B)",
-                        now_us / 1000,
+                        now_us.saturating_sub(self.start_us) / 1000,
                         f.is_idr,
                         f.data.len()
                     );
                     let p = self.profiles.get(f.adaptive_stream_index as usize);
                     self.got_video = Some(p.map_or((0, 0), |p| (p.width, p.height)));
                 }
-                self.pipe.frame(f.data, f.frame_index, f.is_idr, self.t0 + Duration::from_micros(f.first_unit_us));
+                self.pipe.frame(f.data, f.frame_index, f.is_idr, self.base + Duration::from_micros(f.first_unit_us));
                 let lat = now_us.saturating_sub(f.first_unit_us);
                 let fec = f.recovered_by_fec as u64;
                 self.meter.frame(fec, lat);
@@ -1160,6 +1168,12 @@ impl Drop for InputGuard {
     }
 }
 
+/// The session clock: µs since `base` (`Ctx::base`). One `Instant::now()` and a subtraction,
+/// so it is fine per packet.
+fn us_since(base: Instant) -> u64 {
+    base.elapsed().as_micros() as u64
+}
+
 /// Input thread: polls the FeedbackSender, sleeping until its next wake or a new state. It sends
 /// through `tx`, which shares only the local crypto with the receive thread's Takion.
 fn spawn_input(
@@ -1167,12 +1181,12 @@ fn spawn_input(
     mut sink: SockSink,
     inner: Arc<Inner>,
     version: StateVersion,
-    t0: Instant,
+    base: Instant,
     stop: Arc<AtomicBool>,
 ) -> io::Result<JoinHandle<()>> {
     thread::Builder::new().name("rp-input".into()).spawn(move || {
         crate::qos::set_current(crate::qos::Qos::UserInteractive);
-        let now = || t0.elapsed().as_micros() as u64;
+        let now = || us_since(base);
         let mut fs = FeedbackSender::new(version, now());
         // The queue outlives streams: start from where the pad is now, not a replay of presses
         // made during connect or a reconnect.
@@ -1300,14 +1314,17 @@ fn stream(
         .map_err(|e| fatal(format!("takion: {e}")))?;
     let feedback_version = if target.is_ps5() || takion_version > 9 { StateVersion::V12 } else { StateVersion::V9 };
 
-    let t0 = Instant::now();
+    let base = cx.base;
+    let now = || us_since(base);
+    let at = |us: u64| base + Duration::from_micros(us);
+    let start_us = now();
     let inner = cx.inner.clone();
     let pipe = cx.pipe;
     let deadline_us = cx.tuning.deadline_us.unwrap_or(2 * SECOND_US / fps as u64);
     cx.meter.stream_started();
     let mut rx = Rx {
         sock,
-        now_us: 0,
+        now_us: start_us,
         header_ready: false,
         asm: FrameAssembler::new(FrameAssemblerConfig { codec: Some(codec), deadline_us, ..Default::default() }),
         audio: AvAudio::new(if cx.tuning.no_audio { HapticsOut::off() } else { HapticsOut::open(cx.inner.audio.clone()) }),
@@ -1318,7 +1335,8 @@ fn stream(
             events: inner.events.batch(),
             meter: &mut cx.meter,
             codec,
-            t0,
+            base,
+            start_us,
             profiles: vec![],
             cur_profile: None,
             pending: vec![],
@@ -1327,8 +1345,6 @@ fn stream(
             v,
         },
     };
-    let now = || t0.elapsed().as_micros() as u64;
-    let at = |us: u64| t0 + Duration::from_micros(us);
     log!(v, "stream: {width}x{height}@{fps} {codec:?} {bitrate} kbps");
     takion.connect(now(), &mut rx);
 
@@ -1350,7 +1366,7 @@ fn stream(
     let mut result: Result<(), Fail> = Ok(());
     // Loss watch from the stream connecting; the last time any datagram came in.
     let mut watch: Option<LossWatch> = None;
-    let mut last_rx_us = 0;
+    let mut last_rx_us = start_us;
     // The socket itself failed: nothing more can be sent on it.
     let mut sock_failed = false;
     let mut read_timeout = ReadTimeout::default();
@@ -1427,7 +1443,7 @@ fn stream(
             next_hb = Some(hb + SECOND_US);
         }
         if connected {
-            if pacer.poll(at(t), pipe.needs_idr()) {
+            if pacer.poll(t, pipe.needs_idr()) {
                 rx.out.pending.push(Pending::RequestIdr);
             }
             // Mic: drain what the app pushed, sealed here on the Takion thread. Closed, the
@@ -1457,14 +1473,14 @@ fn stream(
         }
         if t >= next_stats {
             rx.counts_into_meter(&takion);
-            let s = rx.out.meter.stats(&pipe.stats(), at(t));
+            let s = rx.out.meter.stats(&pipe.stats(), t);
             rx.out.events.push(SessionEvent::Stats(s));
             next_stats += STATS_US;
         }
         if t >= next_report {
             let a = rx.audio_sink.stats();
             log!(v, "{a}");
-            let r = rx.out.meter.report(&pipe.stats(), at(t), false, a);
+            let r = rx.out.meter.report(&pipe.stats(), t, false, a);
             rx.out.events.push_report(r);
             next_report += SECOND_US;
         }
@@ -1593,7 +1609,7 @@ fn stream(
                                 }
                                 StreamEvent::StreamInfo(_) => {}
                                 StreamEvent::Connected => {
-                                    log!(v, "stream connected at {} ms after takion start", t / 1000);
+                                    log!(v, "stream connected at {} ms after takion start", t.saturating_sub(start_us) / 1000);
                                     connected = true;
                                     // Only with a lower level to go to, and a login that restarts unattended.
                                     if !cx.passcode_login && cx.remote.is_none() && resilience::lower(level).is_some() {
@@ -1602,7 +1618,7 @@ fn stream(
                                     pipe.mark_connected(at(t));
                                     next_hb = Some(t + SECOND_US);
                                     // Ask for an IDR now instead of waiting ~1.5 s for the first.
-                                    if pacer.connected(at(t)) {
+                                    if pacer.connected(t) {
                                         rx.out.meter.idr_requested();
                                         try_break!(result, 'outer, send(&mut takion, &mut rx, t, &stream::idr_request()));
                                     }
@@ -1616,7 +1632,7 @@ fn stream(
                                     if let Some(s) = input_sock.take() {
                                         // Controller feedback; without it the stream still plays.
                                         let sink = SockSink { sock: s, errors: rx.out.meter.input_send_errors() };
-                                        match spawn_input(takion.feedback_tx(), sink, inner.clone(), feedback_version, t0, input_stop.clone()) {
+                                        match spawn_input(takion.feedback_tx(), sink, inner.clone(), feedback_version, base, input_stop.clone()) {
                                             Ok(h) => input.h = Some(h),
                                             Err(e) => log!(v, "input thread: {e}"),
                                         }
@@ -1687,6 +1703,30 @@ mod tests {
         m.stream_started();
         m.stream_untracked(4);
         assert_eq!(m.send_overflows, 7);
+    }
+
+    /// Stats and report intervals run on the session clock, so they stay right across a
+    /// reconnect and for the final report, which `run` takes after the last stream ended.
+    #[test]
+    fn meter_intervals_span_streams_on_the_session_clock() {
+        let p = PipeStats { sink: SinkStats::default(), dropped_pool: 0, dropped_gated: 0, first_presented_ms: None, first_decoded_ms: None };
+        let a = AudioStats::default();
+        let mut m = Meter::default();
+        // First stream: the first report has no start yet, so it says 1 s.
+        m.stream_started();
+        assert_eq!(m.report(&p, 2_000_000, false, a).interval, Duration::from_secs(1));
+        assert_eq!(m.report(&p, 3_000_000, false, a).interval, Duration::from_secs(1));
+        m.frame(0, 0);
+        assert_eq!(m.stats(&p, 3_000_000).fps_net, 2.0, "no sample yet: a 0.5 s window");
+        // The link drops; the second stream comes up 4.5 s later.
+        m.stream_started();
+        for _ in 0..9 {
+            m.frame(0, 0);
+        }
+        assert_eq!(m.stats(&p, 7_500_000).fps_net, 2.0, "9 frames over the 4.5 s since the last sample");
+        assert_eq!(m.report(&p, 7_500_000, false, a).interval, Duration::from_millis(4_500));
+        // The final report, after the stream.
+        assert_eq!(m.report(&p, 7_750_250, true, a).interval, Duration::from_micros(250_250));
     }
 
     #[test]
