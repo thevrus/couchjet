@@ -1519,7 +1519,9 @@ final class RefreshLog: NSObject {
     private weak var window: NSWindow?
     private var ticks = 0
     private var since: CFTimeInterval = 0
-    private var linkHz = 0
+    private var linkHz = 0 // the stable 10 Hz bucket, what the line logs
+    private var candidateHz = 0 // a different bucket seen on the last measurement(s)
+    private var candidateRuns = 0
     private var logged = ""
     private var ended = false
 
@@ -1548,7 +1550,7 @@ final class RefreshLog: NSObject {
         link?.invalidate()
         link = nil
         window = nil
-        (ticks, since, linkHz) = (0, 0, 0)
+        (ticks, since, linkHz, candidateRuns) = (0, 0, 0, 0)
     }
 
     @objc private func tick(_ link: CADisplayLink) {
@@ -1559,9 +1561,18 @@ final class RefreshLog: NSObject {
         ticks += 1
         let elapsed = link.timestamp - since
         guard elapsed >= 1 else { return }
-        // To the nearest 5 Hz: a second's count wobbles by a tick either way.
-        linkHz = Int((Double(ticks) / elapsed / 5).rounded()) * 5
+        // The measured rate jitters (45-65 Hz on a 60 Hz screen), so the stable value is the
+        // nearest 10 Hz, replaced only once a different bucket repeats on 2 measurements in a row.
+        let bucket = Int((Double(ticks) / elapsed / 10).rounded()) * 10
         (ticks, since) = (0, link.timestamp)
+        if bucket == linkHz {
+            candidateRuns = 0
+        } else {
+            candidateRuns = bucket == candidateHz ? candidateRuns + 1 : 1
+            candidateHz = bucket
+            guard candidateRuns >= 2 else { return }
+            (linkHz, candidateRuns) = (bucket, 0)
+        }
         report()
     }
 
