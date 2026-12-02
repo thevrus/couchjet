@@ -37,6 +37,8 @@ field-leak rp_proto::ctrl::Ctrl::remote_port
 field-leak rp_proto::rpcrypt::RpCrypt::ambassador
 field-leak rp_proto::rudp::Link::rudp
 field-leak rp_psn::account::Tokens::account_id
+# kept until stream PR 5: Watchdog goes private and the loop moves into stream/
+shallow-module rp_core::stream
 shallow-module rp_proto::ctrl
 shallow-module rp_psn::holepunch
 wide-directory crates/rp-core/src/
