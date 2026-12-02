@@ -6,7 +6,7 @@
 use crate::events::EventBatch;
 use crate::idr::IdrPacer;
 use crate::mic::MicCmd;
-use crate::netcheck::{self, Link};
+use crate::netcheck::{self, Link, NetCheck};
 use crate::pipeline::{PipeStats, Pipeline};
 use crate::stream::{End, Trip, Watchdog};
 use probe::{Outcome, Probe};
@@ -158,69 +158,68 @@ fn to_public(c: ProtoCodec) -> Codec {
     }
 }
 
-/// Network and drop counters, kept across attempts.
-#[derive(Default)]
-struct Meter {
-    half: Counters,
-    sec: Counters,
-    total: Counters,
+/// One stream's network facts, handed from the stream to the session [`Meter`] every 0.5 s and
+/// once at the teardown. Network facts only: [`Meter::compose`] merges in the sink side.
+struct NetSample {
+    now_us: u64,
+    /// The stream's last sample, taken by the teardown: it only folds the last counts in.
+    stream_end: bool,
+    /// Since the previous sample.
+    net: Counters,
+    /// The latest heartbeat round trip this stream measured.
+    rtt_us: Option<u64>,
+    /// This stream so far.
     idr_requests: u64,
     asm_skipped: u64,
-    /// `asm_skipped` when the current stream started.
-    asm_base: u64,
-    /// `set_read_timeout` calls on the stream socket (see [`ReadTimeout`]).
-    timeout_sets: u64,
-    /// Data messages that went out but found the resend buffer full: earlier streams' Takion
-    /// counts, and the current one's (see [`Takion::untracked`]).
-    send_overflows: u64,
-    /// `send_overflows` when the current stream started.
-    overflow_base: u64,
-    /// Shared with the input thread, which sends on a clone of the stream socket.
-    send_errors: Arc<SendErrors>,
+    /// Data messages Takion sent but could not file for resend (see [`Takion::untracked`]).
+    untracked: u64,
+    /// Loss % and jitter ms when the netcheck window closed in this sample.
+    netcheck: Option<(f32, f32)>,
+}
+
+/// One stream's network counters. Fed from the rx thread per packet and per frame; hands over
+/// a [`NetSample`] and nothing else.
+struct NetMeter {
+    /// Since the last sample.
+    net: Counters,
+    /// Packets lost and received this stream, for the netcheck window.
+    lost: u64,
+    received: u64,
+    idr_requests: u64,
     rtt_us: Option<u64>,
     /// The heartbeat waiting for its ack: seq, and when it went out (µs, session clock).
     hb_sent: Option<(u32, u64)>,
-    prev_half_sink: SinkStats,
-    /// When the last stats sample and the last report were taken (µs, session clock).
-    half_start_us: Option<u64>,
-    sec_start_us: Option<u64>,
+    /// The connection verdict's measurement.
+    check: netcheck::Window,
 }
 
-impl Meter {
-    fn bump(&mut self, f: impl Fn(&mut Counters)) {
-        f(&mut self.half);
-        f(&mut self.sec);
-        f(&mut self.total);
+impl NetMeter {
+    fn new(fps: u32) -> Self {
+        Self { net: Counters::default(), lost: 0, received: 0, idr_requests: 0, rtt_us: None, hb_sent: None, check: netcheck::Window::new(fps) }
     }
 
-    /// A complete frame from the assembler: FEC-recovered units, first unit to complete.
-    fn frame(&mut self, fec: u64, latency_us: u64) {
-        self.bump(|c| {
-            c.frames += 1;
-            c.fec += fec;
-            c.latency_sum_us += latency_us;
-        });
+    /// A complete frame from the assembler at `now_us`: FEC-recovered units, first unit to complete.
+    fn frame(&mut self, now_us: u64, fec: u64, latency_us: u64) {
+        self.check.frame(now_us);
+        self.net.frames += 1;
+        self.net.fec += fec;
+        self.net.latency_sum_us += latency_us;
     }
 
     fn corrupt_frame(&mut self) {
-        self.bump(|c| c.corrupt += 1);
+        self.net.corrupt += 1;
     }
 
     fn av_bytes(&mut self, n: u64) {
-        self.bump(|c| c.av_bytes += n);
+        self.net.av_bytes += n;
     }
 
     /// Packets lost and received, as reported to congestion control.
     fn packets(&mut self, lost: u64, received: u64) {
-        self.bump(|c| {
-            c.lost += lost;
-            c.received += received;
-        });
-    }
-
-    /// Packets lost and received over the whole session.
-    fn total_packets(&self) -> (u64, u64) {
-        (self.total.lost, self.total.received)
+        self.net.lost += lost;
+        self.net.received += received;
+        self.lost += lost;
+        self.received += received;
     }
 
     fn idr_requested(&mut self) {
@@ -242,39 +241,134 @@ impl Meter {
         }
     }
 
-    fn rtt_ms(&self) -> Option<f32> {
-        self.rtt_us.map(|u| u as f32 / 1000.0)
+    /// The sample at `now_us`, with this stream's assembler skips and untracked sends. The
+    /// netcheck window is polled on the 0.5 s samples only, not at the teardown.
+    fn sample(&mut self, now_us: u64, stream_end: bool, asm_skipped: u64, untracked: u64) -> NetSample {
+        let netcheck = if stream_end { None } else { self.check.poll(now_us, self.lost, self.received) };
+        NetSample {
+            now_us,
+            stream_end,
+            net: std::mem::take(&mut self.net),
+            rtt_us: self.rtt_us,
+            idr_requests: self.idr_requests,
+            asm_skipped,
+            untracked,
+            netcheck,
+        }
+    }
+}
+
+/// What the netcheck verdict needs besides the sample.
+#[derive(Clone, Copy)]
+struct PathFacts {
+    /// Senkusha's ping RTT, when it measured one.
+    probe_rtt_ms: Option<f32>,
+    /// min(mtu_in, mtu_out).
+    mtu: u32,
+    through_vpn: bool,
+    link: Link,
+}
+
+impl PathFacts {
+    fn verdict(&self, heartbeat_rtt_ms: Option<f32>, loss_pct: f32, jitter_ms: f32) -> NetCheck {
+        // Senkusha's ping RTT; the heartbeat estimate includes the console's reply delay.
+        let c = netcheck::verdict(self.probe_rtt_ms.or(heartbeat_rtt_ms), self.mtu, loss_pct, jitter_ms, self.link);
+        if self.through_vpn { c.through_vpn() } else { c }
+    }
+}
+
+/// What one sample became, in emission order: NetCheck, Stats, Report.
+#[derive(Default)]
+struct Composed {
+    netcheck: Option<NetCheck>,
+    stats: Option<SessionStats>,
+    report: Option<Report>,
+}
+
+fn add(c: &mut Counters, d: &Counters) {
+    c.frames += d.frames;
+    c.fec += d.fec;
+    c.corrupt += d.corrupt;
+    c.lost += d.lost;
+    c.received += d.received;
+    c.av_bytes += d.av_bytes;
+    c.latency_sum_us += d.latency_sum_us;
+}
+
+/// The session's counters, kept across attempts. Folds each stream's [`NetSample`]s and
+/// composes them with the sink side into `Stats`, `Report` and `NetCheck`.
+#[derive(Default)]
+struct Meter {
+    half: Counters,
+    sec: Counters,
+    total: Counters,
+    idr_requests: u64,
+    /// `idr_requests` when the current stream started.
+    idr_base: u64,
+    asm_skipped: u64,
+    /// `asm_skipped` when the current stream started.
+    asm_base: u64,
+    /// `set_read_timeout` calls on the stream socket (see [`ReadTimeout`]).
+    timeout_sets: u64,
+    /// Data messages that went out but found the resend buffer full: earlier streams' Takion
+    /// counts, and the current one's (see [`Takion::untracked`]).
+    send_overflows: u64,
+    /// `send_overflows` when the current stream started.
+    overflow_base: u64,
+    /// Shared with the stream and the input thread, which send on the stream socket.
+    send_errors: Arc<SendErrors>,
+    /// The latest heartbeat round trip of any stream.
+    rtt_us: Option<u64>,
+    prev_half_sink: SinkStats,
+    /// When the last stats sample and the last report were taken (µs, session clock).
+    half_start_us: Option<u64>,
+    sec_start_us: Option<u64>,
+    /// The current stream's 0.5 s samples; every second one carries the 1 Hz report.
+    samples: u64,
+}
+
+impl Meter {
+    /// A new stream: its counts start from zero.
+    fn stream_started(&mut self) {
+        self.idr_base = self.idr_requests;
+        self.asm_base = self.asm_skipped;
+        self.overflow_base = self.send_overflows;
+        self.samples = 0;
     }
 
     fn read_timeout_set(&mut self) {
         self.timeout_sets += 1;
     }
 
-    /// The current stream's Takion has sent `n` data messages it cannot resend.
-    fn stream_untracked(&mut self, n: u64) {
-        self.send_overflows = self.overflow_base + n;
-    }
-
-    /// Sends one stream datagram; a failure is counted, not returned (see [`SendErrors::send`]).
-    fn send(&self, sock: &UdpSocket, datagram: &[u8]) {
-        self.send_errors.send(sock, datagram);
-    }
-
-    /// Where the input thread, which sends on a clone of the stream socket, counts its errors.
-    fn input_send_errors(&self) -> Arc<SendErrors> {
+    /// Where the stream and the input thread count failed sends on the stream socket.
+    fn send_errors(&self) -> Arc<SendErrors> {
         self.send_errors.clone()
     }
 
-    /// A new stream: its assembler and Takion count from zero, and no heartbeat is out.
-    fn stream_started(&mut self) {
-        self.asm_base = self.asm_skipped;
-        self.overflow_base = self.send_overflows;
-        self.hb_sent = None;
+    /// `s` merged with the sink side; `pipe` and `audio` are read only for what is due. A
+    /// `stream_end` sample only folds the stream's last counts in.
+    fn compose(&mut self, s: &NetSample, path: &PathFacts, pipe: impl Fn() -> PipeStats, audio: impl FnOnce() -> AudioStats) -> Composed {
+        for c in [&mut self.half, &mut self.sec, &mut self.total] {
+            add(c, &s.net);
+        }
+        if s.rtt_us.is_some() {
+            self.rtt_us = s.rtt_us;
+        }
+        self.idr_requests = self.idr_base + s.idr_requests;
+        self.asm_skipped = self.asm_base + s.asm_skipped;
+        self.send_overflows = self.overflow_base + s.untracked;
+        if s.stream_end {
+            return Composed::default();
+        }
+        let netcheck = s.netcheck.map(|(loss, jitter)| path.verdict(self.rtt_ms(), loss, jitter));
+        let stats = Some(self.stats(&pipe(), s.now_us));
+        self.samples += 1;
+        let report = self.samples.is_multiple_of(2).then(|| self.report(&pipe(), s.now_us, false, audio()));
+        Composed { netcheck, stats, report }
     }
 
-    /// The current stream's assembler has skipped `n` frames waiting for an IDR.
-    fn stream_asm_skipped(&mut self, n: u64) {
-        self.asm_skipped = self.asm_base + n;
+    fn rtt_ms(&self) -> Option<f32> {
+        self.rtt_us.map(|u| u as f32 / 1000.0)
     }
 
     /// ~2 Hz `SessionStats`.
@@ -948,7 +1042,7 @@ struct Out<'a> {
     /// pass. `Rx` drops (and so flushes) before `run` pushes anything after the stream, so the
     /// sink sees the stream's events in order with the session thread's others.
     events: EventBatch,
-    meter: &'a mut Meter,
+    net: NetMeter,
     codec: ProtoCodec,
     /// The session clock's base, for frame arrival instants.
     base: Instant,
@@ -959,8 +1053,6 @@ struct Out<'a> {
     pending: Vec<Pending>,
     /// Size of the first frame's profile, once video arrived.
     got_video: Option<(u32, u32)>,
-    /// The connection verdict's measurement.
-    check: netcheck::Window,
     v: bool,
 }
 
@@ -981,7 +1073,6 @@ impl Out<'_> {
     fn on_frame_event(&mut self, now_us: u64, ev: FrameEvent<'_>) {
         match ev {
             FrameEvent::Frame(f) => {
-                self.check.frame(now_us);
                 // As videoreceiver.c: the profile's codec header on every profile switch.
                 self.switch_profile(f.adaptive_stream_index);
                 if self.got_video.is_none() {
@@ -998,10 +1089,10 @@ impl Out<'_> {
                 self.pipe.frame(f.data, f.frame_index, f.is_idr, self.base + Duration::from_micros(f.first_unit_us));
                 let lat = now_us.saturating_sub(f.first_unit_us);
                 let fec = f.recovered_by_fec as u64;
-                self.meter.frame(fec, lat);
+                self.net.frame(now_us, fec, lat);
             }
             FrameEvent::CorruptFrame { from, to } => {
-                self.meter.corrupt_frame();
+                self.net.corrupt_frame();
                 self.pending.push(Pending::Corrupt(from, to));
             }
             FrameEvent::RequestIdr => self.pending.push(Pending::RequestIdr),
@@ -1059,6 +1150,8 @@ impl AvAudio {
 /// The rx side: socket + everything AV packets touch. Doubles as the Takion sink.
 struct Rx<'a> {
     sock: UdpSocket,
+    /// Failed sends on `sock`, counted for the session's report.
+    send_errors: Arc<SendErrors>,
     now_us: u64,
     header_ready: bool,
     asm: FrameAssembler,
@@ -1070,7 +1163,7 @@ struct Rx<'a> {
 
 impl Rx<'_> {
     fn on_av(&mut self, h: &AvHeader, data: &[u8]) {
-        self.out.meter.av_bytes(data.len() as u64);
+        self.out.net.av_bytes(data.len() as u64);
         let now = self.now_us;
         let rumble = if h.is_video {
             self.audio.tick(now)
@@ -1090,10 +1183,10 @@ impl Rx<'_> {
         self.asm.push(now, h, data, &mut self.pstats, &mut |ev| out.on_frame_event(now, ev));
     }
 
-    /// This stream's assembler skips and the sends `takion` cannot resend, into the meter.
-    fn counts_into_meter(&mut self, takion: &Takion<GkCrypt>) {
-        self.out.meter.stream_asm_skipped(self.asm.stats.frames_skipped_waiting_idr);
-        self.out.meter.stream_untracked(takion.untracked());
+    /// This stream's network facts at `now_us`, with its assembler skips and the sends `takion`
+    /// cannot resend.
+    fn sample(&mut self, now_us: u64, stream_end: bool, takion: &Takion<GkCrypt>) -> NetSample {
+        self.out.net.sample(now_us, stream_end, self.asm.stats.frames_skipped_waiting_idr, takion.untracked())
     }
 
     fn poll_assembler(&mut self, now: u64) {
@@ -1104,7 +1197,7 @@ impl Rx<'_> {
 
 impl TakionSink for Rx<'_> {
     fn transmit(&mut self, datagram: &[u8]) {
-        self.out.meter.send(&self.sock, datagram);
+        self.send_errors.send(&self.sock, datagram);
     }
 
     fn event(&mut self, event: TakionEvent<'_>) {
@@ -1124,7 +1217,7 @@ impl TakionSink for Rx<'_> {
                 }
             }
             TakionEvent::Data { .. } => {}
-            TakionEvent::DataAck { seq_num } => out.meter.acked(seq_num, self.now_us),
+            TakionEvent::DataAck { seq_num } => out.net.acked(seq_num, self.now_us),
             TakionEvent::Av { header, data } => self.on_av(&header, data),
         }
     }
@@ -1326,6 +1419,7 @@ fn stream(
     cx.meter.stream_started();
     let mut rx = Rx {
         sock,
+        send_errors: cx.meter.send_errors(),
         now_us: start_us,
         header_ready: false,
         asm: FrameAssembler::new(FrameAssemblerConfig { codec: Some(codec), deadline_us, ..Default::default() }),
@@ -1335,7 +1429,7 @@ fn stream(
         out: Out {
             pipe,
             events: inner.events.batch(),
-            meter: &mut cx.meter,
+            net: NetMeter::new(fps),
             codec,
             base,
             start_us,
@@ -1343,7 +1437,6 @@ fn stream(
             cur_profile: None,
             pending: vec![],
             got_video: None,
-            check: netcheck::Window::new(fps),
             v,
         },
     };
@@ -1352,7 +1445,6 @@ fn stream(
 
     let watchdog = Watchdog::new(now(), HANDSHAKE_TIMEOUT_US, LINK_SILENT_US);
     let next_stats = now() + STATS_US;
-    let next_report = now() + SECOND_US;
     let input = InputGuard { stop: Arc::new(AtomicBool::new(false)), inner: inner.clone(), h: None };
     let mut s = StreamLoop {
         v,
@@ -1361,9 +1453,7 @@ fn stream(
         width,
         height,
         codec,
-        path_mtu,
-        through_vpn: vpn.is_some(),
-        probe_rtt_ms: probe.map(|r| r.rtt_us as f32 / 1000.0),
+        path: PathFacts { probe_rtt_ms: probe.map(|r| r.rtt_us as f32 / 1000.0), mtu: path_mtu, through_vpn: vpn.is_some(), link: Link::Unknown },
         feedback_version,
         lan: cx.remote.is_none(),
         // Only with a lower level to go to, and a login that restarts unattended.
@@ -1373,6 +1463,7 @@ fn stream(
         pipe,
         packetizer: &mut cx.packetizer,
         streaming_at: &mut cx.streaming_at,
+        meter: &mut cx.meter,
         takion,
         hs,
         rx,
@@ -1380,11 +1471,9 @@ fn stream(
         watchdog,
         next_hb: None,
         next_stats,
-        next_report,
         pacer: IdrPacer::default(),
         watch: None,
         read_timeout: ReadTimeout::default(),
-        connected: false,
         buf: [0u8; 2048],
         mic_frames: Vec::with_capacity(crate::mic::MIC_QUEUE),
         input,
@@ -1409,9 +1498,7 @@ struct StreamLoop<'a> {
     width: u32,
     height: u32,
     codec: ProtoCodec,
-    path_mtu: u32,
-    through_vpn: bool,
-    probe_rtt_ms: Option<f32>,
+    path: PathFacts,
     feedback_version: StateVersion,
     /// The stream runs on the LAN, not through PSN.
     lan: bool,
@@ -1422,19 +1509,20 @@ struct StreamLoop<'a> {
     pipe: &'a Pipeline,
     packetizer: &'a mut MicPacketizer,
     streaming_at: &'a mut Option<Instant>,
+    /// The session's meter: folds this stream's samples.
+    meter: &'a mut Meter,
     takion: Takion<GkCrypt>,
     hs: StreamHandshake,
     rx: Rx<'a>,
     cc: Option<CongestionControl>,
     watchdog: Watchdog,
     next_hb: Option<u64>,
+    /// The next 0.5 s sample.
     next_stats: u64,
-    next_report: u64,
     pacer: IdrPacer,
     /// Loss watch from the stream connecting.
     watch: Option<LossWatch>,
     read_timeout: ReadTimeout,
-    connected: bool,
     buf: [u8; 2048],
     mic_frames: Vec<[u8; 40]>,
     input: InputGuard,
@@ -1451,7 +1539,7 @@ impl StreamLoop<'_> {
         let t = now();
         self.rx.now_us = t;
         if self.ctrl_done.load(Ordering::Acquire) {
-            return Err(End::CtrlEnded { connected: self.connected });
+            return Err(End::CtrlEnded { connected: self.watchdog.is_connected() });
         }
         if self.rx.out.got_video.is_some() {
             self.watchdog.video();
@@ -1461,7 +1549,7 @@ impl StreamLoop<'_> {
         }
         if self.inner.stop.load(Ordering::SeqCst) {
             log!(v, "stop requested; ending stream");
-            return Err(End::Stopped { connected: self.connected });
+            return Err(End::Stopped { connected: self.watchdog.is_connected() });
         }
         if self.lan && self.inner.picture.pending() {
             log!(v, "picture change requested; restarting the stream");
@@ -1475,7 +1563,7 @@ impl StreamLoop<'_> {
             && let Some(p) = c.poll(t, &mut self.rx.pstats)
         {
             let (lost, received) = (p.lost as u64, p.received as u64);
-            self.rx.out.meter.packets(lost, received);
+            self.rx.out.net.packets(lost, received);
             self.takion.send_congestion(&p, &mut self.rx);
             if self.watch.as_mut().is_some_and(|w| w.feed(t, lost, received)) {
                 return Err(End::StepDown);
@@ -1485,10 +1573,10 @@ impl StreamLoop<'_> {
             && t >= hb
         {
             let seq = send(&mut self.takion, &mut self.rx, t, &stream::heartbeat())?;
-            self.rx.out.meter.heartbeat_sent(seq, t);
+            self.rx.out.net.heartbeat_sent(seq, t);
             self.next_hb = Some(hb + SECOND_US);
         }
-        if self.connected {
+        if self.watchdog.is_connected() {
             if self.pacer.poll(t, self.pipe.needs_idr()) {
                 self.rx.out.pending.push(Pending::RequestIdr);
             }
@@ -1503,32 +1591,10 @@ impl StreamLoop<'_> {
                 }
             }
         }
-        let (lost, received) = self.rx.out.meter.total_packets();
-        if t >= self.next_stats
-            && let Some((loss, jitter)) = self.rx.out.check.poll(t, lost, received)
-        {
-            // Senkusha's ping RTT; the heartbeat estimate includes the console's reply delay.
-            let rtt = self.probe_rtt_ms.or(self.rx.out.meter.rtt_ms());
-            let link = Link::from_u8(self.inner.link.load(Ordering::Relaxed));
-            let mut c = netcheck::verdict(rtt, self.path_mtu, loss, jitter, link);
-            if self.through_vpn {
-                c = c.through_vpn();
-            }
-            log!(v, "netcheck: {:?} {:?} rtt {:?} ms loss {:.2}% jitter {:.2} ms: {}", c.grade, c.fix, c.rtt_ms, c.loss_pct, c.jitter_ms, c.advice);
-            self.rx.out.events.push(SessionEvent::NetCheck(c));
-        }
         if t >= self.next_stats {
-            self.rx.counts_into_meter(&self.takion);
-            let s = self.rx.out.meter.stats(&self.pipe.stats(), t);
-            self.rx.out.events.push(SessionEvent::Stats(s));
+            let s = self.rx.sample(t, false, &self.takion);
+            self.on_sample(&s);
             self.next_stats += STATS_US;
-        }
-        if t >= self.next_report {
-            let a = self.rx.audio_sink.stats();
-            log!(v, "{a}");
-            let r = self.rx.out.meter.report(&self.pipe.stats(), t, false, a);
-            self.rx.out.events.push_report(r);
-            self.next_report += SECOND_US;
         }
 
         // Sleep in recv until the earliest timer.
@@ -1544,14 +1610,14 @@ impl StreamLoop<'_> {
         .flatten()
         .min()
         .unwrap_or(t + 100_000);
-        if self.connected && self.inner.mic.is_open() {
+        if self.watchdog.is_connected() && self.inner.mic.is_open() {
             wake = wake.min(t + 5_000);
         }
         // Everything pushed since the last pass goes out before the loop sleeps in recv.
         self.rx.out.events.flush();
         let wait = wake.saturating_sub(now()).clamp(ReadTimeout::FLOOR_US, 100_000);
         if let Some(d) = self.read_timeout.update(wait) {
-            self.rx.out.meter.read_timeout_set();
+            self.meter.read_timeout_set();
             self.rx.sock.set_read_timeout(Some(d)).map_err(|e| End::Shell(e.to_string()))?;
         }
         let got = self.rx.sock.recv(&mut self.buf);
@@ -1571,7 +1637,7 @@ impl StreamLoop<'_> {
             }
             Err(e) => {
                 log!(v, "udp receive: {e}");
-                return Err(End::RecvFailed { msg: e.to_string(), connected: self.connected });
+                return Err(End::RecvFailed { msg: e.to_string(), connected: self.watchdog.is_connected() });
             }
         }
 
@@ -1584,19 +1650,19 @@ impl StreamLoop<'_> {
                         log!(v, "takion connected; sending BIG");
                         let big = self.hs.start().map_err(End::BigBuild)?;
                         self.takion
-                            .send_data_fragmented(t, self.path_mtu as usize, big.channel, &big.payload, &mut self.rx)
+                            .send_data_fragmented(t, self.path.mtu as usize, big.channel, &big.payload, &mut self.rx)
                             .map_err(|err| End::Send { what: "send BIG", err })?;
                         self.cc = Some(CongestionControl::new(t, PACKET_LOSS_MAX));
                     }
                     Pending::Disconnected(err) => {
                         log!(v, "takion disconnected: {err}");
-                        return Err(End::TakionClosed { err, connected: self.connected });
+                        return Err(End::TakionClosed { err, connected: self.watchdog.is_connected() });
                     }
                     Pending::Corrupt(from, to) => {
                         send(&mut self.takion, &mut self.rx, t, &stream::corrupt_frame(from as u32, to as u32))?;
                     }
                     Pending::RequestIdr => {
-                        self.rx.out.meter.idr_requested();
+                        self.rx.out.net.idr_requested();
                         send(&mut self.takion, &mut self.rx, t, &stream::idr_request())?;
                     }
                     Pending::Data(d) => self.on_data(t, &d)?,
@@ -1620,7 +1686,7 @@ impl StreamLoop<'_> {
             Ok(evs) => evs,
             Err(StreamError::RemoteDisconnect(reason)) => {
                 log!(v, "console disconnected the stream: {reason}");
-                return Err(End::ConsoleClosed { reason, connected: self.connected });
+                return Err(End::ConsoleClosed { reason, connected: self.watchdog.is_connected() });
             }
             Err(e) => return Err(End::Handshake(e)),
         };
@@ -1665,7 +1731,6 @@ impl StreamLoop<'_> {
     fn on_connected(&mut self, t: u64) -> Result<(), End> {
         let v = self.v;
         log!(v, "stream connected at {} ms after takion start", t.saturating_sub(self.start_us) / 1000);
-        self.connected = true;
         self.watchdog.connected(t, (self.height > 1080).then_some(NO_VIDEO_US));
         if self.step_down {
             self.watch = Some(LossWatch::new(t));
@@ -1674,7 +1739,7 @@ impl StreamLoop<'_> {
         self.next_hb = Some(t + SECOND_US);
         // Ask for an IDR now instead of waiting ~1.5 s for the first.
         if self.pacer.connected(t) {
-            self.rx.out.meter.idr_requested();
+            self.rx.out.net.idr_requested();
             send(&mut self.takion, &mut self.rx, t, &stream::idr_request())?;
         }
         if self.height <= 1080 && self.streaming_at.is_none() {
@@ -1684,13 +1749,34 @@ impl StreamLoop<'_> {
         }
         if let Some(s) = self.input_sock.take() {
             // Controller feedback; without it the stream still plays.
-            let sink = SockSink { sock: s, errors: self.rx.out.meter.input_send_errors() };
+            let sink = SockSink { sock: s, errors: self.rx.send_errors.clone() };
             match spawn_input(self.takion.feedback_tx(), sink, self.inner.clone(), self.feedback_version, self.base, self.input.stop.clone()) {
                 Ok(h) => self.input.h = Some(h),
                 Err(e) => log!(v, "input thread: {e}"),
             }
         }
         Ok(())
+    }
+
+    /// A 0.5 s sample composed with the sink side, as the live adapter will, and queued in the
+    /// order NetCheck, Stats, Report.
+    fn on_sample(&mut self, s: &NetSample) {
+        let v = self.v;
+        self.path.link = Link::from_u8(self.inner.link.load(Ordering::Relaxed));
+        let (pipe, audio) = (self.pipe, &*self.rx.audio_sink);
+        let c = self.meter.compose(s, &self.path, || pipe.stats(), || audio.stats());
+        let events = &mut self.rx.out.events;
+        if let Some(c) = c.netcheck {
+            log!(v, "netcheck: {:?} {:?} rtt {:?} ms loss {:.2}% jitter {:.2} ms: {}", c.grade, c.fix, c.rtt_ms, c.loss_pct, c.jitter_ms, c.advice);
+            events.push(SessionEvent::NetCheck(c));
+        }
+        if let Some(st) = c.stats {
+            events.push(SessionEvent::Stats(st));
+        }
+        if let Some(r) = c.report {
+            log!(v, "{}", r.audio);
+            events.push_report(r);
+        }
     }
 
     fn tripped(&self, trip: Trip) -> End {
@@ -1706,13 +1792,16 @@ impl StreamLoop<'_> {
     /// the reconnect with "in use"), close Takion, count, flush.
     fn close(mut self, end: End) -> Result<(), Fail> {
         drop(self.input);
-        if end.owes_disconnect(self.connected) {
+        if end.owes_disconnect(self.watchdog.is_connected()) {
             let t = us_since(self.base);
             let _ = send(&mut self.takion, &mut self.rx, t, &stream::disconnect());
             thread::sleep(Duration::from_millis(50));
         }
         self.takion.close();
-        self.rx.counts_into_meter(&self.takion);
+        // The stream's last counts; a `stream_end` sample composes into nothing.
+        let s = self.rx.sample(us_since(self.base), true, &self.takion);
+        let (pipe, audio) = (self.pipe, &*self.rx.audio_sink);
+        self.meter.compose(&s, &self.path, || pipe.stats(), || audio.stats());
         // Dropping `rx` would flush too; this makes the order before `run`'s next push explicit.
         self.rx.out.events.flush();
         end.into_result()

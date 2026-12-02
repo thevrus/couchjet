@@ -77,14 +77,27 @@ fn fatal_encoding_and_takion_failures_hang_on_the_target_alone() {
     }
 }
 
+const PATH: PathFacts = PathFacts { probe_rtt_ms: None, mtu: 1454, through_vpn: false, link: Link::Unknown };
+
+fn no_pipe() -> PipeStats {
+    PipeStats { sink: SinkStats::default(), dropped_pool: 0, dropped_gated: 0, first_presented_ms: None, first_decoded_ms: None }
+}
+
+/// A teardown sample: folds `net` and `untracked` in and composes nothing.
+fn fold(m: &mut Meter, net: Counters, untracked: u64) {
+    let s = NetSample { now_us: 0, stream_end: true, net, rtt_us: None, idr_requests: 0, asm_skipped: 0, untracked, netcheck: None };
+    let c = m.compose(&s, &PATH, no_pipe, AudioStats::default);
+    assert!(c.netcheck.is_none() && c.stats.is_none() && c.report.is_none());
+}
+
 #[test]
 fn untracked_sends_add_up_across_streams() {
     let mut m = Meter::default();
     m.stream_started();
-    m.stream_untracked(2);
-    m.stream_untracked(3);
+    fold(&mut m, Counters::default(), 2);
+    fold(&mut m, Counters::default(), 3);
     m.stream_started();
-    m.stream_untracked(4);
+    fold(&mut m, Counters::default(), 4);
     assert_eq!(m.send_overflows, 7);
 }
 
@@ -92,24 +105,407 @@ fn untracked_sends_add_up_across_streams() {
 /// reconnect and for the final report, which `run` takes after the last stream ended.
 #[test]
 fn meter_intervals_span_streams_on_the_session_clock() {
-    let p = PipeStats { sink: SinkStats::default(), dropped_pool: 0, dropped_gated: 0, first_presented_ms: None, first_decoded_ms: None };
+    let p = no_pipe();
     let a = AudioStats::default();
+    let frames = |n| Counters { frames: n, ..Default::default() };
     let mut m = Meter::default();
     // First stream: the first report has no start yet, so it says 1 s.
     m.stream_started();
     assert_eq!(m.report(&p, 2_000_000, false, a).interval, Duration::from_secs(1));
     assert_eq!(m.report(&p, 3_000_000, false, a).interval, Duration::from_secs(1));
-    m.frame(0, 0);
+    fold(&mut m, frames(1), 0);
     assert_eq!(m.stats(&p, 3_000_000).fps_net, 2.0, "no sample yet: a 0.5 s window");
     // The link drops; the second stream comes up 4.5 s later.
     m.stream_started();
-    for _ in 0..9 {
-        m.frame(0, 0);
-    }
+    fold(&mut m, frames(9), 0);
     assert_eq!(m.stats(&p, 7_500_000).fps_net, 2.0, "9 frames over the 4.5 s since the last sample");
     assert_eq!(m.report(&p, 7_500_000, false, a).interval, Duration::from_millis(4_500));
     // The final report, after the stream.
     assert_eq!(m.report(&p, 7_750_250, true, a).interval, Duration::from_micros(250_250));
+}
+
+/// The Meter before the split (58a1bce), verbatim but for its name and the two send helpers:
+/// every counter bumped in place, with the netcheck window and both timers in the loop
+/// ([`run_old`]). The reference for `the_split_meter_composes_what_the_old_one_did`.
+#[derive(Default)]
+struct OldMeter {
+    half: Counters,
+    sec: Counters,
+    total: Counters,
+    idr_requests: u64,
+    asm_skipped: u64,
+    asm_base: u64,
+    timeout_sets: u64,
+    send_overflows: u64,
+    overflow_base: u64,
+    send_errors: Arc<SendErrors>,
+    rtt_us: Option<u64>,
+    hb_sent: Option<(u32, u64)>,
+    prev_half_sink: SinkStats,
+    half_start_us: Option<u64>,
+    sec_start_us: Option<u64>,
+}
+
+impl OldMeter {
+    fn bump(&mut self, f: impl Fn(&mut Counters)) {
+        f(&mut self.half);
+        f(&mut self.sec);
+        f(&mut self.total);
+    }
+
+    fn frame(&mut self, fec: u64, latency_us: u64) {
+        self.bump(|c| {
+            c.frames += 1;
+            c.fec += fec;
+            c.latency_sum_us += latency_us;
+        });
+    }
+
+    fn corrupt_frame(&mut self) {
+        self.bump(|c| c.corrupt += 1);
+    }
+
+    fn av_bytes(&mut self, n: u64) {
+        self.bump(|c| c.av_bytes += n);
+    }
+
+    fn packets(&mut self, lost: u64, received: u64) {
+        self.bump(|c| {
+            c.lost += lost;
+            c.received += received;
+        });
+    }
+
+    fn total_packets(&self) -> (u64, u64) {
+        (self.total.lost, self.total.received)
+    }
+
+    fn idr_requested(&mut self) {
+        self.idr_requests += 1;
+    }
+
+    fn heartbeat_sent(&mut self, seq: u32, now_us: u64) {
+        self.hb_sent = Some((seq, now_us));
+    }
+
+    fn acked(&mut self, seq: u32, now_us: u64) {
+        if let Some((hb, sent)) = self.hb_sent
+            && hb == seq
+        {
+            self.rtt_us = Some(now_us.saturating_sub(sent));
+            self.hb_sent = None;
+        }
+    }
+
+    fn rtt_ms(&self) -> Option<f32> {
+        self.rtt_us.map(|u| u as f32 / 1000.0)
+    }
+
+    fn read_timeout_set(&mut self) {
+        self.timeout_sets += 1;
+    }
+
+    fn stream_untracked(&mut self, n: u64) {
+        self.send_overflows = self.overflow_base + n;
+    }
+
+    fn stream_started(&mut self) {
+        self.asm_base = self.asm_skipped;
+        self.overflow_base = self.send_overflows;
+        self.hb_sent = None;
+    }
+
+    fn stream_asm_skipped(&mut self, n: u64) {
+        self.asm_skipped = self.asm_base + n;
+    }
+
+    fn stats(&mut self, p: &PipeStats, now_us: u64) -> SessionStats {
+        let dt = self.half_start_us.map_or(0.5, |t| Duration::from_micros(now_us.saturating_sub(t)).as_secs_f32()).max(1e-3);
+        self.half_start_us = Some(now_us);
+        let c = std::mem::take(&mut self.half);
+        let sink = p.sink;
+        let d = sink.since(&self.prev_half_sink);
+        self.prev_half_sink = sink;
+        let shown = if sink.frames_presented > 0 { d.frames_presented } else { d.frames_decoded };
+        let pkts = c.lost + c.received;
+        SessionStats {
+            rtt_ms: self.rtt_ms().unwrap_or(0.0),
+            fps_net: c.frames as f32 / dt,
+            fps_presented: shown as f32 / dt,
+            fps_generated: d.frames_generated as f32 / dt,
+            mbps: c.av_bytes as f32 * 8.0 / dt / 1e6,
+            loss_pct: if pkts > 0 { c.lost as f32 * 100.0 / pkts as f32 } else { 0.0 },
+            frames_dropped: p.drops() + sink.frames_dropped,
+            assembly_ms: if c.frames > 0 { c.latency_sum_us as f32 / c.frames as f32 / 1000.0 } else { 0.0 },
+            decode_ms: d.avg_decode_us() as f32 / 1000.0,
+            glass_ms: d.avg_glass_us() as f32 / 1000.0,
+            framegen_behind: sink.framegen_behind,
+        }
+    }
+
+    fn report(&mut self, p: &PipeStats, now_us: u64, last: bool, audio: AudioStats) -> Report {
+        let interval = self.sec_start_us.map_or(Duration::from_secs(1), |t| Duration::from_micros(now_us.saturating_sub(t)));
+        self.sec_start_us = Some(now_us);
+        Report {
+            interval,
+            net: std::mem::take(&mut self.sec),
+            total: self.total,
+            sink: p.sink,
+            audio,
+            dropped_late: 0,
+            dropped_pool: p.dropped_pool,
+            dropped_gated: p.dropped_gated,
+            idr_requests: self.idr_requests,
+            assembler_skipped_waiting_idr: self.asm_skipped,
+            timeout_sets: self.timeout_sets,
+            send_overflows: self.send_overflows,
+            events_dropped: 0,
+            send_errors: self.send_errors.count.load(Ordering::Relaxed),
+            last_send_errno: self.send_errors.last_errno(),
+            first_presented_ms: p.first_presented_ms,
+            first_decoded_ms: p.first_decoded_ms,
+            last,
+        }
+    }
+}
+
+/// What a stream does between two loop passes.
+#[derive(Clone, Copy)]
+enum Ev {
+    Frame { fec: u64, latency_us: u64 },
+    Corrupt,
+    Bytes(u64),
+    Packets { lost: u64, received: u64 },
+    Idr,
+    Heartbeat(u32),
+    Ack(u32),
+    TimeoutSet,
+    SendError(i32),
+    /// The assembler's and Takion's running counts for this stream.
+    AsmSkipped(u64),
+    Untracked(u64),
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    Start(u64),
+    Ev(u64, Ev),
+    /// One loop pass at this time: the timers are checked.
+    Pass(u64),
+    /// The teardown.
+    End(u64),
+    /// `run`'s final report.
+    Final(u64),
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % n
+    }
+}
+
+/// Three streams of 7 to 9 s with gaps between, passes 1 µs to 40 ms apart (some exactly on a
+/// 0.5 s tick), counts after the last pass of each stream, and no heartbeat ack in the second
+/// stream, so its stats and netcheck carry the first stream's round trip.
+fn script(seed: u64) -> Vec<Step> {
+    let mut r = Lcg(seed);
+    let mut out = vec![];
+    let mut t = 2_000_000 + r.below(1_000_000);
+    let mut seq = 0u32;
+    for stream in 0..3 {
+        let start = t;
+        out.push(Step::Start(t));
+        let end = t + 7_000_000 + r.below(2_000_000);
+        let (mut asm, mut untracked) = (0, 0);
+        while t < end {
+            t = if r.below(20) == 0 { start + ((t - start) / STATS_US + 1) * STATS_US } else { t + 1 + r.below(40_000) };
+            for _ in 0..r.below(6) {
+                let ev = match r.below(12) {
+                    0..=3 => Ev::Frame { fec: r.below(3), latency_us: r.below(20_000) },
+                    4 => Ev::Corrupt,
+                    5 | 6 => Ev::Bytes(1 + r.below(1500)),
+                    7 => Ev::Packets { lost: r.below(4), received: r.below(200) },
+                    8 => {
+                        asm += r.below(2);
+                        Ev::AsmSkipped(asm)
+                    }
+                    9 => match r.below(5) {
+                        0 => {
+                            untracked += 1;
+                            Ev::Untracked(untracked)
+                        }
+                        1 => Ev::Idr,
+                        2 => Ev::TimeoutSet,
+                        3 => Ev::SendError(50 + r.below(10) as i32),
+                        _ => {
+                            seq += 1;
+                            Ev::Heartbeat(seq)
+                        }
+                    },
+                    _ if stream == 1 => Ev::Idr,
+                    _ => Ev::Ack(seq.saturating_sub(r.below(2) as u32)),
+                };
+                out.push(Step::Ev(t, ev));
+            }
+            out.push(Step::Pass(t));
+        }
+        for ev in [Ev::Frame { fec: 1, latency_us: 7_000 }, Ev::Packets { lost: 2, received: 90 }, Ev::Idr, Ev::AsmSkipped(asm + 3), Ev::Untracked(untracked + 2)] {
+            out.push(Step::Ev(t, ev));
+        }
+        out.push(Step::End(t + 50_000));
+        t += 500_000 + r.below(4_000_000);
+    }
+    out.push(Step::Final(t));
+    out
+}
+
+fn pipe_at(t: u64) -> PipeStats {
+    let k = t / 7_000;
+    let sink = SinkStats { frames_submitted: k, frames_decoded: k, frames_presented: k - k / 50, frames_dropped: k / 50, decode_errors: k / 900, ..Default::default() };
+    PipeStats { sink, dropped_pool: k / 300, dropped_gated: k / 400, first_presented_ms: Some(812.5), first_decoded_ms: Some(790.25) }
+}
+
+fn audio_at(t: u64) -> AudioStats {
+    AudioStats { frames_in: t / 20_000, frames_played: t / 20_100, underruns: t / 3_000_000, buffered_ms: (t % 40) as f32, target_ms: 30.0, ..Default::default() }
+}
+
+/// The loop at 58a1bce: the stats timer and the report timer started together, the netcheck
+/// polled with the session's packet totals, the stream's counts pulled in on stats and at the
+/// teardown.
+fn run_old(steps: &[Step], path: &PathFacts) -> Vec<String> {
+    let mut m = OldMeter::default();
+    let mut out = vec![];
+    let (mut next_stats, mut next_report, mut window) = (0, 0, netcheck::Window::new(60));
+    let (mut asm, mut untracked) = (0, 0);
+    for &step in steps {
+        match step {
+            Step::Start(t) => {
+                m.stream_started();
+                (next_stats, next_report, window) = (t + STATS_US, t + SECOND_US, netcheck::Window::new(60));
+                (asm, untracked) = (0, 0);
+            }
+            Step::Ev(t, ev) => match ev {
+                Ev::Frame { fec, latency_us } => {
+                    window.frame(t);
+                    m.frame(fec, latency_us);
+                }
+                Ev::Corrupt => m.corrupt_frame(),
+                Ev::Bytes(n) => m.av_bytes(n),
+                Ev::Packets { lost, received } => m.packets(lost, received),
+                Ev::Idr => m.idr_requested(),
+                Ev::Heartbeat(seq) => m.heartbeat_sent(seq, t),
+                Ev::Ack(seq) => m.acked(seq, t),
+                Ev::TimeoutSet => m.read_timeout_set(),
+                Ev::SendError(errno) => m.send_errors.record(&io::Error::from_raw_os_error(errno)),
+                Ev::AsmSkipped(n) => asm = n,
+                Ev::Untracked(n) => untracked = n,
+            },
+            Step::Pass(t) => {
+                let (lost, received) = m.total_packets();
+                if t >= next_stats
+                    && let Some((loss, jitter)) = window.poll(t, lost, received)
+                {
+                    let rtt = path.probe_rtt_ms.or(m.rtt_ms());
+                    let mut c = netcheck::verdict(rtt, path.mtu, loss, jitter, path.link);
+                    if path.through_vpn {
+                        c = c.through_vpn();
+                    }
+                    out.push(format!("{t} {c:?}"));
+                }
+                if t >= next_stats {
+                    m.stream_asm_skipped(asm);
+                    m.stream_untracked(untracked);
+                    out.push(format!("{t} {:?}", m.stats(&pipe_at(t), t)));
+                    next_stats += STATS_US;
+                }
+                if t >= next_report {
+                    out.push(format!("{t} {:?}", m.report(&pipe_at(t), t, false, audio_at(t))));
+                    next_report += SECOND_US;
+                }
+            }
+            Step::End(_) => {
+                m.stream_asm_skipped(asm);
+                m.stream_untracked(untracked);
+            }
+            Step::Final(t) => out.push(format!("{t} {:?}", m.report(&pipe_at(t), t, true, audio_at(t)))),
+        }
+    }
+    out
+}
+
+/// The same steps through the split: a `NetMeter` per stream hands samples to the session
+/// `Meter`, which composes them, as `StreamLoop::on_sample` and `close` do.
+fn run_new(steps: &[Step], path: &PathFacts) -> Vec<String> {
+    let mut m = Meter::default();
+    let errors = m.send_errors();
+    let mut out = vec![];
+    let (mut next_stats, mut net) = (0, NetMeter::new(60));
+    let (mut asm, mut untracked) = (0, 0);
+    for &step in steps {
+        match step {
+            Step::Start(t) => {
+                m.stream_started();
+                (next_stats, net) = (t + STATS_US, NetMeter::new(60));
+                (asm, untracked) = (0, 0);
+            }
+            Step::Ev(t, ev) => match ev {
+                Ev::Frame { fec, latency_us } => net.frame(t, fec, latency_us),
+                Ev::Corrupt => net.corrupt_frame(),
+                Ev::Bytes(n) => net.av_bytes(n),
+                Ev::Packets { lost, received } => net.packets(lost, received),
+                Ev::Idr => net.idr_requested(),
+                Ev::Heartbeat(seq) => net.heartbeat_sent(seq, t),
+                Ev::Ack(seq) => net.acked(seq, t),
+                Ev::TimeoutSet => m.read_timeout_set(),
+                Ev::SendError(errno) => errors.record(&io::Error::from_raw_os_error(errno)),
+                Ev::AsmSkipped(n) => asm = n,
+                Ev::Untracked(n) => untracked = n,
+            },
+            Step::Pass(t) => {
+                if t >= next_stats {
+                    let s = net.sample(t, false, asm, untracked);
+                    let c = m.compose(&s, path, || pipe_at(t), || audio_at(t));
+                    out.extend(c.netcheck.map(|c| format!("{t} {c:?}")));
+                    out.extend(c.stats.map(|s| format!("{t} {s:?}")));
+                    out.extend(c.report.map(|r| format!("{t} {r:?}")));
+                    next_stats += STATS_US;
+                }
+            }
+            Step::End(t) => {
+                let s = net.sample(t, true, asm, untracked);
+                let c = m.compose(&s, path, || pipe_at(t), || audio_at(t));
+                assert!(c.netcheck.is_none() && c.stats.is_none() && c.report.is_none(), "a teardown sample composes nothing");
+            }
+            Step::Final(t) => out.push(format!("{t} {:?}", m.report(&pipe_at(t), t, true, audio_at(t)))),
+        }
+    }
+    out
+}
+
+/// PR 3a's equivalence check: the same counter sequence through the Meter of 58a1bce and its
+/// loop, and through `NetMeter` samples composed by the session `Meter`, gives the same
+/// NetCheck, Stats and Report values (every field, by their `Debug` text), on the same passes
+/// and in the same order. Passes here are never 0.5 s late, so both timers of the old loop
+/// fire on the same pass: section 13's change 5 does not show.
+#[test]
+fn the_split_meter_composes_what_the_old_one_did() {
+    let paths = [PATH, PathFacts { probe_rtt_ms: Some(4.25), mtu: 1240, through_vpn: true, link: Link::WiFi }, PathFacts { link: Link::Wired, ..PATH }];
+    for seed in 1..=24 {
+        let steps = script(seed);
+        let path = &paths[seed as usize % paths.len()];
+        let (old, new) = (run_old(&steps, path), run_new(&steps, path));
+        let count = |v: &[String], what: &str| v.iter().filter(|l| l.contains(what)).count();
+        assert_eq!(count(&old, "NetCheck"), 3, "seed {seed}: one netcheck per stream");
+        assert!(count(&old, "Report {") >= 3 * 7, "seed {seed}: {} reports", count(&old, "Report {"));
+        assert!(count(&old, "last: true") == 1);
+        assert_eq!(old.len(), new.len(), "seed {seed}");
+        for (i, (o, n)) in old.iter().zip(&new).enumerate() {
+            assert_eq!(o, n, "seed {seed}, line {i}");
+        }
+    }
 }
 
 #[test]

@@ -17,12 +17,6 @@ field-leak rp_core::Inner::passcode
 field-leak rp_core::Inner::ps4
 field-leak rp_core::Inner::stop
 field-leak rp_core::Inner::video_visible
-field-leak rp_core::engine::Meter::asm_skipped
-field-leak rp_core::engine::Meter::half
-field-leak rp_core::engine::Meter::idr_requests
-field-leak rp_core::engine::Meter::rtt_us
-field-leak rp_core::engine::Meter::sec
-field-leak rp_core::engine::Meter::total
 field-leak rp_core::pipeline::Pipeline::shared
 field-leak rp_core::pipeline::Shared::dropped_gated
 field-leak rp_core::pipeline::Shared::gate

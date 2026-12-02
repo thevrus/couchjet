@@ -77,6 +77,11 @@ impl Watchdog {
         self.video_deadline = no_video_us.map(|d| now_us + d);
     }
 
+    /// The stream handshake has finished.
+    pub(crate) fn is_connected(&self) -> bool {
+        self.connected
+    }
+
     /// Video arrived: the no-video deadline is off.
     pub(crate) fn video(&mut self) {
         self.video_deadline = None;
@@ -170,7 +175,7 @@ mod tests {
         assert_eq!(w.idle(woke + 1_000), None);
     }
 
-    /// What PR 2 wires: the handshake deadline before no video, and silence apart from both.
+    /// The handshake deadline comes before no video, and silence is judged apart from both.
     #[test]
     fn precedence_handshake_before_no_video_and_silence_is_separate() {
         let mut w = Watchdog::new(0, HS, SILENT);
