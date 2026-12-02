@@ -1011,7 +1011,11 @@ pub(super) fn on_frame_within(
 /// Draws frame `id`, which holds a drawable claim; the policy gives the claim back if nothing
 /// was presented. The drawable is taken first and the presenter lock only for the draw itself.
 fn draw_claimed(shared: &Shared, flight: &Flight, frame: &Frame, id: FrameId) -> bool {
-    let unwound = Unwound { shared, flight, id };
+    let unwound = Unwound {
+        presenting: &flight.presenting,
+        epoch: shared.epoch,
+        id,
+    };
     let claimed_us = shared.us(Instant::now());
     // Callback threads have no autorelease pool of their own, and the drawable must be released
     // promptly: CAMetalLayer only recycles a drawable once it is deallocated.
@@ -1044,9 +1048,10 @@ fn draw_claimed(shared: &Shared, flight: &Flight, frame: &Frame, id: FrameId) ->
 /// callers catch) before it was drawn or refused: without it the frame stays pending in the
 /// policy and holds its drawable claim for good. Not counted as a skip: the panic lost it.
 /// After a skip at `Asked` the frame is already gone and this changes nothing.
+/// It knows only the policy's lock and the sink's epoch.
 struct Unwound<'a> {
-    shared: &'a Shared,
-    flight: &'a Flight,
+    presenting: &'a Mutex<Presenting>,
+    epoch: Instant,
     id: FrameId,
 }
 
@@ -1056,7 +1061,8 @@ impl Drop for Unwound<'_> {
             id: self.id,
             why: Skip::Commands,
         };
-        self.flight.step(self.shared.us(Instant::now()), event);
+        let now = Instant::now().saturating_duration_since(self.epoch);
+        lock(self.presenting).policy.step(now.as_micros() as u64, event);
     }
 }
 
