@@ -1,21 +1,28 @@
-//! The present policy: whether a frame that wants a drawable draws now, waits for one or is
+//! The present policy: whether a frame that wants a drawable draws now, is held for one or is
 //! given up, and why. A pure state machine over the [`DrawableLedger`] and the layer's stuck
-//! state; `present::Flight` is its adapter: it keeps the policy under one mutex, reads the
-//! clock, calls `nextDrawable`, renders, sleeps between polls and runs the recovery probe.
-//! Nothing here reads a clock, takes a lock or touches the layer.
+//! state; `present::Flight` is its adapter: it keeps the policy and the one held frame under
+//! one mutex, reads the clock, calls `nextDrawable`, renders and runs the present thread and
+//! the recovery probe. Nothing here reads a clock, takes a lock or touches the layer.
 //!
-//! These are the rules the presenter has always had, moved here unchanged so they can be
-//! traced with a synthetic clock (see the tests). A frame answered [`Decision::Wait`] keeps its
-//! thread: the thread polls ([`Event::Poll`]) until a drawable is free or the frame's own
-//! `hold_us` has passed. Several frames may wait or draw at once (the decode callback, the
-//! frame-generation thread and the caller of `set_presenting` each bring their own).
+//! Hold until replaced. A frame that finds every drawable in flight, or another frame being
+//! drawn, is held ([`Decision::Wait`]) and its thread goes on at once. A newer frame replaces
+//! it ([`Step::evicted`], [`Skip::PoolFull`] for a real frame); a drawable reported shown
+//! frees it ([`Step::kick`]: the present thread sends [`Event::Poll`] and draws it). A real
+//! frame has no deadline of its own: it leaves when drawn, when replaced, or when the
+//! ledger's stale rule forgives claims whose callbacks never came ([`PresentPolicy::wake_at`]).
+//! A generated frame may wait only its `hold_us`: shown late it is worse than none.
+//!
+//! The `drawing` latch: at most one frame is between [`Decision::Draw`] and its end
+//! ([`Event::Drawn`], [`Event::Refused`] or a failed [`Event::Asked`]), so frames are drawn in
+//! the order they came whichever thread brought them. `Drawn` hands a held frame straight back
+//! as the next `Draw` on the same thread when a drawable is free.
 //!
 //! It also decides what a decoded frame does while the sink is hidden (`set_presenting(false)`):
 //! the newest is kept for the moment presenting resumes, and any it replaces is passed over.
 
 use core::time::Duration;
 
-use super::ledger::{Asked, Claim, DrawableLedger};
+use super::ledger::{Asked, DrawableLedger};
 use crate::skip::Skip;
 
 /// Microseconds since the sink's epoch (`Shared::us`).
@@ -41,23 +48,25 @@ pub(super) enum Event {
     /// shown ([`Decision::ShowKept`]).
     Visible,
     /// The sink stops presenting (`set_presenting(false)`): decoded frames are kept or passed
-    /// over instead of shown. The layer's stuck state and frames already on their way are left
-    /// as they are.
+    /// over instead of shown, and a held real frame becomes the kept one
+    /// ([`Decision::KeepHeld`]); a held generated frame is given up ([`Skip::GeneratedLate`]).
+    /// The layer's stuck state and a frame being drawn are left as they are.
     Hidden,
     /// The decoder output a frame, before it goes to any present path. `keepable`: the adapter
     /// can keep it while hidden (false without a presenter, where there is no image).
     Decoded { keepable: bool },
-    /// A frame wants a drawable. It may wait up to `hold_us` for one and may claim `extra`
-    /// drawables beyond the usual limit (see [`DrawableLedger::claim`]).
+    /// A frame wants a drawable. A generated frame may be held up to `hold_us` (a real one has
+    /// no deadline); it may claim `extra` drawables beyond the usual limit (see
+    /// [`DrawableLedger::claim`]).
     Frame {
         id: FrameId,
         kind: Kind,
         hold_us: u32,
         extra: u32,
     },
-    /// The thread of a frame answered [`Decision::Wait`] looks again.
-    Poll { id: FrameId },
-    /// `nextDrawable` returned for a frame answered [`Decision::Draw`], after `took_us`
+    /// The present thread looks for a held frame to draw.
+    Poll,
+    /// `nextDrawable` returned for the frame answered [`Decision::Draw`], after `took_us`
     /// (rounded up, so "slower than the limit" means what it did on the unrounded time).
     Asked {
         id: FrameId,
@@ -78,12 +87,13 @@ pub(super) enum Event {
 pub(super) enum Decision {
     /// Nothing for the caller to do.
     Idle,
-    /// The frame holds a drawable claim: take a drawable and draw.
-    Draw,
-    /// No drawable is free yet: keep the frame and send [`Event::Poll`] shortly.
+    /// Frame `id` holds a drawable claim: take a drawable and draw it. It is the event's own
+    /// frame, or the held one (from [`Event::Poll`] or [`Event::Drawn`]).
+    Draw { id: FrameId },
+    /// The event's frame is held: the adapter keeps it in its slot and the thread goes on.
     Wait,
-    /// The frame is given up for this reason (already [`Skip::GeneratedLate`] for a generated
-    /// frame); its claim, if it had one, is given back.
+    /// The event's own frame is given up for this reason (already [`Skip::GeneratedLate`] for
+    /// a generated frame); its claim, if it had one, is given back.
     Skip(Skip),
     /// A decoded frame goes on to the present path.
     Show,
@@ -94,6 +104,8 @@ pub(super) enum Decision {
     PassOver,
     /// Presenting resumed: show the frame kept while hidden.
     ShowKept,
+    /// Hiding: the held frame becomes the kept one (replacing any kept, `skipped_hidden`).
+    KeepHeld,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -102,6 +114,12 @@ pub(super) struct Step {
     /// The layer is closed until the recovery probe gets a drawable: make sure the probe runs
     /// (after [`Event::Probed`]: keep probing).
     pub probe: bool,
+    /// The held frame this event ended, and why: replaced by a newer frame, out of time, or
+    /// found the layer stuck when its turn came.
+    pub evicted: Option<(FrameId, Skip)>,
+    /// A frame is held and nothing is being drawn: wake the present thread so it sends
+    /// [`Event::Poll`] now or by [`PresentPolicy::wake_at`].
+    pub kick: bool,
 }
 
 /// What the stats and the recovery probe read.
@@ -140,27 +158,32 @@ impl Gate {
     }
 }
 
-/// A frame between [`Event::Frame`] and the decision that ends it.
+/// The frame between [`Decision::Draw`] and its end.
 #[derive(Clone, Copy, Debug)]
-struct Pending {
+struct Drawing {
+    id: FrameId,
+    kind: Kind,
+}
+
+/// The frame held for a drawable.
+#[derive(Clone, Copy, Debug)]
+struct Held {
     id: FrameId,
     kind: Kind,
     extra: u32,
-    /// `Some(deadline)` while waiting for a claim; `None` once it holds one and draws.
-    waiting: Option<Us>,
+    /// A generated frame's deadline; a real frame has none.
+    until: Option<Us>,
 }
-
-/// Frames that can be pending at once without the list allocating: one per drawing thread.
-const PENDING: usize = 4;
 
 #[derive(Debug)]
 pub(super) struct PresentPolicy {
     ledger: DrawableLedger,
     gate: Gate,
-    pending: Vec<Pending>,
+    drawing: Option<Drawing>,
+    held: Option<Held>,
     /// Between [`Event::Hidden`] and [`Event::Visible`].
     hidden: bool,
-    /// The adapter keeps a decoded frame for [`Event::Visible`].
+    /// The adapter keeps a frame for [`Event::Visible`].
     kept: bool,
     probes: u64,
     recoveries: u64,
@@ -172,7 +195,8 @@ impl PresentPolicy {
         Self {
             ledger: DrawableLedger::new(depth),
             gate: Gate::Open,
-            pending: Vec::with_capacity(PENDING),
+            drawing: None,
+            held: None,
             hidden: false,
             kept: false,
             probes: 0,
@@ -189,9 +213,28 @@ impl PresentPolicy {
         }
     }
 
+    /// When the present thread should send [`Event::Poll`] if nothing wakes it first: `None`
+    /// when no frame is held or one is being drawn (its end hands the held frame on). It is
+    /// the moment a claim for the held frame would succeed with no drawable shown, or a held
+    /// generated frame's deadline, whichever is first (0: now). After a `Poll` that answered
+    /// [`Decision::Idle`] it is in the future.
+    pub(super) fn wake_at(&self) -> Option<Us> {
+        if self.drawing.is_some() {
+            return None;
+        }
+        let held = self.held?;
+        let free = self.ledger.free_at(held.extra);
+        Some(held.until.map_or(free, |until| until.min(free)))
+    }
+
     pub(super) fn step(&mut self, now: Us, event: Event) -> Step {
-        let mut probe = false;
-        let decision = match event {
+        let mut step = Step {
+            decision: Decision::Idle,
+            probe: false,
+            evicted: None,
+            kick: false,
+        };
+        step.decision = match event {
             Event::Configure => {
                 self.gate = Gate::Open;
                 Decision::Idle
@@ -207,7 +250,19 @@ impl PresentPolicy {
             }
             Event::Hidden => {
                 self.hidden = true;
-                Decision::Idle
+                match self.held.take() {
+                    Some(held) if held.kind == Kind::Real => {
+                        self.kept = true;
+                        Decision::KeepHeld
+                    }
+                    // A generated frame is never kept: shown on `Visible` it would go through
+                    // the present path as a stream frame.
+                    Some(held) => {
+                        step.evicted = Some((held.id, Skip::GeneratedLate));
+                        Decision::Idle
+                    }
+                    None => Decision::Idle,
+                }
             }
             Event::Decoded { keepable } => match (self.hidden, keepable) {
                 (false, _) => Decision::Show,
@@ -222,49 +277,61 @@ impl PresentPolicy {
                 hold_us,
                 extra,
             } => {
-                let until = now.saturating_add(u64::from(hold_us));
-                self.pending.push(Pending {
+                // Newest wins: a held frame is older than this one, whatever happens to it.
+                if let Some(old) = self.held.take() {
+                    step.evicted = Some((old.id, reason(old.kind, Skip::PoolFull)));
+                }
+                let until = (kind == Kind::Generated).then(|| now + u64::from(hold_us));
+                let held = Held {
                     id,
                     kind,
                     extra,
-                    waiting: Some(until),
-                });
-                self.claim(now, self.pending.len() - 1, &mut probe)
+                    until,
+                };
+                match self.try_draw(now, held, &mut step.probe) {
+                    Some(decision) => decision,
+                    None if until.is_some_and(|until| now >= until) => {
+                        Decision::Skip(Skip::GeneratedLate)
+                    }
+                    None => {
+                        self.held = Some(held);
+                        Decision::Wait
+                    }
+                }
             }
-            Event::Poll { id } => match self.find(id) {
-                Some(at) if self.pending[at].waiting.is_some() => self.claim(now, at, &mut probe),
-                _ => Decision::Idle,
-            },
+            Event::Poll => self.next_held(now, &mut step),
             Event::Asked { id, took_us, got } => {
                 match Asked::of(Duration::from_micros(took_us), got) {
                     Asked::Fine => {}
                     Asked::Slow => {
                         self.gate = Gate::Slow;
-                        probe = true;
+                        step.probe = true;
                     }
                     Asked::Refused { retry_in } => {
                         let until = now.saturating_add(retry_in.as_micros() as u64);
                         self.gate = Gate::Stuck { until };
                     }
                 }
-                let found = self.find(id);
+                let drawing = self.drawing.filter(|d| d.id == id);
                 // Only a frame answered `Draw` asks; one unknown here would be a frame that
                 // got a drawable and is counted nowhere.
-                debug_assert!(found.is_some(), "Asked for unknown frame {id:?}");
-                match found {
-                    Some(_) if got => Decision::Draw,
-                    Some(at) => self.give_up(at, Skip::LayerRefused),
+                debug_assert!(drawing.is_some(), "Asked for unknown frame {id:?}");
+                match drawing {
+                    Some(_) if got => Decision::Draw { id },
+                    Some(d) => self.give_up(d, Skip::LayerRefused),
                     None => Decision::Idle,
                 }
             }
             Event::Drawn { id } => {
-                if let Some(at) = self.find(id) {
-                    self.pending.swap_remove(at);
+                if self.drawing.is_some_and(|d| d.id == id) {
+                    self.drawing = None;
+                    self.next_held(now, &mut step)
+                } else {
+                    Decision::Idle
                 }
-                Decision::Idle
             }
-            Event::Refused { id, why } => match self.find(id) {
-                Some(at) => self.give_up(at, why),
+            Event::Refused { id, why } => match self.drawing.filter(|d| d.id == id) {
+                Some(d) => self.give_up(d, why),
                 None => Decision::Idle,
             },
             Event::Shown => {
@@ -278,44 +345,64 @@ impl PresentPolicy {
                     self.gate = Gate::Open;
                     self.recoveries += 1;
                 }
-                probe = self.gate == Gate::Slow;
+                step.probe = self.gate == Gate::Slow;
                 Decision::Idle
             }
         };
-        Step { decision, probe }
+        // The present thread is the one that sends `Poll`: it needs no wake for itself.
+        step.kick = event != Event::Poll && self.held.is_some() && self.drawing.is_none();
+        step
     }
 
-    fn find(&self, id: FrameId) -> Option<usize> {
-        self.pending.iter().position(|p| p.id == id)
+    /// Claims a drawable for `frame` unless a frame is being drawn or none is free (`None`:
+    /// the caller holds it). A claim granted while the layer is closed is given straight back:
+    /// it moves the ledger's stale clock all the same.
+    fn try_draw(&mut self, now: Us, frame: Held, probe: &mut bool) -> Option<Decision> {
+        if self.drawing.is_some() || !self.ledger.claim(now, frame.extra) {
+            return None;
+        }
+        if self.gate.closed(now) {
+            self.ledger.release();
+            *probe = self.gate == Gate::Slow;
+            return Some(Decision::Skip(reason(frame.kind, Skip::LayerStuck)));
+        }
+        self.drawing = Some(Drawing {
+            id: frame.id,
+            kind: frame.kind,
+        });
+        Some(Decision::Draw { id: frame.id })
     }
 
-    /// One claim attempt for the waiting frame at `at`. A claim granted while the layer is
-    /// closed is given straight back: the claim moves the ledger's stale clock all the same.
-    fn claim(&mut self, now: Us, at: usize, probe: &mut bool) -> Decision {
-        let Pending { extra, waiting, .. } = self.pending[at];
-        let out_of_time = waiting.is_some_and(|until| now >= until);
-        match self.ledger.claim(now, extra, out_of_time) {
-            Claim::Wait => Decision::Wait,
-            Claim::Drop => {
-                let kind = self.pending.swap_remove(at).kind;
-                Decision::Skip(reason(kind, Skip::PoolFull))
+    /// The held frame's turn, if nothing is being drawn: drawn, given up (in `step.evicted`)
+    /// or still held.
+    fn next_held(&mut self, now: Us, step: &mut Step) -> Decision {
+        let Some(held) = self.held.filter(|_| self.drawing.is_none()) else {
+            return Decision::Idle;
+        };
+        if held.until.is_some_and(|until| now >= until) {
+            self.held = None;
+            step.evicted = Some((held.id, Skip::GeneratedLate));
+            return Decision::Idle;
+        }
+        match self.try_draw(now, held, &mut step.probe) {
+            None => Decision::Idle,
+            Some(Decision::Skip(why)) => {
+                self.held = None;
+                step.evicted = Some((held.id, why));
+                Decision::Idle
             }
-            Claim::Draw if self.gate.closed(now) => {
-                *probe = self.gate == Gate::Slow;
-                self.give_up(at, Skip::LayerStuck)
-            }
-            Claim::Draw => {
-                self.pending[at].waiting = None;
-                Decision::Draw
+            Some(draw) => {
+                self.held = None;
+                draw
             }
         }
     }
 
-    /// Ends the frame at `at`, which holds a claim, for `why`.
-    fn give_up(&mut self, at: usize, why: Skip) -> Decision {
+    /// Ends the frame being drawn, which holds a claim, for `why`.
+    fn give_up(&mut self, drawing: Drawing, why: Skip) -> Decision {
         self.ledger.release();
-        let kind = self.pending.swap_remove(at).kind;
-        Decision::Skip(reason(kind, why))
+        self.drawing = None;
+        Decision::Skip(reason(drawing.kind, why))
     }
 }
 
@@ -334,22 +421,29 @@ mod tests {
     use std::cmp::Reverse;
     use std::collections::{BinaryHeap, VecDeque};
 
-    /// `present::DRAWABLE_WAIT`: how long a decode-callback frame may wait.
-    const DIRECT_HOLD: u32 = 4_000;
-    /// `present::DRAWABLE_POLL`: how often a waiting frame's thread looks again.
-    const POLL_US: Us = 250;
     /// `present::RECOVERY_PROBE`.
     const PROBE_US: Us = 500_000;
     /// `pace::{REAL_WAIT, GENERATED_WAIT, EXTRA}`: frames from the framegen show thread.
     const FG_REAL_HOLD: u32 = 6_000;
     const FG_GENERATED_HOLD: u32 = 3_000;
     const FG_EXTRA: u32 = 1;
+    /// What the decode callback passes as `hold_us` (ignored for a real frame).
+    const DIRECT_HOLD: u32 = 0;
 
     fn frame(id: u64) -> Event {
         Event::Frame {
             id: FrameId(id),
             kind: Kind::Real,
             hold_us: DIRECT_HOLD,
+            extra: 0,
+        }
+    }
+
+    fn generated(id: u64, hold_us: u32) -> Event {
+        Event::Frame {
+            id: FrameId(id),
+            kind: Kind::Generated,
+            hold_us,
             extra: 0,
         }
     }
@@ -362,70 +456,49 @@ mod tests {
         }
     }
 
-    /// Draws frame `id` at `now` with a quick `nextDrawable`; its claim stays until `Shown`.
-    fn draw(p: &mut PresentPolicy, now: Us, id: u64) {
-        assert_eq!(p.step(now, frame(id)).decision, Decision::Draw);
-        assert_eq!(p.step(now, asked(id, 50, true)).decision, Decision::Draw);
-        p.step(now, Event::Drawn { id: FrameId(id) });
+    fn draw_of(id: u64) -> Decision {
+        Decision::Draw { id: FrameId(id) }
     }
 
-    // ---- the gate rules (moved from the `present.rs` and `ledger.rs` tests) ----
+    /// Draws frame `id` at `now` with a quick `nextDrawable`; its claim stays until `Shown`.
+    /// Returns what `Drawn` answered.
+    fn draw(p: &mut PresentPolicy, now: Us, id: u64) -> Step {
+        assert_eq!(p.step(now, frame(id)).decision, draw_of(id));
+        assert_eq!(p.step(now, asked(id, 50, true)).decision, draw_of(id));
+        p.step(now, Event::Drawn { id: FrameId(id) })
+    }
+
+    // ---- the gate rules (unchanged since the `present.rs` and `ledger.rs` tests) ----
 
     #[test]
     fn a_slow_call_closes_the_layer_until_a_shown_drawable_or_a_probe_reopens_it() {
         let mut p = PresentPolicy::new(3);
-        assert_eq!(p.step(0, frame(0)).decision, Decision::Draw);
+        assert_eq!(p.step(0, frame(0)).decision, draw_of(0));
         let slow = p.step(0, asked(0, 20_001, true));
-        assert_eq!(
-            slow,
-            Step {
-                decision: Decision::Draw,
-                probe: true
-            },
-            "drawn all the same"
-        );
+        assert_eq!((slow.decision, slow.probe), (draw_of(0), true), "drawn all the same");
         p.step(0, Event::Drawn { id: FrameId(0) });
         assert!(p.snapshot().slow);
         // No timed re-open: a frame long after is still given up, and asks for the probe.
         let stuck = p.step(10_000_000, frame(1));
         assert_eq!(
-            stuck,
-            Step {
-                decision: Decision::Skip(Skip::LayerStuck),
-                probe: true
-            }
+            (stuck.decision, stuck.probe),
+            (Decision::Skip(Skip::LayerStuck), true)
         );
-        assert!(
-            p.step(10_000_000, Event::Probed { got: false }).probe,
-            "probe again"
-        );
-        assert!(
-            !p.step(10_000_000, Event::Probed { got: true }).probe,
-            "re-opened"
-        );
-        assert_eq!(
-            p.snapshot(),
-            Snapshot {
-                hidden: false,
-                slow: false,
-                probes: 2,
-                recoveries: 1
-            }
-        );
+        assert!(p.step(10_000_000, Event::Probed { got: false }).probe, "probe again");
+        assert!(!p.step(10_000_000, Event::Probed { got: true }).probe, "re-opened");
+        let want = Snapshot {
+            hidden: false,
+            slow: false,
+            probes: 2,
+            recoveries: 1,
+        };
+        assert_eq!(p.snapshot(), want);
         // A probe that finishes after something else re-opened the layer is no recovery.
         p.step(0, frame(2));
         p.step(0, asked(2, 30_000, true));
         p.step(0, Event::Configure);
         assert!(!p.step(0, Event::Probed { got: true }).probe);
-        assert_eq!(
-            p.snapshot(),
-            Snapshot {
-                hidden: false,
-                slow: false,
-                probes: 3,
-                recoveries: 1
-            }
-        );
+        assert_eq!(p.snapshot(), Snapshot { probes: 3, ..want });
     }
 
     #[test]
@@ -433,15 +506,17 @@ mod tests {
         let mut p = PresentPolicy::new(3);
         p.step(0, frame(0));
         assert!(!p.step(0, asked(0, 20_000, true)).probe);
+        p.step(0, Event::Drawn { id: FrameId(0) });
         assert!(!p.snapshot().slow);
         p.step(0, frame(1));
         p.step(0, asked(1, 20_001, false));
         assert!(p.snapshot().slow);
         p.step(5, Event::Shown);
         assert!(!p.snapshot().slow);
-        p.step(0, frame(2));
-        p.step(0, asked(2, 20_001, false));
-        p.step(5, Event::Visible);
+        p.step(5, Event::Shown);
+        p.step(6, frame(2));
+        p.step(6, asked(2, 20_001, false));
+        p.step(7, Event::Visible);
         assert!(!p.snapshot().slow, "Visible gives the layer a fresh try");
     }
 
@@ -450,76 +525,32 @@ mod tests {
         let mut p = PresentPolicy::new(3);
         p.step(10, frame(0));
         let refused = p.step(10, asked(0, 5, false));
+        assert_eq!(refused.decision, Decision::Skip(Skip::LayerRefused));
+        assert!(!refused.probe && !p.snapshot().slow, "a refusal is not a slow call");
         assert_eq!(
-            refused,
-            Step {
-                decision: Decision::Skip(Skip::LayerRefused),
-                probe: false
-            }
+            p.step(250_009, frame(1)).decision,
+            Decision::Skip(Skip::LayerStuck)
         );
-        assert!(!p.snapshot().slow, "a refusal is not a slow call");
-        let mut at = |now, id| p.step(now, frame(id)).decision;
-        assert_eq!(at(250_009, 1), Decision::Skip(Skip::LayerStuck));
-        assert_eq!(at(250_010, 2), Decision::Draw, "time for one try");
+        assert_eq!(p.step(250_010, frame(2)).decision, draw_of(2), "time for one try");
         p.step(250_010, asked(2, 5, false));
         assert_eq!(
             p.step(300_000, frame(3)).decision,
             Decision::Skip(Skip::LayerStuck)
         );
         p.step(300_000, Event::Shown);
-        assert_eq!(
-            p.step(300_001, frame(4)).decision,
-            Decision::Draw,
-            "shown clears it"
-        );
-    }
-
-    #[test]
-    fn a_full_ledger_drops_before_the_stuck_rule_and_a_stuck_claim_moves_the_stale_clock() {
-        // Depth 2: one in flight. Frame 0 drawn at 0 and never shown.
-        let mut p = PresentPolicy::new(2);
-        draw(&mut p, 0, 0);
-        assert_eq!(p.step(10, frame(1)).decision, Decision::Wait);
-        assert_eq!(
-            p.step(4_009, Event::Poll { id: FrameId(1) }).decision,
-            Decision::Wait
-        );
-        let dropped = p.step(4_010, Event::Poll { id: FrameId(1) }).decision;
-        assert_eq!(dropped, Decision::Skip(Skip::PoolFull), "its hold is over");
-        // Past the stale limit the claim is forgiven; this frame's layer refuses: stuck to 350_001.
-        assert_eq!(p.step(100_001, frame(2)).decision, Decision::Draw);
-        p.step(100_001, asked(2, 0, false));
-        // Ledger empty: frame 3 claims, is stuck, gives the claim back; again for frame 4.
-        assert_eq!(
-            p.step(200_002, frame(3)).decision,
-            Decision::Skip(Skip::LayerStuck)
-        );
-        assert_eq!(
-            p.step(200_003, frame(4)).decision,
-            Decision::Skip(Skip::LayerStuck)
-        );
-        assert_eq!(p.step(350_001, frame(5)).decision, Decision::Draw);
+        assert_eq!(p.step(300_001, frame(4)).decision, draw_of(4), "shown clears it");
     }
 
     #[test]
     fn a_generated_frame_is_only_ever_generated_late() {
         let mut p = PresentPolicy::new(2);
-        let generated = |id| Event::Frame {
-            id: FrameId(id),
-            kind: Kind::Generated,
-            hold_us: 0,
-            extra: 0,
-        };
-        assert_eq!(p.step(0, generated(0)).decision, Decision::Draw);
+        assert_eq!(p.step(0, generated(0, 0)).decision, draw_of(0));
         let refused = Event::Refused {
             id: FrameId(0),
             why: Skip::NoPipeline,
         };
-        assert_eq!(
-            p.step(0, refused).decision,
-            Decision::Skip(Skip::GeneratedLate)
-        );
-        assert_eq!(p.step(0, generated(1)).decision, Decision::Draw);
+        assert_eq!(p.step(0, refused).decision, Decision::Skip(Skip::GeneratedLate));
+        assert_eq!(p.step(0, generated(1, 0)).decision, draw_of(1));
         assert_eq!(
             p.step(0, asked(1, 1, false)).decision,
             Decision::Skip(Skip::GeneratedLate)
@@ -527,10 +558,11 @@ mod tests {
         p.step(1, Event::Shown); // re-opens the layer the refusal closed
         draw(&mut p, 1, 2);
         assert_eq!(
-            p.step(1, generated(3)).decision,
+            p.step(1, generated(3, 0)).decision,
             Decision::Skip(Skip::GeneratedLate),
-            "a hold of 0 never waits"
+            "a hold of 0 is never held"
         );
+        assert!(p.held.is_none());
     }
 
     #[test]
@@ -538,38 +570,31 @@ mod tests {
         let mut p = PresentPolicy::new(2);
         p.step(0, frame(0));
         p.step(0, asked(0, 1, true));
-        let refused = p.step(
-            0,
-            Event::Refused {
-                id: FrameId(0),
-                why: Skip::StaleDrawable,
-            },
-        );
-        assert_eq!(refused.decision, Decision::Skip(Skip::StaleDrawable));
-        assert_eq!(
-            p.step(0, frame(1)).decision,
-            Decision::Draw,
-            "the claim came back"
-        );
+        let refused = Event::Refused {
+            id: FrameId(0),
+            why: Skip::StaleDrawable,
+        };
+        assert_eq!(p.step(0, refused).decision, Decision::Skip(Skip::StaleDrawable));
+        assert_eq!(p.step(0, frame(1)).decision, draw_of(1), "the claim came back");
     }
 
     #[test]
     fn events_for_frames_it_does_not_know_change_nothing() {
         let mut p = PresentPolicy::new(3);
         for event in [
-            Event::Poll { id: FrameId(9) },
+            Event::Poll,
             Event::Drawn { id: FrameId(9) },
             Event::Refused {
                 id: FrameId(9),
                 why: Skip::Texture,
             },
         ] {
-            assert_eq!(p.step(0, event).decision, Decision::Idle, "{event:?}");
+            let step = p.step(0, event);
+            assert_eq!(step.decision, Decision::Idle, "{event:?}");
+            assert!(!step.kick && step.evicted.is_none());
         }
-        assert!(p.pending.is_empty());
-        draw(&mut p, 0, 0);
-        let late = p.step(0, Event::Poll { id: FrameId(0) }).decision;
-        assert_eq!(late, Decision::Idle, "already drawn");
+        assert!(p.held.is_none() && p.drawing.is_none());
+        assert_eq!(p.wake_at(), None);
     }
 
     #[test]
@@ -577,6 +602,127 @@ mod tests {
     #[should_panic(expected = "Asked for unknown frame")]
     fn asked_for_a_frame_it_does_not_know_is_a_bug() {
         PresentPolicy::new(3).step(0, asked(9, 1, true));
+    }
+
+    // ---- hold until replaced ----
+
+    #[test]
+    fn a_full_ledger_holds_the_frame_until_a_drawable_is_shown() {
+        // Depth 2: one in flight.
+        let mut p = PresentPolicy::new(2);
+        draw(&mut p, 0, 0);
+        let held = p.step(10, frame(1));
+        assert_eq!((held.decision, held.kick), (Decision::Wait, true));
+        assert_eq!(held.evicted, None);
+        let poll = p.step(20, Event::Poll);
+        assert_eq!((poll.decision, poll.kick), (Decision::Idle, false));
+        assert_eq!(p.wake_at(), Some(PRESENT_STALE + 1), "the stale rule, from the claim at 0");
+        let shown = p.step(16_000, Event::Shown);
+        assert!(shown.kick, "the present thread draws it");
+        assert_eq!(p.wake_at(), Some(0), "now");
+        assert_eq!(p.step(16_100, Event::Poll).decision, draw_of(1));
+        assert_eq!(p.wake_at(), None, "being drawn");
+    }
+
+    #[test]
+    fn a_held_real_frame_is_freed_by_the_stale_rule_when_no_callback_comes() {
+        let mut p = PresentPolicy::new(2);
+        draw(&mut p, 0, 0);
+        p.step(10, frame(1));
+        let at = p.wake_at().expect("held");
+        assert_eq!(p.step(at - 1, Event::Poll).decision, Decision::Idle);
+        assert_eq!(p.step(at, Event::Poll).decision, draw_of(1));
+    }
+
+    #[test]
+    fn a_newer_frame_replaces_the_held_one() {
+        let mut p = PresentPolicy::new(2);
+        draw(&mut p, 0, 0);
+        p.step(10, frame(1));
+        let newer = p.step(20, frame(2));
+        assert_eq!(newer.decision, Decision::Wait);
+        assert_eq!(newer.evicted, Some((FrameId(1), Skip::PoolFull)));
+        let made = p.step(30, generated(3, 3_000));
+        assert_eq!(made.evicted, Some((FrameId(2), Skip::PoolFull)), "real, replaced");
+        let real = p.step(40, frame(4));
+        assert_eq!(real.evicted, Some((FrameId(3), Skip::GeneratedLate)));
+        // A drawable came back but the present thread has not polled yet: the newest frame
+        // draws, and the older held one is replaced all the same.
+        p.step(50, Event::Shown);
+        let newest = p.step(60, frame(5));
+        assert_eq!(newest.decision, draw_of(5));
+        assert_eq!(newest.evicted, Some((FrameId(4), Skip::PoolFull)));
+    }
+
+    #[test]
+    fn a_frame_that_comes_during_a_draw_is_handed_back_by_drawn() {
+        let mut p = PresentPolicy::new(3);
+        assert_eq!(p.step(0, frame(0)).decision, draw_of(0));
+        let held = p.step(1, frame(1));
+        assert_eq!((held.decision, held.kick), (Decision::Wait, false), "the draw hands it on");
+        assert_eq!(p.step(2, Event::Poll).decision, Decision::Idle, "one draw at a time");
+        p.step(3, asked(0, 50, true));
+        let drawn = p.step(4, Event::Drawn { id: FrameId(0) });
+        assert_eq!((drawn.decision, drawn.kick), (draw_of(1), false));
+        // And when the frame drawn took the last free drawable, the held one waits for Shown.
+        let mut p = PresentPolicy::new(2);
+        p.step(0, frame(0));
+        p.step(1, frame(1));
+        p.step(3, asked(0, 50, true));
+        let drawn = p.step(4, Event::Drawn { id: FrameId(0) });
+        assert_eq!((drawn.decision, drawn.kick), (Decision::Idle, true));
+    }
+
+    #[test]
+    fn a_held_generated_frame_waits_only_its_hold() {
+        let mut p = PresentPolicy::new(2);
+        draw(&mut p, 0, 0);
+        assert_eq!(p.step(100, generated(1, 3_000)).decision, Decision::Wait);
+        assert_eq!(p.wake_at(), Some(3_100));
+        assert_eq!(p.step(3_099, Event::Poll).decision, Decision::Idle);
+        let late = p.step(3_100, Event::Poll);
+        assert_eq!(late.evicted, Some((FrameId(1), Skip::GeneratedLate)));
+        assert_eq!(p.wake_at(), None);
+    }
+
+    #[test]
+    fn a_held_frame_whose_turn_finds_the_layer_stuck_is_given_up() {
+        let mut p = PresentPolicy::new(3);
+        p.step(0, frame(0));
+        assert_eq!(p.step(1, frame(1)).decision, Decision::Wait);
+        let refused = p.step(2, asked(0, 5, false)); // closed for 250 ms
+        assert_eq!(refused.decision, Decision::Skip(Skip::LayerRefused));
+        assert!(refused.kick, "the held frame's turn");
+        let poll = p.step(10, Event::Poll);
+        assert_eq!(poll.decision, Decision::Idle);
+        assert_eq!(poll.evicted, Some((FrameId(1), Skip::LayerStuck)));
+        assert_eq!(p.step(20, frame(2)).decision, Decision::Skip(Skip::LayerStuck));
+    }
+
+    #[test]
+    fn hiding_gives_a_held_generated_frame_up_instead_of_keeping_it() {
+        let mut p = PresentPolicy::new(2);
+        draw(&mut p, 0, 0);
+        assert_eq!(p.step(1, generated(1, 3_000)).decision, Decision::Wait);
+        let hidden = p.step(2, Event::Hidden);
+        assert_eq!(hidden.decision, Decision::Idle);
+        assert_eq!(hidden.evicted, Some((FrameId(1), Skip::GeneratedLate)));
+        assert_eq!(p.wake_at(), None);
+        assert_eq!(p.step(3, Event::Visible).decision, Decision::Idle, "nothing kept");
+    }
+
+    #[test]
+    fn hiding_makes_the_held_frame_the_kept_one() {
+        let mut p = PresentPolicy::new(2);
+        draw(&mut p, 0, 0);
+        p.step(1, frame(1));
+        assert_eq!(p.step(2, Event::Hidden).decision, Decision::KeepHeld);
+        assert_eq!(p.wake_at(), None);
+        assert_eq!(
+            p.step(3, Event::Decoded { keepable: true }).decision,
+            Decision::Keep { replaced: true }
+        );
+        assert_eq!(p.step(4, Event::Visible).decision, Decision::ShowKept);
     }
 
     fn decoded(p: &mut PresentPolicy) -> Decision {
@@ -588,7 +734,7 @@ mod tests {
         let mut p = PresentPolicy::new(3);
         assert_eq!(decoded(&mut p), Decision::Show);
         assert_eq!(p.step(0, Event::Visible).decision, Decision::Idle, "nothing kept");
-        p.step(0, Event::Hidden);
+        assert_eq!(p.step(0, Event::Hidden).decision, Decision::Idle, "nothing held");
         assert!(p.snapshot().hidden);
         assert_eq!(decoded(&mut p), Decision::Keep { replaced: false });
         assert_eq!(decoded(&mut p), Decision::Keep { replaced: true });
@@ -607,25 +753,34 @@ mod tests {
     }
 
     #[test]
-    fn hiding_leaves_the_layer_state_and_frames_in_flight_alone() {
+    fn hiding_leaves_the_layer_state_and_the_frame_being_drawn_alone() {
         let mut p = PresentPolicy::new(3);
         p.step(0, frame(0));
         p.step(0, asked(0, 30_000, true)); // slow: closed until shown, probed, or Visible
-        p.step(0, Event::Drawn { id: FrameId(0) });
         p.step(0, Event::Hidden);
+        assert_eq!(p.step(0, Event::Drawn { id: FrameId(0) }).decision, Decision::Idle);
         assert!(p.snapshot().slow, "still closed, so the probe keeps running");
         p.step(1, Event::Shown);
         assert!(!p.snapshot().slow && p.snapshot().hidden, "a late shown re-opens, not unhides");
         // A frame already on its way while hidden is decided as before.
-        assert_eq!(p.step(2, frame(1)).decision, Decision::Draw);
+        assert_eq!(p.step(2, frame(1)).decision, draw_of(1));
     }
 
-    // ---- traces: today's behaviour, pinned ----
+    const PRESENT_STALE: Us = 100_000;
+
+    // ---- traces ----
     //
-    // A discrete-event model of today's executor on a synthetic clock: each source is one
-    // thread that brings a frame, polls every `POLL_US` while it waits, blocks in
-    // `nextDrawable` for the time the trace says, and only then takes its next frame. PR 5 and
-    // PR 6 change the expected numbers in the same diff as the rule.
+    // A discrete-event model of the executor on a synthetic clock. Each source thread (the
+    // decode callback, the framegen show thread) brings a frame, draws it at once or leaves it
+    // held, and is free for its next frame as soon as it has; a draw keeps its thread for the
+    // `nextDrawable` time. One present thread waits for a kick or its `wake_at`, wakes
+    // `WAKE_US` later, and draws what `Poll` gives it. PR 5 changed the expected numbers in
+    // the same diff as the rule: see `traces_pin_the_numbers` for before and after.
+
+    /// The present thread's wake latency in the model.
+    const WAKE_US: Us = 100;
+    /// A quick `nextDrawable`.
+    const ASK_US: Us = 50;
 
     #[derive(Clone, Copy, Debug)]
     struct Arrival {
@@ -662,6 +817,9 @@ mod tests {
         no_pipeline: u32,
         probe_gets: bool,
         script: Vec<(Us, Event)>,
+        /// Model the layer's pool: `depth` drawables, one on screen once the first is shown;
+        /// `nextDrawable` blocks until a shown callback frees one when none is left.
+        pool: bool,
     }
 
     #[derive(Debug, Default, PartialEq, Eq)]
@@ -669,12 +827,22 @@ mod tests {
         frames: u32,
         drawn: u32,
         skips: [u32; Skip::ALL.len()],
+        /// Held frames replaced by a newer one (all of `PoolFull`, and generated ones).
+        replaced: u32,
         /// Drawn and not yet shown, at most.
         max_in_flight: u32,
-        /// The longest a thread spent on one frame.
+        /// The longest a source thread spent on one frame.
         max_block_us: Us,
-        /// Real frames of each thread were drawn in arrival order.
+        /// The longest a frame was held before it was drawn or replaced.
+        max_held_us: Us,
+        /// The longest a frame stayed held while it could have been drawn.
+        max_idle_held_us: Us,
+        /// Real frames were drawn in arrival order.
         order_ok: bool,
+        /// Kept when the sink hid, or still held at the end.
+        kept: u32,
+        /// Recovery probes run.
+        probes: u32,
     }
 
     impl Outcome {
@@ -724,6 +892,7 @@ mod tests {
                 no_pipeline: 0,
                 probe_gets: true,
                 script: Vec::new(),
+                pool: false,
             }
         }
 
@@ -760,6 +929,15 @@ mod tests {
             self
         }
 
+        /// Every frame may claim `extra` beyond the cap, against a modelled pool.
+        fn cap_extra(mut self, extra: u32) -> Self {
+            self.pool = true;
+            for a in &mut self.arrivals {
+                a.extra = extra;
+            }
+            self
+        }
+
         fn run(&self) -> Outcome {
             let mut arrivals = self.arrivals.clone();
             arrivals.sort_by_key(|a| a.t);
@@ -772,56 +950,88 @@ mod tests {
     #[derive(Clone, Copy, Debug)]
     enum Happening {
         Arrive(usize),
-        Poll(usize),
-        Asked(usize),
+        Asked { thread: usize, i: usize },
         Shown,
         Script(usize),
         Probe,
+        Wake(u64),
     }
 
     struct Sim<'a> {
         trace: &'a Trace,
         p: PresentPolicy,
-        /// Today's presenter as it was before the policy, fed the same events in lockstep.
-        oracle: Oracle,
+        /// The gate rules as they were before the policy, fed the same events in lockstep.
+        gate: GateOracle,
         arrivals: Vec<Arrival>,
         heap: BinaryHeap<Reverse<(Us, usize)>>,
         happenings: Vec<Happening>,
+        /// Source threads, then the present thread.
         busy: Vec<bool>,
+        busy_since: Vec<Us>,
         queue: Vec<VecDeque<usize>>,
-        started: Vec<Us>,
+        present: usize,
+        /// The present thread waits; `Some`: a wake is due then (generation `wake_gen`).
+        waiting: bool,
+        wake_due: Option<Us>,
+        wake_gen: u64,
+        /// The present thread's last step was a `Poll` that drew nothing.
+        polled: bool,
+        held_at: Vec<Option<Us>>,
+        /// The order frames reached the policy in (their `Frame` event).
+        seq: Vec<usize>,
+        frames_seen: usize,
         asked_at: Vec<Us>,
         ended: Vec<bool>,
-        last_drawn: Vec<Option<usize>>,
+        last_real_drawn: Option<usize>,
         slow_asks: Vec<(Us, Us)>,
         no_pipeline: u32,
         probing: bool,
         last_refresh: u64,
         in_flight: u32,
+        outstanding: u32,
+        idle_since: Option<Us>,
+        /// Pool model: drawables taken and not yet shown, whether one is on screen, and the
+        /// `nextDrawable` calls blocked for want of one.
+        taken: u32,
+        on_screen: bool,
+        blocked: VecDeque<(usize, usize)>,
         out: Outcome,
     }
 
     impl<'a> Sim<'a> {
         fn new(trace: &'a Trace, arrivals: Vec<Arrival>) -> Self {
-            let threads = arrivals.iter().map(|a| a.thread + 1).max().unwrap_or(1);
+            let sources = arrivals.iter().map(|a| a.thread + 1).max().unwrap_or(1);
             let n = arrivals.len();
             let mut sim = Self {
                 trace,
                 p: PresentPolicy::new(trace.depth),
-                oracle: Oracle::new(trace.depth),
+                gate: GateOracle::default(),
                 heap: BinaryHeap::new(),
                 happenings: Vec::new(),
-                busy: vec![false; threads],
-                queue: vec![VecDeque::new(); threads],
-                started: vec![0; n],
+                busy: vec![false; sources + 1],
+                busy_since: vec![0; sources + 1],
+                queue: vec![VecDeque::new(); sources],
+                present: sources,
+                waiting: true,
+                wake_due: None,
+                wake_gen: 0,
+                polled: true,
+                held_at: vec![None; n],
+                seq: vec![0; n],
+                frames_seen: 0,
                 asked_at: vec![0; n],
                 ended: vec![false; n],
-                last_drawn: vec![None; threads],
+                last_real_drawn: None,
                 slow_asks: trace.slow_asks.clone(),
                 no_pipeline: trace.no_pipeline,
                 probing: false,
                 last_refresh: 0,
                 in_flight: 0,
+                outstanding: 0,
+                idle_since: None,
+                taken: 0,
+                on_screen: false,
+                blocked: VecDeque::new(),
                 out: Outcome {
                     frames: n as u32,
                     order_ok: true,
@@ -838,18 +1048,15 @@ mod tests {
             sim
         }
 
-        /// Feeds `event` to the policy and to the oracle; their answers must be the same.
+        /// Feeds `event` to the policy and the gate oracle; the gate must agree.
         fn step(&mut self, t: Us, event: Event) -> Step {
             let step = self.p.step(t, event);
-            let old = self.oracle.step(t, event);
+            self.gate.step(t, event);
+            let snap = self.p.snapshot();
             assert_eq!(
-                step, old,
-                "at {t} on {event:?}: the policy differs from c609d62"
-            );
-            assert_eq!(
-                self.p.snapshot(),
-                self.oracle.snapshot(),
-                "at {t} on {event:?}"
+                (snap.slow, snap.probes, snap.recoveries, self.p.gate.closed(t)),
+                self.gate.view(t),
+                "at {t} on {event:?}: the gate differs from c609d62"
             );
             step
         }
@@ -868,44 +1075,53 @@ mod tests {
                             self.queue[thread].push_back(i);
                         } else {
                             self.busy[thread] = true;
-                            self.started[i] = t;
+                            self.busy_since[thread] = t;
                             let a = self.arrivals[i];
-                            let id = FrameId(i as u64);
-                            let (kind, hold_us, extra) = (a.kind, a.hold_us, a.extra);
-                            let step = self.step(
-                                t,
-                                Event::Frame {
-                                    id,
-                                    kind,
-                                    hold_us,
-                                    extra,
-                                },
-                            );
-                            self.follow(t, i, step);
+                            self.seq[i] = self.frames_seen;
+                            self.frames_seen += 1;
+                            let event = Event::Frame {
+                                id: FrameId(i as u64),
+                                kind: a.kind,
+                                hold_us: a.hold_us,
+                                extra: a.extra,
+                            };
+                            let step = self.step(t, event);
+                            self.follow(t, thread, Some(i), step, true);
                         }
                     }
-                    Happening::Poll(i) => {
-                        let step = self.step(
-                            t,
-                            Event::Poll {
-                                id: FrameId(i as u64),
-                            },
-                        );
-                        self.follow(t, i, step);
-                    }
-                    Happening::Asked(i) => self.asked(t, i),
+                    Happening::Asked { thread, i } => self.asked(t, thread, i),
                     Happening::Shown => {
-                        self.step(t, Event::Shown);
+                        let step = self.step(t, Event::Shown);
                         self.in_flight -= 1;
+                        self.follow_side(t, step, false);
+                        if self.trace.pool {
+                            self.taken -= 1;
+                            self.on_screen = true;
+                            self.unblock(t);
+                        }
                     }
                     Happening::Script(k) => {
-                        self.step(t, self.trace.script[k].1);
+                        let step = self.step(t, self.trace.script[k].1);
+                        self.follow_side(t, step, false);
+                        match step.decision {
+                            Decision::KeepHeld => {
+                                let i = (0..self.ended.len())
+                                    .find(|&i| self.held_at[i].is_some() && !self.ended[i])
+                                    .expect("a held frame");
+                                self.held_at[i] = None;
+                                self.out.kept += 1;
+                                self.end(i);
+                            }
+                            Decision::Idle | Decision::ShowKept => {}
+                            other => panic!("script got {other:?}"),
+                        }
                     }
                     Happening::Probe => {
                         let got = self.trace.probe_gets;
                         // The probe of a layer that never recovers would run forever: the
                         // trace ends with its last frame.
                         let frames_left = self.ended.iter().any(|&e| !e);
+                        self.out.probes += 1;
                         if frames_left
                             && self.p.snapshot().slow
                             && self.step(t, Event::Probed { got }).probe
@@ -915,47 +1131,126 @@ mod tests {
                             self.probing = false;
                         }
                     }
+                    Happening::Wake(wake) => {
+                        if wake == self.wake_gen && self.waiting {
+                            self.waiting = false;
+                            self.wake_due = None;
+                            self.busy[self.present] = true;
+                            let step = self.step(t, Event::Poll);
+                            self.polled = true;
+                            self.follow(t, self.present, None, step, false);
+                        }
+                    }
                 }
+                self.track_idle(t);
+            }
+            if let Some(held) = self.p.held {
+                self.out.kept += 1; // still held at the end
+                self.ended[held.id.0 as usize] = true;
             }
             assert!(self.ended.iter().all(|&e| e), "every frame ended");
-            assert!(self.p.pending.is_empty(), "nothing pending");
-            let ended = self.out.drawn + self.out.skips.iter().sum::<u32>();
+            assert_eq!(self.outstanding, 0, "no draw left outstanding");
+            let ended = self.out.drawn + self.out.skips.iter().sum::<u32>() + self.out.kept;
             assert_eq!(ended, self.out.frames, "conservation");
         }
 
-        /// What frame `i`'s thread does with `step` at `t`.
-        fn follow(&mut self, t: Us, i: usize, step: Step) {
+        /// The held frame stays held while `Poll` would end it: how long, at most.
+        fn track_idle(&mut self, t: Us) {
+            let idle = self.p.wake_at().is_some_and(|at| at <= t);
+            match (idle, self.idle_since) {
+                (true, None) => self.idle_since = Some(t),
+                (false, Some(since)) => {
+                    self.out.max_idle_held_us = self.out.max_idle_held_us.max(t - since);
+                    self.idle_since = None;
+                }
+                _ => {}
+            }
+        }
+
+        /// What a step does beyond its own frame: the frame it evicted, the probe, the kick.
+        fn follow_side(&mut self, t: Us, step: Step, frame_event: bool) {
+            if let Some((id, why)) = step.evicted {
+                let i = id.0 as usize;
+                assert!(
+                    why != Skip::PoolFull || frame_event,
+                    "frame {i}: PoolFull only when a newer frame replaces it"
+                );
+                if frame_event {
+                    self.out.replaced += 1;
+                }
+                let since = self.held_at[i].take().expect("evicted a held frame");
+                self.out.max_held_us = self.out.max_held_us.max(t - since);
+                self.out.skips[why as usize] += 1;
+                self.end(i);
+            }
             if step.probe && !self.probing {
                 self.probing = true;
                 self.at(t + PROBE_US, Happening::Probe);
             }
-            match step.decision {
-                Decision::Wait => {
-                    let until = self.started[i] + Us::from(self.arrivals[i].hold_us);
-                    assert!(t < until, "frame {i} told to wait past its hold");
-                    self.at(t + POLL_US, Happening::Poll(i));
+            if step.kick && self.waiting {
+                let at = t + WAKE_US;
+                if self.wake_due.is_none_or(|due| at < due) {
+                    self.wake_gen += 1;
+                    self.wake_due = Some(at);
+                    self.at(at, Happening::Wake(self.wake_gen));
                 }
-                Decision::Draw => {
-                    self.asked_at[i] = t;
-                    let took = match self.slow_asks.iter().position(|&(from, _)| t >= from) {
-                        Some(k) => self.slow_asks.remove(k).1,
-                        None => 50,
-                    };
-                    self.at(t + took, Happening::Asked(i));
-                }
-                Decision::Skip(why) => {
-                    self.out.skips[why as usize] += 1;
-                    self.end(t, i);
-                }
-                Decision::Idle
-                | Decision::Show
-                | Decision::Keep { .. }
-                | Decision::PassOver
-                | Decision::ShowKept => panic!("frame {i} got {:?}", step.decision),
             }
         }
 
-        fn asked(&mut self, t: Us, i: usize) {
+        /// What `thread` does with `step`; `own`: the frame the event was about.
+        fn follow(&mut self, t: Us, thread: usize, own: Option<usize>, step: Step, frame: bool) {
+            self.follow_side(t, step, frame);
+            match step.decision {
+                Decision::Draw { id } => {
+                    let i = id.0 as usize;
+                    self.outstanding += 1;
+                    assert_eq!(self.outstanding, 1, "at most one draw outstanding");
+                    if let Some(since) = self.held_at[i].take() {
+                        self.out.max_held_us = self.out.max_held_us.max(t - since);
+                    }
+                    if thread == self.present {
+                        self.polled = false;
+                    }
+                    self.ask(t, thread, i);
+                }
+                Decision::Wait => {
+                    self.held_at[own.expect("a frame was held")] = Some(t);
+                    self.free(t, thread);
+                }
+                Decision::Skip(why) => {
+                    self.out.skips[why as usize] += 1;
+                    self.end(own.expect("a frame was skipped"));
+                    self.free(t, thread);
+                }
+                Decision::Idle => self.free(t, thread),
+                other => panic!("thread {thread} got {other:?}"),
+            }
+        }
+
+        fn ask(&mut self, t: Us, thread: usize, i: usize) {
+            self.asked_at[i] = t;
+            let used = self.taken + u32::from(self.on_screen);
+            if self.trace.pool && used >= self.trace.depth as u32 {
+                self.blocked.push_back((thread, i));
+                return;
+            }
+            self.taken += 1;
+            let took = match self.slow_asks.iter().position(|&(from, _)| t >= from) {
+                Some(k) => self.slow_asks.remove(k).1,
+                None => ASK_US,
+            };
+            self.at(t + took, Happening::Asked { thread, i });
+        }
+
+        /// A shown drawable went back to the pool: a blocked `nextDrawable` returns.
+        fn unblock(&mut self, t: Us) {
+            if let Some((thread, i)) = self.blocked.pop_front() {
+                self.taken += 1;
+                self.at(t + ASK_US, Happening::Asked { thread, i });
+            }
+        }
+
+        fn asked(&mut self, t: Us, thread: usize, i: usize) {
             let from = self.asked_at[i];
             let got = !self
                 .trace
@@ -963,21 +1258,14 @@ mod tests {
                 .iter()
                 .any(|&(a, b)| (a..b).contains(&from));
             let id = FrameId(i as u64);
-            let step = self.step(
-                t,
-                Event::Asked {
-                    id,
-                    took_us: t - from,
-                    got,
-                },
-            );
-            if step.decision != Decision::Draw {
-                return self.follow(t, i, step);
+            let took_us = t - from;
+            let step = self.step(t, Event::Asked { id, took_us, got });
+            if step.decision != (Decision::Draw { id }) {
+                self.outstanding -= 1;
+                self.taken -= 1;
+                return self.follow(t, thread, Some(i), step, false);
             }
-            if step.probe && !self.probing {
-                self.probing = true;
-                self.at(t + PROBE_US, Happening::Probe);
-            }
+            self.follow_side(t, step, false);
             let event = if self.no_pipeline > 0 {
                 self.no_pipeline -= 1;
                 Event::Refused {
@@ -987,19 +1275,27 @@ mod tests {
             } else {
                 Event::Drawn { id }
             };
-            if let Decision::Skip(why) = self.step(t, event).decision {
-                self.out.skips[why as usize] += 1;
-                return self.end(t, i);
+            let after = self.step(t, event);
+            self.outstanding -= 1;
+            if let Event::Refused { .. } = event {
+                self.taken -= 1;
+                if self.trace.pool {
+                    self.unblock(t);
+                }
+                return self.follow(t, thread, Some(i), after, false);
             }
             self.out.drawn += 1;
             self.in_flight += 1;
             self.out.max_in_flight = self.out.max_in_flight.max(self.in_flight);
-            let thread = self.arrivals[i].thread;
+            // In the order the frames reached the policy: a thread busy with a slow
+            // `nextDrawable` delivers its next frame late, and the policy cannot order what it
+            // has not seen.
             if self.arrivals[i].kind == Kind::Real {
-                if self.last_drawn[thread].is_some_and(|j| j > i) {
+                let seq = self.seq[i];
+                if self.last_real_drawn.is_some_and(|last| last > seq) {
                     self.out.order_ok = false;
                 }
-                self.last_drawn[thread] = Some(i);
+                self.last_real_drawn = Some(seq);
             }
             let mut shown = match self.trace.glass {
                 Glass::After(us) => t + us,
@@ -1018,119 +1314,74 @@ mod tests {
             if shown != Us::MAX {
                 self.at(shown, Happening::Shown);
             }
-            self.end(t, i);
+            self.end(i);
+            self.follow(t, thread, None, after, false);
         }
 
-        fn end(&mut self, t: Us, i: usize) {
-            assert!(!self.ended[i], "frame {i} ended twice");
-            self.ended[i] = true;
-            self.out.max_block_us = self.out.max_block_us.max(t - self.started[i]);
-            let thread = self.arrivals[i].thread;
+        /// `thread` has nothing more to do now.
+        fn free(&mut self, t: Us, thread: usize) {
+            if thread == self.present {
+                if !self.polled {
+                    // The present loop polls again after every draw.
+                    let step = self.step(t, Event::Poll);
+                    self.polled = true;
+                    return self.follow(t, thread, None, step, false);
+                }
+                self.busy[thread] = false;
+                self.waiting = true;
+                if let Some(at) = self.p.wake_at() {
+                    assert!(at > t, "wake_at {at} is not in the future at {t}");
+                    self.wake_gen += 1;
+                    self.wake_due = Some(at);
+                    self.at(at, Happening::Wake(self.wake_gen));
+                }
+                return;
+            }
             self.busy[thread] = false;
+            self.out.max_block_us = self.out.max_block_us.max(t - self.busy_since[thread]);
             if let Some(next) = self.queue[thread].pop_front() {
                 self.at(t, Happening::Arrive(next));
             }
         }
+
+        fn end(&mut self, i: usize) {
+            assert!(!self.ended[i], "frame {i} ended twice");
+            self.ended[i] = true;
+        }
     }
 
-    /// The presenter's rules as they were before the policy, copied from c609d62
-    /// (`present.rs`: `Flight::{claim_soon, shown, release, next_drawable, probe_result,
-    /// unstick}` over `stuck_until_us`; `ledger.rs`: `DrawableLedger::claim`, `Asked::of`), each
-    /// call recast as the event that stands for it. It shares no code with the policy, so the
-    /// traces check every per-frame decision against the old presenter. Keep it frozen: PR 5
-    /// and PR 6 change the policy's numbers on purpose and retire this check with them.
-    struct Oracle {
-        busy: u32,
-        count: u32,
-        since_us: Us,
+    /// The gate rules as they were before the policy, copied from c609d62 (`present.rs`:
+    /// `Flight::{shown, next_drawable, probe_result, unstick}` over `stuck_until_us`;
+    /// `ledger.rs`: `Asked::of`), each call recast as the event that stands for it. Until PR 5
+    /// this oracle also held the old claim rules and checked every decision; PR 5 replaced the
+    /// 4 ms wait with holding, on purpose, so only the part meant to stay the same is still
+    /// checked: when the layer is closed, slow, and probed. Keep it frozen.
+    #[derive(Default)]
+    struct GateOracle {
         /// `ledger::OPEN` (0), a retry time, or `ledger::SLOW` (`Us::MAX`).
         stuck_until_us: Us,
-        /// Frames between `Frame` and their end: deadline, extra, generated.
-        frames: std::collections::HashMap<u64, (Us, u32, bool)>,
         probes: u64,
         recoveries: u64,
     }
 
-    impl Oracle {
+    impl GateOracle {
         const SLOW: Us = Us::MAX;
 
-        fn new(depth: usize) -> Self {
-            let frames = Default::default();
-            let busy = depth as u32 - 1;
-            Self {
-                busy,
-                count: 0,
-                since_us: 0,
-                stuck_until_us: 0,
-                frames,
-                probes: 0,
-                recoveries: 0,
-            }
-        }
-
-        fn snapshot(&self) -> Snapshot {
+        /// (slow, probes, recoveries, closed at `now`).
+        fn view(&self, now: Us) -> (bool, u64, u64, bool) {
             let slow = self.stuck_until_us == Self::SLOW;
-            // Hidden lived outside the presenter then; the traces never hide.
-            Snapshot {
-                hidden: false,
-                slow,
-                probes: self.probes,
-                recoveries: self.recoveries,
-            }
+            (slow, self.probes, self.recoveries, now < self.stuck_until_us)
         }
 
-        fn give_up(&mut self, id: u64, why: Skip) -> Decision {
-            self.count = self.count.saturating_sub(1); // `Flight::release`
-            let generated = self.frames.remove(&id).expect("known frame").2;
-            Decision::Skip(if generated { Skip::GeneratedLate } else { why })
-        }
-
-        fn step(&mut self, now: Us, event: Event) -> Step {
-            let mut probe = false;
-            let decision = match event {
-                Event::Configure | Event::Visible => {
-                    self.stuck_until_us = 0;
-                    Decision::Idle
-                }
-                Event::Frame {
-                    id,
-                    kind,
-                    hold_us,
-                    extra,
-                } => {
-                    let entry = (now + Us::from(hold_us), extra, kind == Kind::Generated);
-                    self.frames.insert(id.0, entry);
-                    self.claim(now, id.0, &mut probe)
-                }
-                // `Us::MAX`: it already holds a claim (set below).
-                Event::Poll { id } if self.frames.get(&id.0).is_some_and(|f| f.0 != Us::MAX) => {
-                    self.claim(now, id.0, &mut probe)
-                }
-                Event::Asked { id, took_us, got } if self.frames.contains_key(&id.0) => {
+        fn step(&mut self, now: Us, event: Event) {
+            match event {
+                Event::Configure | Event::Visible | Event::Shown => self.stuck_until_us = 0,
+                Event::Asked { took_us, got, .. } => {
                     if took_us > 20_000 {
                         self.stuck_until_us = Self::SLOW;
-                        probe = true;
                     } else if !got {
                         self.stuck_until_us = now + 250_000;
                     }
-                    if got {
-                        Decision::Draw
-                    } else {
-                        self.give_up(id.0, Skip::LayerRefused)
-                    }
-                }
-                Event::Drawn { id } => {
-                    self.frames.remove(&id.0);
-                    Decision::Idle
-                }
-                Event::Refused { id, why } if self.frames.contains_key(&id.0) => {
-                    self.give_up(id.0, why)
-                }
-                Event::Shown => {
-                    self.stuck_until_us = 0;
-                    self.since_us = now;
-                    self.count = self.count.saturating_sub(1);
-                    Decision::Idle
                 }
                 Event::Probed { got } => {
                     self.probes += 1;
@@ -1138,43 +1389,8 @@ mod tests {
                         self.stuck_until_us = 0;
                         self.recoveries += 1;
                     }
-                    probe = self.stuck_until_us == Self::SLOW;
-                    Decision::Idle
                 }
-                Event::Poll { .. } | Event::Asked { .. } | Event::Refused { .. } => Decision::Idle,
-                Event::Hidden | Event::Decoded { .. } => {
-                    unreachable!("hidden lived outside the presenter then; the traces never hide")
-                }
-            };
-            Step { decision, probe }
-        }
-
-        /// One pass of `claim_soon`, then `next_drawable`'s stuck check for a granted claim.
-        fn claim(&mut self, now: Us, id: u64, probe: &mut bool) -> Decision {
-            let (deadline, extra, generated) = self.frames[&id];
-            let limit = self.busy + extra;
-            if self.count >= limit && now.saturating_sub(self.since_us) > 100_000 {
-                self.count = 0;
-            }
-            if self.count < limit {
-                self.count += 1;
-                self.since_us = now;
-                if now < self.stuck_until_us {
-                    *probe = self.stuck_until_us == Self::SLOW;
-                    return self.give_up(id, Skip::LayerStuck);
-                }
-                // Still waiting for its drawable: Asked ends it.
-                self.frames.insert(id, (Us::MAX, extra, generated));
-                Decision::Draw
-            } else if now >= deadline {
-                self.frames.remove(&id);
-                Decision::Skip(if generated {
-                    Skip::GeneratedLate
-                } else {
-                    Skip::PoolFull
-                })
-            } else {
-                Decision::Wait
+                _ => {}
             }
         }
     }
@@ -1199,11 +1415,31 @@ mod tests {
             for (name, trace) in traces(depth) {
                 let o = trace.run();
                 println!(
-                    "depth {depth} {name}: {:?} in_flight={} block={}",
+                    "depth {depth} {name}: {:?} replaced={} in_flight={} block={} held={} kept={}",
                     pinned(&o),
+                    o.replaced,
                     o.max_in_flight,
-                    o.max_block_us
+                    o.max_block_us,
+                    o.max_held_us,
+                    o.kept,
                 );
+            }
+        }
+        for depth in [3, 2] {
+            for (name, glass) in [("33ms", 33_000), ("40ms", 40_000), ("50ms", 50_000)] {
+                for extra in [0, 1] {
+                    let o = Trace::new(depth)
+                        .frames(60.0, 3_000, 7, 0, 10.0)
+                        .glass(Glass::After(glass))
+                        .cap_extra(extra)
+                        .run();
+                    println!(
+                        "pool depth {depth} glass {name} cap+{extra}: {:?} in_flight={} probes={}",
+                        pinned(&o),
+                        o.max_in_flight,
+                        o.probes,
+                    );
+                }
             }
         }
     }
@@ -1257,13 +1493,7 @@ mod tests {
                     t = t.arrive(at, 1, kind, hold, FG_EXTRA);
                 }
                 for k in 0..30u64 {
-                    t = t.arrive(
-                        base + SECOND - 2_000 + k * 16_667,
-                        0,
-                        Kind::Real,
-                        DIRECT_HOLD,
-                        0,
-                    );
+                    t = t.arrive(base + SECOND - 2_000 + k * 16_667, 0, Kind::Real, DIRECT_HOLD, 0);
                 }
             }
             t
@@ -1280,6 +1510,8 @@ mod tests {
         vec![
             ("c-steady", steady()),
             ("c-slow-glass", steady().glass(Glass::After(33_000))),
+            // The mini window: callbacks two frame intervals and more after the claim.
+            ("c-mini", steady().glass(Glass::After(40_000))),
             (
                 "c-beat",
                 Trace::new(depth)
@@ -1305,86 +1537,141 @@ mod tests {
         t.run()
     }
 
-    /// Today's numbers: (drawn, PoolFull, GeneratedLate, LayerStuck, LayerRefused, NoPipeline)
-    /// per trace at depth 3 and depth 2.
+    type Pin = (u32, u32, u32, u32, u32, u32);
+
+    /// (drawn, PoolFull, GeneratedLate, LayerStuck, LayerRefused, NoPipeline) per trace at
+    /// depth 3 and depth 2: before PR 5 (a frame waited 4 ms on its own thread, then dropped;
+    /// `c-mini` was added with PR 5) and after (held until a drawable is shown or a newer frame
+    /// replaces it). Every `PoolFull` after is a replacement.
+    const PINS: [(&str, [Pin; 2], [Pin; 2]); 10] = [
+        // 60 Hz with 3 ms jitter, shown after 16.7 ms. Depth 2 used to drop a frame that came
+        // more than 4 ms before the last one was shown; now only one that a newer replaced.
+        (
+            "c-steady",
+            [(600, 0, 0, 0, 0, 0), (507, 93, 0, 0, 0, 0)],
+            [(600, 0, 0, 0, 0, 0), (592, 8, 0, 0, 0, 0)],
+        ),
+        // Shown after 33 ms: two in flight carry 60/s, so depth 3 keeps every frame. Depth 2
+        // is the capacity boundary: one per 33 ms, under any policy.
+        (
+            "c-slow-glass",
+            [(559, 41, 0, 0, 0, 0), (285, 315, 0, 0, 0, 0)],
+            [(600, 0, 0, 0, 0, 0), (303, 297, 0, 0, 0, 0)],
+        ),
+        // Shown after 40 ms (the mini window): the glass takes 2 per 40 ms = 50/s at depth 3.
+        (
+            "c-mini",
+            [(0, 0, 0, 0, 0, 0), (0, 0, 0, 0, 0, 0)],
+            [(499, 101, 0, 0, 0, 0), (250, 350, 0, 0, 0, 0)],
+        ),
+        // 60.0 Hz against a 59.94 Hz display for 60 s: the display takes 3.6 fewer.
+        (
+            "c-beat",
+            [(3596, 4, 0, 0, 0, 0), (1798, 1802, 0, 0, 0, 0)],
+            [(3597, 3, 0, 0, 0, 0), (1799, 1801, 0, 0, 0, 0)],
+        ),
+        // The slow first call closes the layer until the first shown callback (PR 6's case).
+        (
+            "b-short",
+            [(228, 0, 0, 12, 0, 0), (216, 17, 0, 7, 0, 0)],
+            [(228, 0, 0, 12, 0, 0), (227, 6, 0, 7, 0, 0)],
+        ),
+        (
+            "b-long",
+            [(180, 29, 0, 31, 0, 0), (167, 47, 0, 26, 0, 0)],
+            [(180, 29, 0, 31, 0, 0), (175, 39, 0, 26, 0, 0)],
+        ),
+        (
+            "b-lost-callback",
+            [(77, 43, 0, 0, 0, 0), (67, 53, 0, 0, 0, 0)],
+            [(78, 42, 0, 0, 0, 0), (70, 50, 0, 0, 0, 0)],
+        ),
+        // A slow first call and no pipeline: closed until the probe (PR 6's case).
+        (
+            "a-startup",
+            [(27, 0, 0, 36, 0, 2), (26, 1, 0, 36, 0, 2)],
+            [(27, 0, 0, 36, 0, 2), (27, 0, 0, 36, 0, 2)],
+        ),
+        (
+            "d-handover",
+            [(900, 0, 0, 0, 0, 0), (880, 20, 0, 0, 0, 0)],
+            [(900, 0, 0, 0, 0, 0), (900, 0, 0, 0, 0, 0)],
+        ),
+        // Three frames in 2 ms every 50 ms: the third used to time out; now it waits for the
+        // first one shown. At depth 2 the second is replaced by the third.
+        (
+            "d-burst",
+            [(200, 100, 0, 0, 0, 0), (100, 200, 0, 0, 0, 0)],
+            [(300, 0, 0, 0, 0, 0), (200, 100, 0, 0, 0, 0)],
+        ),
+    ];
+
     #[test]
-    fn traces_pin_todays_numbers() {
-        type Pin = (u32, u32, u32, u32, u32, u32);
-        let expected: [(&str, [Pin; 2]); 9] = [
-            // 60 Hz with 3 ms jitter, shown after 16.7 ms: no drop at depth 3; at depth 2 a
-            // frame that comes more than 4 ms before the last one is shown is dropped.
-            ("c-steady", [(600, 0, 0, 0, 0, 0), (507, 93, 0, 0, 0, 0)]),
-            // Shown after 33 ms: the capacity boundary.
-            (
-                "c-slow-glass",
-                [(559, 41, 0, 0, 0, 0), (285, 315, 0, 0, 0, 0)],
-            ),
-            // 60.0 Hz against a 59.94 Hz display for 60 s: the display takes 3.6 fewer.
-            ("c-beat", [(3596, 4, 0, 0, 0, 0), (1798, 1802, 0, 0, 0, 0)]),
-            // The slow first call closes the layer until the first shown callback at +0.2 s.
-            ("b-short", [(228, 0, 0, 12, 0, 0), (216, 17, 0, 7, 0, 0)]),
-            // ... or until the probe at +0.53 s; then the stale rule paces the draws.
-            ("b-long", [(180, 29, 0, 31, 0, 0), (167, 47, 0, 26, 0, 0)]),
-            (
-                "b-lost-callback",
-                [(77, 43, 0, 0, 0, 0), (67, 53, 0, 0, 0, 0)],
-            ),
-            // A slow first call and no pipeline: nothing is shown, so the layer stays closed
-            // until the probe, half a second of frames.
-            ("a-startup", [(27, 0, 0, 36, 0, 2), (26, 1, 0, 36, 0, 2)]),
-            ("d-handover", [(900, 0, 0, 0, 0, 0), (880, 20, 0, 0, 0, 0)]),
-            // Three frames in 2 ms every 50 ms: the ones beyond the in-flight cap drop.
-            ("d-burst", [(200, 100, 0, 0, 0, 0), (100, 200, 0, 0, 0, 0)]),
-        ];
-        for (name, [deep, shallow]) in expected {
+    fn traces_pin_the_numbers() {
+        for (name, _before, [deep, shallow]) in PINS {
             for (depth, want) in [(3, deep), (2, shallow)] {
                 let o = trace(depth, name);
                 assert_eq!(pinned(&o), want, "{name} at depth {depth}");
                 assert!(o.order_ok, "{name} at depth {depth}: drawn out of order");
                 assert_eq!(o.real_drops(), want.1 + want.3 + want.4 + want.5);
+                assert_eq!(o.replaced, want.1 + want.2, "{name}: every PoolFull is a replacement");
             }
         }
     }
 
     #[test]
-    fn a_frame_that_waits_blocks_its_thread_for_its_whole_hold() {
-        // Today's cost of a full ledger: the decode callback is the thread that waits.
-        assert_eq!(trace(3, "d-burst").max_block_us, Us::from(DIRECT_HOLD));
-        assert_eq!(
-            trace(3, "c-steady").max_block_us,
-            50,
-            "no wait when one is free"
-        );
+    fn the_decode_callback_never_waits_for_a_drawable() {
+        // Before PR 5 a full ledger held the callback for the whole 4 ms. Now only a slow
+        // `nextDrawable` of its own can keep it.
+        for depth in [3, 2] {
+            for name in ["c-steady", "c-slow-glass", "c-mini", "c-beat", "d-burst", "d-handover"] {
+                assert_eq!(trace(depth, name).max_block_us, ASK_US, "{name} at {depth}");
+            }
+        }
     }
 
     #[test]
     fn with_timely_callbacks_in_flight_stays_within_the_cap_plus_extra() {
         for depth in [3, 2] {
-            for name in [
-                "c-steady",
-                "c-slow-glass",
-                "c-beat",
-                "d-burst",
-                "d-handover",
-            ] {
+            for name in ["c-steady", "c-slow-glass", "c-mini", "c-beat", "d-burst", "d-handover"] {
                 let o = trace(depth, name);
                 let extra = if name == "d-handover" { FG_EXTRA } else { 0 };
                 let cap = depth as u32 - 1 + extra;
-                assert!(
-                    o.max_in_flight <= cap,
-                    "{name} at depth {depth}: {}",
-                    o.max_in_flight
-                );
+                assert!(o.max_in_flight <= cap, "{name} at depth {depth}: {}", o.max_in_flight);
             }
         }
-        // Lost callbacks: the stale rule lets more out than the cap. Today's behaviour.
+        // Lost callbacks: the stale rule lets more out than the cap. Unchanged.
         assert!(trace(3, "b-lost-callback").max_in_flight > 2);
     }
 
+    /// Letting every frame claim one drawable beyond the cap (`depth` on their way, the pool's
+    /// all) only moves the wait into `nextDrawable`: with callbacks 40 ms and more after the
+    /// claim, that call blocks past the 20 ms slow limit and closes the layer. The cap stays.
+    #[test]
+    fn claiming_the_whole_pool_trades_replacements_for_a_stuck_layer() {
+        let run = |depth, glass, extra| {
+            Trace::new(depth)
+                .frames(60.0, 3_000, 7, 0, 10.0)
+                .glass(Glass::After(glass))
+                .cap_extra(extra)
+                .run()
+        };
+        assert_eq!(pinned(&run(3, 33_000, 0)), (600, 0, 0, 0, 0, 0));
+        assert_eq!(pinned(&run(3, 33_000, 1)), (600, 0, 0, 0, 0, 0));
+        assert_eq!(pinned(&run(3, 40_000, 0)), (499, 101, 0, 0, 0, 0));
+        let all = run(3, 40_000, 1);
+        assert_eq!(pinned(&all), (482, 0, 0, 118, 0, 0));
+        assert!(all.probes > 0, "the layer was closed as slow");
+        assert_eq!(pinned(&run(2, 33_000, 1)), (281, 1, 0, 318, 0, 0));
+    }
+
     /// Seeded random traces at both depths: two threads, both kinds, every hold and extra, slow
-    /// and refused calls, late callbacks, missing pipelines, fresh tries and probes. The
-    /// harness checks that no frame waits past its hold, that every frame ends exactly once
-    /// (conservation) and that nothing is left pending; each thread draws in order.
+    /// and refused calls, late callbacks, missing pipelines, fresh tries, hiding and probes.
+    /// The harness asserts on every run that each frame ends exactly once (conservation), at
+    /// most one draw is outstanding, `PoolFull` comes only from a newer frame, every
+    /// `wake_at` is in the future, the gate matches the frozen rules, and no draw is left
+    /// outstanding. Checked here: real frames drawn in order, and no frame stays held while
+    /// it could be drawn for longer than the present thread takes to wake.
     #[test]
     fn random_traces_keep_the_invariants() {
         for seed in 1..=200u64 {
@@ -1400,7 +1687,7 @@ mod tests {
                     } else {
                         Kind::Real
                     };
-                    let holds = [0, FG_GENERATED_HOLD, DIRECT_HOLD, FG_REAL_HOLD];
+                    let holds = [0, FG_GENERATED_HOLD, 4_000, FG_REAL_HOLD];
                     let hold = holds[rng.below(4) as usize];
                     t = t.arrive(at, thread, kind, hold, rng.below(2) as u32);
                 }
@@ -1412,9 +1699,41 @@ mod tests {
                     let fresh = [Event::Visible, Event::Configure][rng.below(2) as usize];
                     t = t.at(rng.below(at), fresh);
                 }
+                if rng.below(4) == 0 {
+                    let from = rng.below(at);
+                    t = t.at(from, Event::Hidden).at(from + rng.below(200_000), Event::Visible);
+                }
                 t.no_pipeline = rng.below(3) as u32;
                 t.probe_gets = rng.below(2) == 0;
-                assert!(t.run().order_ok, "seed {seed} depth {depth}");
+                let o = t.run();
+                assert!(o.order_ok, "seed {seed} depth {depth}");
+                assert!(o.max_idle_held_us <= WAKE_US, "seed {seed} depth {depth}: {o:?}");
+            }
+        }
+    }
+
+    /// Random traces with callbacks that always come within 50 ms: never more than
+    /// `depth - 1 + extra` in flight, and a held real frame waits at most until a drawable is
+    /// shown (no stale rule needed).
+    #[test]
+    fn random_timely_traces_stay_within_the_cap() {
+        for seed in 1..=200u64 {
+            let mut rng = Rng(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
+            for depth in [3, 2] {
+                let glass = 5_000 + rng.below(45_000);
+                let mut t = Trace::new(depth).glass(Glass::After(glass));
+                let mut at = 0;
+                let mut max_extra = 0;
+                for _ in 0..300 {
+                    at += rng.below(25_000);
+                    let extra = rng.below(2) as u32;
+                    max_extra = max_extra.max(extra);
+                    t = t.arrive(at, rng.below(2) as usize, Kind::Real, 0, extra);
+                }
+                let o = t.run();
+                assert!(o.max_in_flight <= depth as u32 - 1 + max_extra, "seed {seed}: {o:?}");
+                assert!(o.max_held_us <= glass + WAKE_US + ASK_US, "seed {seed}: {o:?}");
+                assert!(o.order_ok && o.max_idle_held_us <= WAKE_US, "seed {seed}: {o:?}");
             }
         }
     }

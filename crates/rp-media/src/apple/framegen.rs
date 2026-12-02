@@ -61,7 +61,7 @@ use objc2_video_toolbox::{
 
 use super::hud::Hud;
 use super::still::Locked;
-use super::{Counters, Frame, FrameTimes, Shared, lock, present};
+use super::{Counters, Frame, FrameTimes, Shared, interactive_qos, lock, present};
 use crate::dedup::{Detector, Seen};
 use crate::pace::{self, Arrival, DueFrame, DueVerdict, Gone, Pacer, Turn};
 
@@ -89,21 +89,6 @@ const REPORT_EVERY: u32 = 300;
 /// Frames between two looks at the display's refresh rate, which changes only when the window
 /// moves to another display: about a second.
 const REFRESH_POLL: u32 = 60;
-
-/// `QOS_CLASS_USER_INTERACTIVE` from `<sys/qos.h>`.
-const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
-
-unsafe extern "C" {
-    /// `<pthread/qos.h>`: sets the calling thread's quality-of-service class.
-    fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
-}
-
-/// Sets the calling thread to the class the system gives to drawing: the processor's work is
-/// scheduled at its caller's priority, and a frame is due on screen within milliseconds.
-fn interactive_qos() {
-    // SAFETY: changes only the calling thread; the class constant is from <sys/qos.h>.
-    unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
-}
 
 /// A frame waiting for its slot; `frame.times.present_at` is when.
 struct Due {
@@ -368,10 +353,11 @@ impl FrameGen {
                     match verdict {
                         DueVerdict::Drop(gone) => self.count(&strong.counters, gone, real),
                         DueVerdict::Present { wait, extra } => {
+                            // A frame held for a drawable ends later: drawn (counted in
+                            // `generated` by the presenter) or given up (in the sink's skips,
+                            // not in `lost`).
                             if !present::on_frame_within(&strong, frame, real, wait, extra) {
                                 self.lost[usize::from(!real)].fetch_add(1, Relaxed);
-                            } else if !real {
-                                strong.counters.generated.fetch_add(1, Relaxed);
                             }
                         }
                     }

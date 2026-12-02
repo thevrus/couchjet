@@ -96,7 +96,7 @@ mod still;
 pub mod window;
 
 use Ordering::{Relaxed, SeqCst};
-use policy::{Decision, Event};
+use policy::Event;
 use present::{Presenter, Presenting};
 use still::Newest;
 
@@ -156,8 +156,9 @@ pub struct VtMetalSink {
     /// Submit-side view of "drop until the next IDR".
     waiting_idr: bool,
     synchronous: bool,
-    /// The display-link thread, when the sink presents that way.
-    link_thread: Option<JoinHandle<()>>,
+    /// The present thread (`rp-media-present`): the display link's, or the one that draws
+    /// held frames in `direct` mode.
+    present_thread: Option<JoinHandle<()>>,
     /// Picture in Picture's copy of the stream ([`pip`]).
     mirror: pip::Mirror,
 }
@@ -200,14 +201,18 @@ impl VtMetalSink {
         // SAFETY: forwarded caller contract.
         let presenter = unsafe { Presenter::new(layer)? };
         let mut sink = Self::new(Some(presenter));
-        if sink.shared.display_link {
+        let spawn = std::thread::Builder::new().name("rp-media-present".into());
+        let spawned = if sink.shared.display_link {
             let shared = Arc::clone(&sink.shared);
-            let thread = std::thread::Builder::new()
-                .name("rp-media-present".into())
-                .spawn(move || present::run_display_link(&shared))
-                .map_err(|_| Error::Unsupported("could not start the present thread"))?;
-            sink.link_thread = Some(thread);
-        }
+            spawn.spawn(move || present::run_display_link(&shared))
+        } else {
+            let shared = Arc::downgrade(&sink.shared);
+            let flight = sink.shared.flight.clone().expect("a presenter has a flight");
+            spawn.spawn(move || present::run_present(&shared, &flight))
+        };
+        let thread =
+            spawned.map_err(|_| Error::Unsupported("could not start the present thread"))?;
+        sink.present_thread = Some(thread);
         Ok(sink)
     }
 
@@ -251,7 +256,7 @@ impl VtMetalSink {
             pool: InputPool::default(),
             waiting_idr: true,
             synchronous: false,
-            link_thread: None,
+            present_thread: None,
             mirror: pip::Mirror::default(),
         }
     }
@@ -548,7 +553,7 @@ impl VideoSink for VtMetalSink {
     }
 
     fn stats(&self) -> SinkStats {
-        let mut stats = self.shared.counters.snapshot();
+        let mut stats = self.shared.counters.snapshot(self.shared.us(Instant::now()));
         if let Some(flight) = &self.shared.flight {
             let policy = flight.snapshot();
             stats.layer_probes = policy.probes;
@@ -560,21 +565,21 @@ impl VideoSink for VtMetalSink {
     fn set_presenting(&mut self, on: bool) {
         let shared = &self.shared;
         // The decode callback asks the policy under this lock whether to keep its frame. The
-        // kept frame is shown after the lock is released: showing can wait for a drawable, and
-        // the callback must not queue behind that. So a newer frame decoded meanwhile may be
-        // shown first, and the kept one covers it for one frame interval. Accepted: it happens
-        // once, on becoming visible. Showing can block this thread (up to 1 s in
-        // `nextDrawable`); call it off the main thread.
+        // kept frame is shown after the lock is released. So a newer frame decoded meanwhile
+        // may be shown first, and the kept one covers it for one frame interval. Accepted: it
+        // happens once, on becoming visible. Showing draws on this thread when a drawable is
+        // free (a `nextDrawable` call, which can block up to 1 s on a stuck layer) and is
+        // otherwise held for the present thread; call it off the main thread. Hiding makes a
+        // held frame the kept one.
         let event = if on { Event::Visible } else { Event::Hidden };
-        let kept = {
-            let mut presenting = lock(&shared.presenting);
-            let step = presenting.policy.step(shared.us(Instant::now()), event);
-            match step.decision {
-                Decision::ShowKept => presenting.kept.take(),
-                _ => None,
-            }
-        };
-        if let Some(mut frame) = kept {
+        let applied = lock(&shared.presenting).apply(shared.us(Instant::now()), event, None);
+        if applied.passed_over.is_some() {
+            shared.counters.skipped_hidden.fetch_add(1, Relaxed);
+        }
+        if let Some(why) = applied.evicted_reason() {
+            shared.counters.skips.add(why); // a held generated frame, given up on hiding
+        }
+        if let Some(mut frame) = applied.show {
             // Shown late on purpose: presented, but kept out of the latency sums.
             frame.times.timed = false;
             frame.queued = Instant::now();
@@ -592,15 +597,18 @@ impl Drop for VtMetalSink {
         // Tear the session down (which waits for callbacks) before `shared` can go away.
         self.session = None;
         self.shared.present_stop.store(true, Relaxed);
-        if let Some(thread) = self.link_thread.take() {
+        if let Some(flight) = &self.shared.flight {
+            flight.wake_all();
+        }
+        if let Some(thread) = self.present_thread.take() {
             let _ = thread.join();
         }
         if let Some(framegen) = &self.shared.framegen {
             framegen.stop();
         }
         lock(&self.shared.mailbox).take();
-        let kept = lock(&self.shared.presenting).kept.take();
-        drop(kept);
+        let frames = lock(&self.shared.presenting).take_frames();
+        drop(frames);
         if let Some(flight) = &self.shared.flight {
             flight.clear();
         }
@@ -684,7 +692,7 @@ impl Shared {
 
     /// Not presenting: between `set_presenting(false)` and `set_presenting(true)`.
     fn hidden(&self) -> bool {
-        lock(&self.presenting).policy.snapshot().hidden
+        lock(&self.presenting).snapshot().hidden
     }
 
     /// Hands a decoded frame to whichever present path this sink uses.
@@ -715,6 +723,21 @@ impl Shared {
     }
 }
 
+/// `QOS_CLASS_USER_INTERACTIVE` from `<sys/qos.h>`.
+const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+
+unsafe extern "C" {
+    /// `<pthread/qos.h>`: sets the calling thread's quality-of-service class.
+    fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+}
+
+/// Sets the calling thread to the class the system gives to drawing: the processor's work is
+/// scheduled at its caller's priority, and a frame is due on screen within milliseconds.
+fn interactive_qos() {
+    // SAFETY: changes only the calling thread; the class constant is from <sys/qos.h>.
+    unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
+}
+
 /// Locks without ever panicking: a poisoned lock still guards valid data here.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -731,7 +754,7 @@ struct Counters {
     skips: crate::skip::SkipCounters,
     /// [`SinkStats::max_claim_to_shown_us`].
     max_claim_to_shown_us: AtomicU64,
-    /// The same time for every frame shown: [`SinkStats::claim_shown_p50_us`] and `p90`.
+    /// The same time per one-second window: [`SinkStats::claim_shown_p50_us`] and `p90`.
     claim_to_shown: crate::latency::LatencyHistogram,
     dropped_superseded: AtomicU64,
     /// Decoded frames frame generation forgets when it hands presenting back (a frame or two
@@ -770,7 +793,8 @@ struct Counters {
 }
 
 impl Counters {
-    fn snapshot(&self) -> SinkStats {
+    /// The counters at `now_us` (µs since the sink's epoch), for the windowed percentiles.
+    fn snapshot(&self, now_us: u64) -> SinkStats {
         let dropped_waiting_idr = self.dropped_waiting_idr.load(Relaxed);
         let dropped_by_decoder = self.dropped_by_decoder.load(Relaxed);
         let skips = self.skips.snapshot();
@@ -790,8 +814,8 @@ impl Counters {
             dropped_no_drawable,
             skips,
             max_claim_to_shown_us: self.max_claim_to_shown_us.load(Relaxed),
-            claim_shown_p50_us: self.claim_to_shown.percentile_us(50),
-            claim_shown_p90_us: self.claim_to_shown.percentile_us(90),
+            claim_shown_p50_us: self.claim_to_shown.percentile_us(now_us, 50),
+            claim_shown_p90_us: self.claim_to_shown.percentile_us(now_us, 90),
             dropped_superseded,
             skipped_hidden: self.skipped_hidden.load(Relaxed),
             display_ticks: self.display_ticks.load(Relaxed),
@@ -976,27 +1000,21 @@ unsafe fn decoded(
     // kept once presenting has resumed. While hidden the frame is decoded, so later frames
     // still have their references, but not drawn: no drawable is taken. The newest one is
     // kept for the moment presenting resumes.
-    let mut frame = frame;
-    let (passed_over, evicted) = {
-        let mut presenting = lock(&shared.presenting);
-        let keepable = frame.is_some();
-        match presenting.policy.step(decoded_us, Event::Decoded { keepable }).decision {
-            Decision::Keep { replaced } => {
-                let evicted = std::mem::replace(&mut presenting.kept, frame.take());
-                debug_assert_eq!(replaced, evicted.is_some(), "the policy tracks the kept frame");
-                (Some(replaced), evicted)
+    // Bound first: the guard is released before a replaced kept frame is dropped below.
+    let decoded = lock(&shared.presenting).decoded(decoded_us, frame);
+    let frame = match decoded {
+        present::Decoded::Show(frame) => frame,
+        present::Decoded::Hidden {
+            passed_over,
+            evicted,
+        } => {
+            drop(evicted); // released outside the lock
+            if passed_over {
+                counters.skipped_hidden.fetch_add(1, Relaxed);
             }
-            Decision::PassOver => (Some(true), None),
-            _ => (None, None),
+            return;
         }
     };
-    drop(evicted); // released outside the lock
-    if let Some(passed_over) = passed_over {
-        if passed_over {
-            counters.skipped_hidden.fetch_add(1, Relaxed);
-        }
-        return;
-    }
     match frame {
         None => Counters::record(
             &counters.last_total_us,

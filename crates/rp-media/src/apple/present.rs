@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -39,7 +39,7 @@ use objc2_quartz_core::{
 
 use super::ledger::DrawableLedger;
 use super::policy::{Decision, Event, FrameId, Kind, PresentPolicy, Snapshot, Step, Us};
-use super::{Counters, Frame, FrameTimes, Shared, lock};
+use super::{Counters, Frame, FrameTimes, Shared, interactive_qos, lock};
 use crate::skip::Skip;
 use crate::color::YuvToRgb;
 use crate::{ColorSpace, Error, PixelFormat, Result, VideoFormat};
@@ -50,7 +50,8 @@ const MAX_DRAWABLES_ENV: &str = "RP_MEDIA_MAX_DRAWABLES";
 
 /// Present mode override, read once per sink; unset, or any other value, means
 /// [`default_present`]. `direct`: the decode callback draws, and a frame that finds every
-/// drawable claimed waits [`DRAWABLE_WAIT`] and is then dropped. `link`: a `CAMetalDisplayLink`
+/// drawable claimed is held until a drawable is shown or a newer frame replaces it (see
+/// `policy`). `link`: a `CAMetalDisplayLink`
 /// (macOS 14 / iOS 17) hands out the drawables.
 const PRESENT_ENV: &str = "RP_MEDIA_PRESENT";
 
@@ -87,10 +88,9 @@ const LINK_FPS_ENV: &str = "RP_MEDIA_LINK_FPS";
 /// How often the present thread looks up from its run loop to see whether the sink is gone.
 const LINK_POLL: Duration = Duration::from_millis(50);
 
-/// How long a decoded frame may wait for a drawable before it is dropped (default mode), and
-/// how often it looks.
-const DRAWABLE_WAIT: Duration = Duration::from_millis(4);
-const DRAWABLE_POLL: Duration = Duration::from_micros(250);
+/// The longest the present thread sleeps without a kick: a safety net only, every state
+/// change that gives it work wakes it.
+const PRESENT_IDLE: Duration = Duration::from_millis(100);
 
 /// How often the recovery probe tries a layer closed by a slow call ([`ledger::SLOW`]).
 const RECOVERY_PROBE: Duration = Duration::from_millis(500);
@@ -326,13 +326,59 @@ pub(super) struct Presenter {
     on_presented: Option<PresentedBlock>,
 }
 
-/// The present policy and the one frame its adapter keeps while the sink is hidden, under one
-/// lock: a decode callback that finds the sink hidden keeps its frame under the same lock
-/// `Visible` takes it out under, so no frame can be left behind once presenting resumes. A
-/// frame taken out is dropped after the lock is released.
+/// The present policy, the frame it holds for a drawable and the one frame kept while the sink
+/// is hidden, under one lock: a frame moves in or out of a slot under the same lock the policy
+/// decides under, so the slots always hold what the policy thinks they hold, and no frame can
+/// be left behind once presenting resumes. A frame taken out is dropped after the lock is
+/// released.
 pub(super) struct Presenting {
-    pub(super) policy: PresentPolicy,
-    pub(super) kept: Option<Frame>,
+    policy: PresentPolicy,
+    kept: Option<Frame>,
+    held: Option<Slot>,
+}
+
+/// What a decoded frame does ([`Presenting::decoded`]).
+pub(super) enum Decoded {
+    /// On to the present path (`None` without a presenter).
+    Show(Option<Frame>),
+    /// The sink is hidden: the frame was kept, or passed over (`skipped_hidden`) if
+    /// `passed_over`; `evicted` is a kept frame it replaced, to drop outside the lock.
+    Hidden {
+        passed_over: bool,
+        evicted: Option<Frame>,
+    },
+}
+
+/// A frame on its way to a drawable, as the policy knows it.
+pub(super) struct Slot {
+    id: FrameId,
+    kind: Kind,
+    frame: Frame,
+}
+
+/// What one event did to the frames the adapter holds. Every frame in it is the caller's, to
+/// draw or drop once the lock is released.
+pub(super) struct Applied {
+    pub(super) step: Step,
+    /// The frame to draw now ([`Decision::Draw`]).
+    draw: Option<Slot>,
+    /// The held frame the event ended, and why.
+    evicted: Option<(Slot, Skip)>,
+    /// The event's own frame when it was neither held nor drawn: given up, or not a frame
+    /// event.
+    hand: Option<Slot>,
+    /// [`Decision::ShowKept`]: the frame kept while hidden.
+    pub(super) show: Option<Frame>,
+    /// [`Decision::KeepHeld`]: a kept frame the held one replaced (`skipped_hidden`).
+    pub(super) passed_over: Option<Frame>,
+}
+
+impl Applied {
+    /// Why the held frame this event ended was given up, if it ended one. The frame itself is
+    /// dropped with `self`, outside the lock.
+    pub(super) fn evicted_reason(&self) -> Option<Skip> {
+        self.evicted.as_ref().map(|&(_, why)| why)
+    }
 }
 
 impl Presenting {
@@ -340,7 +386,89 @@ impl Presenting {
         Arc::new(Mutex::new(Self {
             policy: PresentPolicy::new(depth),
             kept: None,
+            held: None,
         }))
+    }
+
+    /// Steps the policy with `event` and moves the frames it decided about: `hand` is the
+    /// event's own frame, if it brings one.
+    pub(super) fn apply(&mut self, now: Us, event: Event, hand: Option<Slot>) -> Applied {
+        let step = self.policy.step(now, event);
+        let mut applied = Applied {
+            step,
+            draw: None,
+            evicted: None,
+            hand,
+            show: None,
+            passed_over: None,
+        };
+        if let Some((id, why)) = step.evicted {
+            debug_assert_eq!(self.held_id(), Some(id), "evicted the held frame");
+            applied.evicted = self.held.take().map(|slot| (slot, why));
+        }
+        match step.decision {
+            Decision::Wait => {
+                debug_assert!(self.held.is_none(), "one held frame");
+                self.held = applied.hand.take();
+            }
+            // `Asked` answers `Draw` for the frame its thread is already drawing.
+            Decision::Draw { id } if !matches!(event, Event::Asked { .. }) => {
+                applied.draw = if applied.hand.as_ref().is_some_and(|s| s.id == id) {
+                    applied.hand.take()
+                } else {
+                    debug_assert_eq!(self.held_id(), Some(id), "drew the held frame");
+                    self.held.take()
+                };
+            }
+            Decision::ShowKept => applied.show = self.kept.take(),
+            Decision::KeepHeld => {
+                if let Some(slot) = self.held.take() {
+                    applied.passed_over = self.kept.replace(slot.frame);
+                }
+            }
+            _ => {}
+        }
+        applied
+    }
+
+    /// A frame came out of the decoder at `now`: shown, or kept or passed over while hidden.
+    /// Asked under the lock `Visible` is sent under, so no frame is left kept once presenting
+    /// has resumed.
+    pub(super) fn decoded(&mut self, now: Us, frame: Option<Frame>) -> Decoded {
+        let keepable = frame.is_some();
+        match self.policy.step(now, Event::Decoded { keepable }).decision {
+            Decision::Keep { replaced } => {
+                let evicted = self.kept.replace(frame.expect("a keepable frame"));
+                debug_assert_eq!(replaced, evicted.is_some(), "the policy tracks the kept frame");
+                Decoded::Hidden {
+                    passed_over: replaced,
+                    evicted,
+                }
+            }
+            Decision::PassOver => Decoded::Hidden {
+                passed_over: true,
+                evicted: None,
+            },
+            _ => Decoded::Show(frame),
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> Snapshot {
+        self.policy.snapshot()
+    }
+
+    /// [`PresentPolicy::wake_at`].
+    fn wake_at(&self) -> Option<Us> {
+        self.policy.wake_at()
+    }
+
+    fn held_id(&self) -> Option<FrameId> {
+        self.held.as_ref().map(|slot| slot.id)
+    }
+
+    /// The frames in the slots, for the sink's teardown to drop outside the lock.
+    pub(super) fn take_frames(&mut self) -> (Option<Frame>, Option<Frame>) {
+        (self.kept.take(), self.held.take().map(|slot| slot.frame))
     }
 }
 
@@ -348,9 +476,11 @@ impl Presenting {
 pub(super) struct Flight {
     /// The layer, for taking drawables without the presenter lock.
     layer: Retained<CAMetalLayer>,
-    /// When frames draw, wait or are given up, and the frame kept while hidden. Shared with
+    /// When frames draw, are held or are given up, and the frames held and kept. Shared with
     /// [`Shared`], which keeps its own for a headless sink.
     presenting: Arc<Mutex<Presenting>>,
+    /// Wakes the present thread ([`run_present`]); waited on with `presenting`.
+    wake: Condvar,
     /// The next [`FrameId`].
     next_id: AtomicU64,
     /// A recovery probe thread is running.
@@ -459,6 +589,7 @@ impl Presenter {
         let flight = Arc::new(Flight {
             layer: layer.clone(),
             presenting: Presenting::new(max_drawables),
+            wake: Condvar::new(),
             next_id: AtomicU64::new(0),
             decoded_at: Default::default(),
             claimed_at: Default::default(),
@@ -850,13 +981,36 @@ impl Flight {
         f64::from_bits(self.shown_host.load(Relaxed))
     }
 
-    /// Feeds `event`, which happened at `now` (µs since the sink's epoch), to the policy.
+    /// Feeds `event`, which happened at `now` (µs since the sink's epoch), to the policy, with
+    /// the event's own frame if it brings one, and wakes the present thread when the policy
+    /// asks.
+    fn apply(&self, now: Us, event: Event, hand: Option<Slot>) -> Applied {
+        let applied = lock(&self.presenting).apply(now, event, hand);
+        if applied.step.kick {
+            self.wake.notify_one();
+        }
+        applied
+    }
+
+    /// [`Flight::apply`] for an event that brings no frame and hands none out (`Configure`,
+    /// `Shown`, `Probed`, `Asked`).
     pub(super) fn step(&self, now: Us, event: Event) -> Step {
-        lock(&self.presenting).policy.step(now, event)
+        let applied = self.apply(now, event, None);
+        debug_assert!(
+            applied.draw.is_none() && applied.evicted.is_none(),
+            "{event:?} moved a frame"
+        );
+        applied.step
+    }
+
+    /// Wakes the present thread to see that the sink is going away.
+    pub(super) fn wake_all(&self) {
+        let _held = lock(&self.presenting);
+        self.wake.notify_all();
     }
 
     pub(super) fn snapshot(&self) -> Snapshot {
-        lock(&self.presenting).policy.snapshot()
+        lock(&self.presenting).snapshot()
     }
 
     fn next_id(&self) -> FrameId {
@@ -941,7 +1095,7 @@ impl Flight {
         if let Decision::Skip(why) = step.decision {
             shared.counters.skips.add(why);
         }
-        drawable.filter(|_| step.decision == Decision::Draw)
+        drawable.filter(|_| step.decision == Decision::Draw { id })
     }
 
     /// Ends the recovery probe (teardown).
@@ -950,18 +1104,18 @@ impl Flight {
     }
 }
 
-/// Decode callback, `direct` mode: present `frame` now if a drawable is free. If none is, it
-/// waits a few milliseconds and then drops the frame.
+/// Decode callback, `direct` mode: present `frame` now if a drawable is free, or leave it held
+/// for the present thread to draw when one is. The callback never waits for a drawable.
 pub(super) fn on_frame(shared: &Shared, frame: Frame) {
-    on_frame_within(shared, frame, true, DRAWABLE_WAIT, 0);
+    on_frame_within(shared, frame, true, Duration::ZERO, 0);
 }
 
-/// [`on_frame`] for a caller that chooses how long the frame may wait for a drawable and how
-/// many it may claim beyond the usual limit (see [`DrawableLedger::claim`]). False when the
-/// frame was not drawn. `real`: a decoded frame of the stream, not one made by frame
-/// generation; a generated frame that is given up counts as [`Skip::GeneratedLate`], never as a
-/// drop. The policy decides; this thread executes: it polls every [`DRAWABLE_POLL`] while the
-/// frame waits.
+/// [`on_frame`] for a caller that says how long a generated frame may be held and how many
+/// drawables the frame may claim beyond the usual limit (see [`DrawableLedger::claim`]).
+/// `real`: a decoded frame of the stream, not one made by frame generation; a generated frame
+/// that is given up counts as [`Skip::GeneratedLate`], never as a drop, and a real one is
+/// held without a deadline (`wait` is ignored). False when the frame was given up before this
+/// returned; a held frame's end is counted where it happens.
 pub(super) fn on_frame_within(
     shared: &Shared,
     frame: Frame,
@@ -975,44 +1129,112 @@ pub(super) fn on_frame_within(
     let id = flight.next_id();
     let kind = if real { Kind::Real } else { Kind::Generated };
     let hold_us = u32::try_from(wait.as_micros()).unwrap_or(u32::MAX);
-    let frame_event = Event::Frame {
+    let event = Event::Frame {
         id,
         kind,
         hold_us,
         extra,
     };
-    let mut step = flight.step(shared.us(Instant::now()), frame_event);
-    while step.decision == Decision::Wait {
-        std::thread::sleep(DRAWABLE_POLL);
-        step = flight.step(shared.us(Instant::now()), Event::Poll { id });
-    }
-    match step.decision {
-        Decision::Draw => draw_claimed(shared, flight, &frame, id),
-        Decision::Skip(why) => {
-            Flight::probe_if(step, shared);
-            let waited = frame.queued.elapsed().as_micros() as u64;
-            shared
-                .counters
-                .max_drawable_wait_us
-                .fetch_max(waited, Relaxed);
-            shared.counters.skips.add(why);
-            false
+    let hand = Slot { id, kind, frame };
+    let applied = flight.apply(shared.us(Instant::now()), event, Some(hand));
+    settle(shared, flight, applied, Some(id))
+}
+
+/// Body of the present thread (`direct` mode): see [`Flight::run_present`].
+pub(super) fn run_present(shared: &Weak<Shared>, flight: &Flight) {
+    flight.run_present(shared);
+}
+
+impl Flight {
+    /// Draws the frame the policy holds once a drawable is shown, and gives it up when its
+    /// time is out. Sleeps on [`Flight::wake`] until a kick or the policy's `wake_at`, and
+    /// ends once the sink raises `present_stop`.
+    fn run_present(&self, shared: &Weak<Shared>) {
+        interactive_qos();
+        let mut presenting = lock(&self.presenting);
+        loop {
+            let Some(strong) = shared.upgrade() else {
+                return;
+            };
+            if strong.present_stop.load(Relaxed) {
+                return;
+            }
+            let now = strong.us(Instant::now());
+            let applied = presenting.apply(now, Event::Poll, None);
+            if applied.draw.is_some() || applied.evicted.is_some() {
+                drop(presenting);
+                // A panic must not end the thread: held frames would never be drawn again. A
+                // draw that unwound has already ended its frame (`Unwound`).
+                let settled =
+                    catch_unwind(AssertUnwindSafe(|| settle(&strong, self, applied, None)));
+                if settled.is_err() {
+                    eprintln!("rp-media: the present thread caught a panic and goes on");
+                }
+                drop(strong);
+                presenting = lock(&self.presenting);
+                continue;
+            }
+            let wait = presenting.wake_at().map_or(PRESENT_IDLE, |at| {
+                Duration::from_micros(at.saturating_sub(now)).min(PRESENT_IDLE)
+            });
+            drop(strong);
+            presenting = self
+                .wake
+                .wait_timeout(presenting, wait)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
         }
-        // Frame and Poll answer only Draw, Wait or Skip.
-        Decision::Idle
-        | Decision::Wait
-        | Decision::Show
-        | Decision::Keep { .. }
-        | Decision::PassOver
-        | Decision::ShowKept => false,
     }
 }
 
-/// Draws frame `id`, which holds a drawable claim; the policy gives the claim back if nothing
-/// was presented. The drawable is taken first and the presenter lock only for the draw itself.
-fn draw_claimed(shared: &Shared, flight: &Flight, frame: &Frame, id: FrameId) -> bool {
+/// Does what `applied` leaves to this thread, outside the lock: counts the frames it gave up
+/// and draws while the policy hands frames on. `own`: the event's frame, if it brought one.
+/// False when `own` was given up here.
+fn settle(shared: &Shared, flight: &Flight, applied: Applied, own: Option<FrameId>) -> bool {
+    let Applied {
+        step,
+        draw,
+        evicted,
+        hand,
+        ..
+    } = applied;
+    Flight::probe_if(step, shared);
+    if let Some((slot, why)) = evicted {
+        give_up(shared, &slot.frame, why);
+    }
+    let mut alive = true;
+    if let (Decision::Skip(why), Some(slot)) = (step.decision, &hand) {
+        give_up(shared, &slot.frame, why);
+        alive = false;
+    }
+    drop(hand);
+    let mut next = draw;
+    while let Some(slot) = next {
+        let mine = Some(slot.id) == own;
+        let (drawn, then) = draw_slot(shared, flight, slot);
+        alive &= drawn || !mine;
+        next = then;
+    }
+    alive
+}
+
+/// Counts `frame` as given up for `why`.
+fn give_up(shared: &Shared, frame: &Frame, why: Skip) {
+    let waited = frame.queued.elapsed().as_micros() as u64;
+    shared
+        .counters
+        .max_drawable_wait_us
+        .fetch_max(waited, Relaxed);
+    shared.counters.skips.add(why);
+}
+
+/// Draws the frame in `slot`, which holds a drawable claim; the policy gives the claim back if
+/// nothing was presented. The drawable is taken first and the presenter lock only for the draw
+/// itself. Returns whether it was presented, and the held frame the policy hands on next.
+fn draw_slot(shared: &Shared, flight: &Flight, slot: Slot) -> (bool, Option<Slot>) {
+    let Slot { id, kind, frame } = slot;
     let unwound = Unwound {
-        presenting: &flight.presenting,
+        flight,
         epoch: shared.epoch,
         id,
     };
@@ -1027,30 +1249,41 @@ fn draw_claimed(shared: &Shared, flight: &Flight, frame: &Frame, id: FrameId) ->
             presenter.render(&drawable, &frame.image, frame.times, claimed_us, shared)
         })())
     });
+    std::mem::forget(unwound); // the frame ends below, or ended in `next_drawable`
     let Some(rendered) = rendered else {
-        return false; // given up and counted by `next_drawable`
+        return (false, None); // given up and counted by `next_drawable`
     };
+    let drawn = rendered.is_ok();
     let event = match rendered {
         Ok(()) => Event::Drawn { id },
         Err(why) => Event::Refused { id, why },
     };
-    std::mem::forget(unwound); // the event below ends the frame
-    match flight.step(shared.us(Instant::now()), event).decision {
-        Decision::Skip(why) => {
-            shared.counters.skips.add(why);
-            false
-        }
-        _ => true,
+    if drawn && kind == Kind::Generated {
+        shared.counters.generated.fetch_add(1, Relaxed);
     }
+    let Applied {
+        step,
+        draw,
+        evicted,
+        ..
+    } = flight.apply(shared.us(Instant::now()), event, None);
+    Flight::probe_if(step, shared);
+    if let Some((slot, why)) = evicted {
+        give_up(shared, &slot.frame, why);
+    }
+    if let Decision::Skip(why) = step.decision {
+        give_up(shared, &frame, why);
+    }
+    (drawn, draw)
 }
 
 /// Ends a claimed frame whose draw unwound (a panic in `nextDrawable` or `render`, which the
-/// callers catch) before it was drawn or refused: without it the frame stays pending in the
-/// policy and holds its drawable claim for good. Not counted as a skip: the panic lost it.
-/// After a skip at `Asked` the frame is already gone and this changes nothing.
-/// It knows only the policy's lock and the sink's epoch.
+/// callers catch) before it was drawn or refused: without it the frame stays in the policy's
+/// `drawing` latch, holds its drawable claim for good, and nothing is drawn again. Not counted
+/// as a skip: the panic lost it. It knows only the flight (the policy's lock and the present
+/// thread's wake) and the sink's epoch.
 struct Unwound<'a> {
-    presenting: &'a Mutex<Presenting>,
+    flight: &'a Flight,
     epoch: Instant,
     id: FrameId,
 }
@@ -1062,7 +1295,9 @@ impl Drop for Unwound<'_> {
             why: Skip::Commands,
         };
         let now = Instant::now().saturating_duration_since(self.epoch);
-        lock(self.presenting).policy.step(now.as_micros() as u64, event);
+        // `Refused` hands no frame out; a held frame is left to the present thread, which the
+        // policy's kick wakes.
+        drop(self.flight.apply(now.as_micros() as u64, event, None));
     }
 }
 
@@ -1103,7 +1338,7 @@ fn presented_handler(flight: &Arc<Flight>, shared: &Shared) -> PresentedBlock {
                 if claimed_us != 0 {
                     let took_us = now_us.saturating_sub(claimed_us);
                     counters.max_claim_to_shown_us.fetch_max(took_us, Relaxed);
-                    counters.claim_to_shown.record(took_us);
+                    counters.claim_to_shown.record(now_us, took_us);
                 }
                 // Map it onto our clock through "now" on both; it may lie slightly in the future.
                 let ago_us = ((CACurrentMediaTime() - shown_at) * 1e6) as i64;
@@ -1461,6 +1696,7 @@ mod tests {
         Flight {
             layer: CAMetalLayer::new(),
             presenting: Presenting::new(drawables),
+            wake: Condvar::new(),
             next_id: AtomicU64::new(0),
             decoded_at: Default::default(),
             claimed_at: Default::default(),
@@ -1476,10 +1712,10 @@ mod tests {
         let frame = Event::Frame {
             id,
             kind: Kind::Real,
-            hold_us: 4_000,
+            hold_us: 0,
             extra: 0,
         };
-        assert_eq!(f.step(0, frame).decision, Decision::Draw);
+        assert_eq!(lock(&f.presenting).policy.step(0, frame).decision, Decision::Draw { id });
         let asked = f.step(
             0,
             Event::Asked {
@@ -1532,6 +1768,53 @@ mod tests {
         assert_eq!(Arc::strong_count(&f), 1, "and released the flight");
     }
 
+    /// The present thread's wake: from `notify_one` on the flight's condvar (as the presented
+    /// handler's `Shown` does) to the waiting thread, at user-interactive QoS, running again with
+    /// the policy's lock. The spec's bar: a median over about 1 ms would argue for drawing in
+    /// the presented handler instead. Run it by name on an idle machine:
+    /// `cargo test -p rp-media --release present_wake_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a benchmark: run it by name on an idle machine"]
+    fn present_wake_cost() {
+        let f = Arc::new(flight(3));
+        let rounds = 2_000;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sent = Arc::new(Mutex::new(None::<Instant>));
+        let (waiter, sent_w) = (Arc::clone(&f), Arc::clone(&sent));
+        let thread = std::thread::spawn(move || {
+            interactive_qos();
+            let mut guard = lock(&waiter.presenting);
+            for _ in 0..rounds {
+                loop {
+                    if let Some(at) = lock(&sent_w).take() {
+                        tx.send(at.elapsed()).unwrap();
+                        break;
+                    }
+                    guard = waiter.wake.wait(guard).unwrap();
+                }
+            }
+        });
+        let mut took = Vec::with_capacity(rounds);
+        for _ in 0..rounds {
+            std::thread::sleep(Duration::from_millis(2)); // let the waiter go back to sleep
+            let _held = lock(&f.presenting);
+            *lock(&sent) = Some(Instant::now());
+            f.wake.notify_one();
+            drop(_held);
+            took.push(rx.recv().unwrap());
+        }
+        thread.join().unwrap();
+        took.sort();
+        let at = |q: usize| took[(took.len() - 1) * q / 100].as_micros();
+        println!(
+            "present thread wake: p50 {} us, p90 {} us, p99 {} us, max {} us over {rounds}",
+            at(50),
+            at(90),
+            at(99),
+            at(100)
+        );
+    }
+
     /// The policy's lock, uncontended: one frame's events (Frame, Asked, Drawn, Shown), each
     /// taking the mutex once as the adapter does. Run it by name:
     /// `cargo test -p rp-media --release policy_lock_cost -- --ignored --nocapture`.
@@ -1546,11 +1829,11 @@ mod tests {
             let frame = Event::Frame {
                 id,
                 kind: Kind::Real,
-                hold_us: 4_000,
+                hold_us: 0,
                 extra: 0,
             };
             let now = start.elapsed().as_micros() as u64;
-            assert_eq!(f.step(now, frame).decision, Decision::Draw);
+            assert_eq!(lock(&f.presenting).policy.step(now, frame).decision, Decision::Draw { id });
             f.step(
                 now,
                 Event::Asked {

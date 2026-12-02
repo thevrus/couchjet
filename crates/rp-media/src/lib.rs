@@ -303,9 +303,11 @@ pub struct SinkStats {
     /// reporting it shown, in microseconds (Apple; 0 elsewhere). A running maximum like
     /// `max_drawable_wait_us`: `since` keeps the current value.
     pub max_claim_to_shown_us: u64,
-    /// Median and 90th percentile of the same time over every presented frame since the sink
-    /// started, in microseconds, to about 1 ms (Apple; 0 elsewhere). Cumulative: `since`
-    /// keeps the current values.
+    /// Median and 90th percentile of the same time over the frames shown in the last whole
+    /// second on the sink's clock (or in the current second while no whole one has any), in
+    /// microseconds, to about 1 ms (Apple; 0 elsewhere). Windowed, not cumulative: a bad
+    /// stretch shows in the next report and leaves a second later. The window is not aligned
+    /// with the report's own interval. `since` keeps the current values.
     pub claim_shown_p50_us: u64,
     pub claim_shown_p90_us: u64,
     /// Tries by the stuck-layer recovery probe to get a drawable. After a `nextDrawable` call
