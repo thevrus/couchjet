@@ -27,10 +27,12 @@ Couchjet streams your own PS5 or PS4 over your home Wi-Fi.
 
 ## Why Couchjet
 
-**GTA 6 at 60 fps on your Mac.** Big games like Grand Theft Auto VI run at 30 frames a second
-on the console. Turn on Smoother motion and your M-series Mac draws a new frame between every two
-the console sends, so camera pans and fast action look twice as fluid. It holds back at scene
-cuts and on menus, and steps aside when a game already runs at 60.
+**GTA 6 at 60 fps.** Big games like Grand Theft Auto VI run at 30 frames a second on the
+console. Turn on Smoother motion and your Mac or iPad draws a new frame between every two the
+console sends, so camera pans and fast action look smoother. It holds back at scene cuts and on
+menus, and steps aside when a game already runs at 60. It needs Apple's built-in frame
+interpolation (macOS or iPadOS 26; the switch shows only where it's supported), a 60 Hz or faster
+screen, and HDR off. It's *new* on Android.
 
 **Fast, because it's written in Rust.** No web layers, no garbage-collector pauses, no extra
 copies of the picture. On Mac a frame reaches the screen in under 5 ms, and our 60 fps test
@@ -82,7 +84,8 @@ account with us, and anyone can read the code.
   restarts for a moment)
 - **Smoother motion (frame generation):** turns 30 fps games into smooth 60 fps by generating the
   frames in between, leaving real 60 fps games untouched (Mac and iPad; *new* on Android). It
-  adds a little delay, so leave it off for fast competitive games
+  works on 1080p SDR, so turn HDR off, and it adds a little delay, so leave it off for fast
+  competitive games
 - Sharper Picture, Smoother Skies and Shadows (no color banding), Crisper Color Edges and
   cleaner upscaling, each a switch in Settings
 - Drops quality on a weak network instead of freezing, and reconnects a dropped link on its own

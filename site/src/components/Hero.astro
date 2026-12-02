@@ -1,4 +1,5 @@
 ---
+import { ArrowUpRight } from "@lucide/astro";
 import { Image } from "astro:assets";
 import poster from "../assets/poster.jpg";
 import DownloadMenu from "./DownloadMenu.astro";
@@ -33,7 +34,7 @@ import RefractFilter from "./RefractFilter.astro";
     <div class="wrap flex flex-col items-center text-center">
       <a href="/guides/help-test-couchjet-beta" class="beta-pill mb-5">
         <span>Couchjet is in beta. Help us test it</span>
-        <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 14L14 6M7.5 6H14v6.5" /></svg>
+        <ArrowUpRight size={15} stroke-width={2.25} aria-hidden="true" />
       </a>
       <h1 class="max-w-[14ch] font-display text-balance text-display font-semibold tracking-display text-white">
         Remote Play, done properly.
