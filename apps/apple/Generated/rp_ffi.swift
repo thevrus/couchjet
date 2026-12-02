@@ -2510,6 +2510,12 @@ public enum EngineEvent: Equatable, Hashable {
      * `Connecting` follows.
      */
     case findingPath
+    /**
+     * Over the internet, third: the path the game will take. `same_network`: the console
+     * answered on its home-network address, so the game stays on this network.
+     */
+    case pathFound(sameNetwork: Bool
+    )
     case connecting
     /**
      * `hdr`: the console streams HDR (H.265 HDR10).
@@ -2576,32 +2582,35 @@ public struct FfiConverterTypeEngineEvent: FfiConverterRustBuffer {
         
         case 3: return .findingPath
         
-        case 4: return .connecting
-        
-        case 5: return .streaming(width: try FfiConverterUInt32.read(from: &buf), height: try FfiConverterUInt32.read(from: &buf), hevc: try FfiConverterBool.read(from: &buf), hdr: try FfiConverterBool.read(from: &buf)
+        case 4: return .pathFound(sameNetwork: try FfiConverterBool.read(from: &buf)
         )
         
-        case 6: return .reconnecting
+        case 5: return .connecting
         
-        case 7: return .passcodeNeeded(wrong: try FfiConverterBool.read(from: &buf)
+        case 6: return .streaming(width: try FfiConverterUInt32.read(from: &buf), height: try FfiConverterUInt32.read(from: &buf), hevc: try FfiConverterBool.read(from: &buf), hdr: try FfiConverterBool.read(from: &buf)
         )
         
-        case 8: return .stats(stats: try FfiConverterTypeEngineStats.read(from: &buf)
+        case 7: return .reconnecting
+        
+        case 8: return .passcodeNeeded(wrong: try FfiConverterBool.read(from: &buf)
         )
         
-        case 9: return .netCheck(check: try FfiConverterTypeEngineNetCheck.read(from: &buf)
+        case 9: return .stats(stats: try FfiConverterTypeEngineStats.read(from: &buf)
         )
         
-        case 10: return .rumble(low: try FfiConverterFloat.read(from: &buf), high: try FfiConverterFloat.read(from: &buf)
+        case 10: return .netCheck(check: try FfiConverterTypeEngineNetCheck.read(from: &buf)
         )
         
-        case 11: return .triggers(left: try FfiConverterTypeEngineTrigger.read(from: &buf), right: try FfiConverterTypeEngineTrigger.read(from: &buf)
+        case 11: return .rumble(low: try FfiConverterFloat.read(from: &buf), high: try FfiConverterFloat.read(from: &buf)
         )
         
-        case 12: return .diagnostics(lines: try FfiConverterSequenceString.read(from: &buf)
+        case 12: return .triggers(left: try FfiConverterTypeEngineTrigger.read(from: &buf), right: try FfiConverterTypeEngineTrigger.read(from: &buf)
         )
         
-        case 13: return .ended(failure: try FfiConverterOptionTypeEngineFailure.read(from: &buf)
+        case 13: return .diagnostics(lines: try FfiConverterSequenceString.read(from: &buf)
+        )
+        
+        case 14: return .ended(failure: try FfiConverterOptionTypeEngineFailure.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -2624,12 +2633,17 @@ public struct FfiConverterTypeEngineEvent: FfiConverterRustBuffer {
             writeInt(&buf, Int32(3))
         
         
-        case .connecting:
+        case let .pathFound(sameNetwork):
             writeInt(&buf, Int32(4))
+            FfiConverterBool.write(sameNetwork, into: &buf)
+            
+        
+        case .connecting:
+            writeInt(&buf, Int32(5))
         
         
         case let .streaming(width,height,hevc,hdr):
-            writeInt(&buf, Int32(5))
+            writeInt(&buf, Int32(6))
             FfiConverterUInt32.write(width, into: &buf)
             FfiConverterUInt32.write(height, into: &buf)
             FfiConverterBool.write(hevc, into: &buf)
@@ -2637,43 +2651,43 @@ public struct FfiConverterTypeEngineEvent: FfiConverterRustBuffer {
             
         
         case .reconnecting:
-            writeInt(&buf, Int32(6))
+            writeInt(&buf, Int32(7))
         
         
         case let .passcodeNeeded(wrong):
-            writeInt(&buf, Int32(7))
+            writeInt(&buf, Int32(8))
             FfiConverterBool.write(wrong, into: &buf)
             
         
         case let .stats(stats):
-            writeInt(&buf, Int32(8))
+            writeInt(&buf, Int32(9))
             FfiConverterTypeEngineStats.write(stats, into: &buf)
             
         
         case let .netCheck(check):
-            writeInt(&buf, Int32(9))
+            writeInt(&buf, Int32(10))
             FfiConverterTypeEngineNetCheck.write(check, into: &buf)
             
         
         case let .rumble(low,high):
-            writeInt(&buf, Int32(10))
+            writeInt(&buf, Int32(11))
             FfiConverterFloat.write(low, into: &buf)
             FfiConverterFloat.write(high, into: &buf)
             
         
         case let .triggers(left,right):
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(12))
             FfiConverterTypeEngineTrigger.write(left, into: &buf)
             FfiConverterTypeEngineTrigger.write(right, into: &buf)
             
         
         case let .diagnostics(lines):
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(13))
             FfiConverterSequenceString.write(lines, into: &buf)
             
         
         case let .ended(failure):
-            writeInt(&buf, Int32(13))
+            writeInt(&buf, Int32(14))
             FfiConverterOptionTypeEngineFailure.write(failure, into: &buf)
             
         }

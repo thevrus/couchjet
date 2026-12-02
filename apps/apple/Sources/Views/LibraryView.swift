@@ -281,6 +281,9 @@ struct ConsoleActions: View {
         if showsSetUp {
             Button(console.isPaired ? "Set Up Again…" : "Set Up…") { library.pairingTarget = console }
         }
+        if library.canPlayOverInternet(console) {
+            Button("Play Over the Internet") { library.requestPlayOverInternet(console.id) }
+        }
         if showsSetUp { Divider() }
         // Only the list entry; setup stays, and the console comes back if it answers a search.
         Button("Remove from List", role: .destructive) { library.remove(console.id) }

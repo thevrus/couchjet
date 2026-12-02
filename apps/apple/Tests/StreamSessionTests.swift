@@ -269,6 +269,15 @@ struct InternetPlayTests {
         #expect(await LANEngine.route(for: home, hasKeys: false) { false } == .none)
     }
 
+    /// Play Over the Internet: from home, through the account, without asking this network first.
+    /// Only a console the account knows can go that way.
+    @Test func playOverInternetUsesTheAccountEvenAtHome() async {
+        var here = home
+        here.internet = atHome
+        #expect(await LANEngine.route(for: here, hasKeys: true, overInternet: true) { true } == .internet("duid-1"))
+        #expect(await LANEngine.route(for: home, hasKeys: true, overInternet: true) { true } == .thisNetwork)
+    }
+
     /// Names are all that tie a console here to one on the account. Two of a name on either
     /// side can't be told apart, so the account's consoles are listed on their own instead.
     @Test func consolesThatShareANameAreNotMatchedToTheAccount() async {

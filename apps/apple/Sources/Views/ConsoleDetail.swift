@@ -266,6 +266,9 @@ private struct ActionsSheet: View {
                 .font(.title2.weight(.bold))
                 .lineLimit(2)
             VStack(spacing: 10) {
+                if library.canPlayOverInternet(console) {
+                    choice("Play Over the Internet", id: "internet") { library.requestPlayOverInternet(console.id) }
+                }
                 if console.isPaired {
                     choice("Set Up Again…", id: "setUp", isDefault: true) { library.pairingTarget = console }
                 }

@@ -73,7 +73,7 @@ mod mac {
         eprintln!("finding a path to the console");
         let punched = remote.punch(&interrupt::HIT).map_err(hint)?;
         let secret = remote.regist_secret();
-        eprintln!("path found; connecting");
+        eprintln!("path found ({}); connecting", if punched.same_network { "home network" } else { "over the internet" });
         Ok(RemoteLink {
             ctrl: punched.socket,
             peer: punched.peer,

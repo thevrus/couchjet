@@ -149,6 +149,9 @@ pub enum EngineEvent {
     /// Over the internet, second: the console joined; a direct connection to it is being made.
     /// `Connecting` follows.
     FindingPath,
+    /// Over the internet, third: the path the game will take. `same_network`: the console
+    /// answered on its home-network address, so the game stays on this network.
+    PathFound { same_network: bool },
     Connecting,
     /// `hdr`: the console streams HDR (H.265 HDR10).
     Streaming { width: u32, height: u32, hevc: bool, hdr: bool },
@@ -360,7 +363,9 @@ impl EngineStream {
             .spawn(move || {
                 events.on_event(EngineEvent::AskingPsn);
                 let finding = events.clone();
-                match remote::link(&config.console_id, &filled.stop, &|| finding.on_event(EngineEvent::FindingPath)) {
+                let found = events.clone();
+                let path_found = move |same_network| found.on_event(EngineEvent::PathFound { same_network });
+                match remote::link(&config.console_id, &filled.stop, &|| finding.on_event(EngineEvent::FindingPath), &path_found) {
                     // The keys are the console's to hand out in the session.
                     Ok(link) if !filled.stop.load(Ordering::SeqCst) => match picture.config(IpAddr::V4(*link.peer.ip()), [0; 16], [0; 16]) {
                         Ok(cfg) => {

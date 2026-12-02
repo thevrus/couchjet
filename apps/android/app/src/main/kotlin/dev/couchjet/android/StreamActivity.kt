@@ -562,6 +562,8 @@ class StreamActivity : ComponentActivity() {
             // Over the internet: PSN is asked for the console, then a way to it is found.
             EngineEvent.AskingPsn -> phase = Phase.Connecting(waking = false, resting = false, reaching = Reaching.AskingPsn)
             EngineEvent.FindingPath -> phase = Phase.Connecting(waking = false, resting = false, reaching = Reaching.FindingPath)
+            // The route isn't shown on Android yet; the report keeps it.
+            is EngineEvent.PathFound -> {}
         }
     }
 

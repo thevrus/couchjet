@@ -244,7 +244,12 @@ fn opening(stop: &AtomicBool) -> Option<std::sync::MutexGuard<'static, ()>> {
 /// within a fraction of a second; only a request already on its way to PSN is waited for.
 /// However this returns, the PSN session is left on Sony's side unless it is handed back inside
 /// the link: rp-psn's `Remote` leaves when dropped, and every early return here drops it.
-pub(crate) fn link(id: &str, stop: &AtomicBool, finding_path: &dyn Fn()) -> Result<RemoteLink, Option<EngineFailure>> {
+pub(crate) fn link(
+    id: &str,
+    stop: &AtomicBool,
+    finding_path: &dyn Fn(),
+    path_found: &dyn Fn(bool),
+) -> Result<RemoteLink, Option<EngineFailure>> {
     let stopped = || stop.load(Ordering::SeqCst);
     let consoles = account().consoles().map_err(|e| failure(&e, Stage::Account))?;
     let console = pick(&consoles, id)?;
@@ -263,6 +268,7 @@ pub(crate) fn link(id: &str, stop: &AtomicBool, finding_path: &dyn Fn()) -> Resu
     }
     finding_path();
     let punched = remote.punch(stop).map_err(|e| (!stopped()).then(|| failure(&e, Stage::Path)))?;
+    path_found(punched.same_network);
     let secret = remote.regist_secret();
     // The play session owns the PSN session from here: it is left when play drops this.
     let mut held = Held { remote, _open: open };

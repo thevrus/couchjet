@@ -428,6 +428,27 @@ final class Library {
         return candidates.count == 1 ? candidates[0] : nil
     }
 
+    /// Offered when the console plays on this network but the account can also reach it:
+    /// a way to try the internet path from home.
+    func canPlayOverInternet(_ console: Console) -> Bool {
+        console.internetID != nil && !console.playsOverInternet && console.internet?.remotePlay != false
+    }
+
+    /// The next game on this console goes through PlayStation Network. Taken by the game's window.
+    private(set) var internetRequest: Console.ID?
+
+    func requestPlayOverInternet(_ id: Console.ID) {
+        guard let c = console(id), canPlayOverInternet(c) else { return }
+        internetRequest = id
+        requestPlay(id)
+    }
+
+    /// Whether the game starting for `id` was asked to go over the internet; asks only once.
+    func takeInternetRequest(_ id: Console.ID) -> Bool {
+        defer { internetRequest = nil }
+        return internetRequest == id
+    }
+
     /// One entry point for the PS button and Shortcuts. Unpaired consoles go to setup instead.
     @discardableResult
     func requestPlay(_ id: Console.ID) -> Bool {
@@ -441,7 +462,7 @@ final class Library {
         // Nothing to start until Remote Play is turned on at the console; its page says so.
         if c.remotePlayIsOff { return false }
         // Over the internet needs no setup here: the account vouches for this device.
-        guard c.isPaired || c.playsOverInternet else {
+        guard c.isPaired || c.playsOverInternet || internetRequest == id else {
             pairingTarget = c
             return true
         }
@@ -586,6 +607,8 @@ final class StreamSession {
 
     /// Set while the console is being reached over the internet; nil from `.connecting` on.
     private(set) var reaching: Reaching?
+    /// How this game reaches the console, once known: nil until it connects.
+    private(set) var route: PlayRoute?
     /// The session failed because PlayStation Network wants a new sign-in: the failure screen
     /// offers it in place of Try Again.
     private(set) var needsSignIn = false
@@ -708,6 +731,7 @@ final class StreamSession {
     }
 
     private func consume(_ console: Console, options: StreamOptions, library: Library) async {
+        route = nil
         defer {
             passcode = nil
             reaching = nil
@@ -722,10 +746,14 @@ final class StreamSession {
                 case .waking: phase = .waking
                 case .askingPSN:
                     reaching = .askingPSN
+                    route = nil
                     phase = .connecting
                 case .findingPath: reaching = .findingPath
+                case .pathFound(let sameNetwork): route = sameNetwork ? .homeNetworkThroughPSN : .internet
                 case .connecting:
                     if phase == .waking { library.update(console.id) { $0.state = .ready } }
+                    // On this network the engine says nothing before connecting.
+                    if reaching == nil, route == nil { route = .homeNetwork }
                     reaching = nil
                     phase = .connecting
                 case .streaming:

@@ -335,6 +335,9 @@ struct StreamOptions: Sendable, Equatable {
     /// Game sound from the first packet; changes later go through `setGameSound`.
     var soundMuted = false
     var soundVolume: Float = 1
+    /// Play Over the Internet: through PlayStation Network even when the console is on this
+    /// network. It still stays on this network if the console answers there (`PlayRoute`).
+    var overInternet = false
 }
 
 /// DualSense adaptive-trigger effect sent by the game. Positions and strengths are 0...1.
@@ -349,6 +352,26 @@ enum TriggerEffect: Sendable, Equatable {
     case vibrationZones(amplitudes: [Float], frequency: Float)
 }
 
+/// How a game reaches the console, said in the game's bar and its details.
+enum PlayRoute: Equatable, Sendable {
+    /// Found on this network and played on it.
+    case homeNetwork
+    /// Started through PlayStation Network, and the console was on this network all along.
+    case homeNetworkThroughPSN
+    /// Through PlayStation Network, across the internet.
+    case internet
+
+    var title: String {
+        switch self {
+        case .homeNetwork: "Home network"
+        case .homeNetworkThroughPSN: "Home network, through PSN"
+        case .internet: "Internet, through PSN"
+        }
+    }
+
+    var symbol: String { self == .internet ? "globe" : "house" }
+}
+
 enum SessionEvent: Sendable {
     case waking
     /// Over the internet, first: PlayStation Network is asked for the console.
@@ -356,6 +379,9 @@ enum SessionEvent: Sendable {
     /// Over the internet, second: the console answered and a direct connection is being made.
     /// `.connecting` follows.
     case findingPath
+    /// Over the internet, third: the way the game will go. `sameNetwork`: the console answered
+    /// on its home-network address, so the game stays on this network after all.
+    case pathFound(sameNetwork: Bool)
     case connecting
     case streaming
     /// The picture's size and codec, sent along with `.streaming`.

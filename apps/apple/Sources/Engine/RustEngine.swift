@@ -358,6 +358,7 @@ private final class EventRelay: EngineEvents, Sendable {
         case .waking: continuation.yield(.waking)
         case .askingPsn: continuation.yield(.askingPSN)
         case .findingPath: continuation.yield(.findingPath)
+        case let .pathFound(sameNetwork): continuation.yield(.pathFound(sameNetwork: sameNetwork))
         case .connecting: continuation.yield(.connecting)
         case let .streaming(width, height, hevc, hdr):
             continuation.yield(.format(VideoFormat(width: Int(width), height: Int(height), hevc: hevc, hdr: hdr)))
@@ -405,6 +406,7 @@ private final class EventRelay: EngineEvents, Sendable {
             case .waking: log.note("waking the console", for: id)
             case .askingPsn: log.note("asking PlayStation Network", for: id)
             case .findingPath: log.note("finding a path", for: id)
+            case let .pathFound(sameNetwork): log.note(sameNetwork ? "path found on the home network" : "path found over the internet", for: id)
             case .connecting: log.note("connecting", for: id)
             case let .streaming(width, height, hevc, hdr):
                 let format = VideoFormat(width: Int(width), height: Int(height), hevc: hevc, hdr: hdr)

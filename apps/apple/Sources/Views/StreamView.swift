@@ -55,6 +55,8 @@ struct StreamView: View {
     @State private var askedHDR = false
     /// When the picture first arrived, for the play-time readout.
     @State private var playingSince: Date?
+    /// Started with Play Over the Internet; kept for retries and picture changes.
+    @State private var overInternet = false
     /// The details popover keeps the bar up; it is its own window, so hovering it moves nothing here.
     @State private var detailsOpen = false
     /// Set, to the name of the new setting, while the stream restarts for a Picture or HDR
@@ -210,7 +212,8 @@ struct StreamView: View {
             if quickMenuOpen, let console {
                 QuickMenu(consoleName: console.name, playingSince: playingSince,
                           stats: session.stats, picture: session.format?.summary,
-                          status: connectionStatus(session.netCheck, rttMs: session.stats.rttMs),
+                          status: [connectionStatus(session.netCheck, rttMs: session.stats.rttMs), session.route?.title]
+                              .compactMap { $0 }.joined(separator: " · "),
                           pad: controllers.primary, micMuted: hasMic ? session.micMuted : nil,
                           soundMuted: soundMuted, quality: runningQuality,
                           hdr: console.model == .ps5 && screenShowsHDR ? askedHDR : nil,
@@ -250,7 +253,7 @@ struct StreamView: View {
         }
         .overlay(alignment: .top) {
             if hudShown, let console {
-                HUD(stats: session.stats, netCheck: session.netCheck, consoleName: console.name, turningOff: session.isTurningOff,
+                HUD(stats: session.stats, netCheck: session.netCheck, route: session.route, consoleName: console.name, turningOff: session.isTurningOff,
                     notice: session.turnOffError, showDetails: $detailsOpen,
                     picture: session.format?.summary ?? "–",
                     quality: runningQuality, setQuality: switchPicture, pad: controllers.primary, playingSince: playingSince,
@@ -457,6 +460,7 @@ struct StreamView: View {
             }
             #endif
             controllers.streamWindows += 1
+            overInternet = library.takeInternetRequest(consoleID)
             #if os(iOS)
             // Closed from the small window while in another app: nobody sees the game, and a
             // session left running holds the console.
@@ -827,7 +831,7 @@ struct StreamView: View {
             hdr: hdr && console.model == .ps5 && screenShowsHDR, microphone: microphone,
             highQuality: quality.highQuality,
             videoLayer: video.address,
-            soundMuted: soundMuted, soundVolume: Float(soundVolume))
+            soundMuted: soundMuted, soundVolume: Float(soundVolume), overInternet: overInternet)
     }
 
     /// The engine says the console streams HDR.
@@ -1398,6 +1402,8 @@ private struct HUD: View {
     let stats: StreamStats
     /// The engine's verdict; until it lands the label grades the round trip alone.
     let netCheck: NetCheck?
+    /// Home network or internet: the status icon says which, the details say it in words.
+    let route: PlayRoute?
     let consoleName: String
     let turningOff: Bool
     let notice: String?
@@ -1437,7 +1443,7 @@ private struct HUD: View {
     private var statusIcon: String {
         if turningOff { return "power" }
         if notice != nil { return "exclamationmark.circle" }
-        return netCheck?.grade == .poor ? "exclamationmark.triangle" : "wifi"
+        return netCheck?.grade == .poor ? "exclamationmark.triangle" : route?.symbol ?? "wifi"
     }
 
     var body: some View {
@@ -1449,6 +1455,7 @@ private struct HUD: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .contentTransition(.opacity)
+                            .accessibilityValue(route?.title ?? "")
                         // The verdict's advice already names the round trip; the live grade doesn't.
                         if stats.fps > 0, stats.rttMs.isFinite, !turningOff, notice == nil, statusText != netCheck?.advice {
                             Text("\(Int(stats.rttMs.rounded())) ms · \(stats.fps) fps")
@@ -1472,7 +1479,7 @@ private struct HUD: View {
                 .glassEffect(.regular.interactive(), in: .capsule)
                 .help("Connection details")
                 .popover(isPresented: $showDetails, arrowEdge: .bottom) {
-                    StreamDetails(stats: stats, netCheck: netCheck, picture: picture, quality: quality, setQuality: setQuality, pad: pad, playingSince: playingSince)
+                    StreamDetails(stats: stats, netCheck: netCheck, route: route, picture: picture, quality: quality, setQuality: setQuality, pad: pad, playingSince: playingSince)
                 }
                 if let pad, let level = pad.battery {
                     Label {
@@ -1600,6 +1607,7 @@ private func connectionStatus(_ check: NetCheck?, rttMs: Double) -> String {
 private struct StreamDetails: View {
     let stats: StreamStats
     let netCheck: NetCheck?
+    let route: PlayRoute?
     let picture: String
     let quality: StreamQuality
     let setQuality: @MainActor (StreamQuality) -> Void
@@ -1625,6 +1633,9 @@ private struct StreamDetails: View {
                     .foregroundStyle(.secondary)
             }
             Section {
+                if let route {
+                    LabeledContent("Connection") { Label(route.title, systemImage: route.symbol) }
+                }
                 LabeledContent("Delay") {
                     if measured {
                         let delay = Text("\(stats.rttMs.formatted(.number.precision(.fractionLength(0)))) ms").monospacedDigit()

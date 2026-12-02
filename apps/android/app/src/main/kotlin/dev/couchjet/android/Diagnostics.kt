@@ -66,6 +66,7 @@ class DiagnosticsLog {
             EngineEvent.Waking -> note(id, "waking the console")
             EngineEvent.AskingPsn -> note(id, "asking PlayStation Network")
             EngineEvent.FindingPath -> note(id, "finding a path")
+            is EngineEvent.PathFound -> note(id, if (event.sameNetwork) "path found on the home network" else "path found over the internet")
             EngineEvent.Connecting -> note(id, "connecting")
             is EngineEvent.Streaming -> {
                 val picture = "${event.width} × ${event.height} · ${if (event.hevc) "H.265" else "H.264"}${if (event.hdr) " · HDR" else ""}"

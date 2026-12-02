@@ -112,7 +112,12 @@ struct LANEngine: RemotePlayEngine {
     /// This network first. A set-up console that missed the last search may still be here (a
     /// lost reply, a console just waking), so it is asked once more at its address, and only
     /// one that stays silent goes over the internet. `answersHere` takes about a second.
-    static func route(for console: Console, hasKeys: Bool, answersHere: @Sendable () async -> Bool) async -> Route {
+    /// `overInternet`: the person chose Play Over the Internet, so the account is used whenever
+    /// it knows the console.
+    static func route(
+        for console: Console, hasKeys: Bool, overInternet: Bool = false, answersHere: @Sendable () async -> Bool
+    ) async -> Route {
+        if overInternet, let internetID = console.internetID { return .internet(internetID) }
         guard console.playsOverInternet, let internetID = console.internetID else {
             return hasKeys ? .thisNetwork : .none
         }
@@ -127,7 +132,7 @@ struct LANEngine: RemotePlayEngine {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 let keys = RegistKeys.load(hostID: console.id, name: console.name)
-                let route = await Self.route(for: console, hasKeys: keys != nil) {
+                let route = await Self.route(for: console, hasKeys: keys != nil, overInternet: options.overInternet) {
                     let address = console.address
                     return (try? await Task.detached { try probeConsole(address: address, timeoutMs: 1000) }.value) != nil
                 }

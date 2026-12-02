@@ -148,6 +148,7 @@ struct MockEngine: RemotePlayEngine {
                         try await Task.sleep(for: .seconds(1.8))
                         continuation.yield(.findingPath)
                         try await Task.sleep(for: .seconds(2.4))
+                        continuation.yield(.pathFound(sameNetwork: false))
                     }
                     continuation.yield(.connecting)
                     try await Task.sleep(for: .seconds(1.4))

@@ -70,6 +70,9 @@ pub struct Punched {
     pub socket: UdpSocket,
     /// The console's address as seen from here.
     pub peer: SocketAddrV4,
+    /// The console answered on its home-network address: it sits behind the same router as
+    /// this device (LAN candidates are only probed then), so the game doesn't cross the internet.
+    pub same_network: bool,
 }
 
 const NO_ANSWER: &str = "the console did not answer through PSN";
@@ -324,6 +327,7 @@ impl Remote {
         let probe = Probe { hashed_id_local: self.hashed_id, hashed_id_console: conn.hashed_id, sid_local: self.sid_local, sid_console };
         let selected = check(&socket, probe, &probe_targets(&conn.candidates, *public.ip()), &ours, stop)?;
         socket.connect(selected.peer).map_err(|_| Error::Remote(UNREACHABLE))?;
+        let same_network = selected.candidate.kind == holepunch::CandidateKind::Local;
 
         // From here the console probes the chosen path from its side and wants answers, before
         // and a little after the accept. They are answered alongside the accept exchange, so
@@ -341,7 +345,7 @@ impl Remote {
             exchanged
         });
         exchanged?;
-        Ok(Punched { socket, peer: selected.peer })
+        Ok(Punched { socket, peer: selected.peer, same_network })
     }
 
     /// This socket's public address, from the first STUN server that answers, and the address
@@ -651,6 +655,7 @@ mod tests {
         let ctrl = remote.punch(&AtomicBool::new(false)).unwrap();
         assert_eq!(ctrl.peer, console_at);
         assert_eq!(ctrl.socket.peer_addr().unwrap(), SocketAddr::V4(console_at), "connected to the console");
+        assert!(!ctrl.same_network, "the console answered on its public (STATIC) candidate: over the internet");
 
         // The console offers again for the stream socket.
         psn.console_offer();
