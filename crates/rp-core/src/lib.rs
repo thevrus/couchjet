@@ -199,6 +199,11 @@ pub struct Tuning {
     /// For measuring whether the console stops referencing the lost picture. `None` (the
     /// default) and `Some(0)` drop nothing.
     pub drop_frame_every: Option<u32>,
+    /// Escape hatch for A/B runs: after a lost H.265 frame, wait for an IDR as before (every
+    /// frame held back until it arrives). Default false: H.265 skips only the frames that
+    /// reference a lost picture and asks for an IDR only when that goes on for 150 ms
+    /// (docs/video-loss-concealment.md). H.264 always waits for an IDR.
+    pub idr_wait_on_loss: bool,
 }
 
 /// Network counters over an interval (or in total).
@@ -208,6 +213,9 @@ pub struct Counters {
     pub frames: u64,
     pub fec: u64,
     pub corrupt: u64,
+    /// Whole H.265 frames held back from the decoder because they predict from a picture
+    /// that never arrived (loss concealment).
+    pub concealed: u64,
     /// Packets lost / received, as reported to congestion control.
     pub lost: u64,
     pub received: u64,

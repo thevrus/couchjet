@@ -27,6 +27,9 @@ const USAGE: &str = "usage:
             [--fps 30|60] [--bitrate kbps] [--codec h264|h265|h265hdr]
             [--drop-frame-every N]    test knob: drop every Nth non-IDR frame (N >= 2), report it
                                       corrupt, ask for no IDR
+            [--idr-wait-on-loss]      after a lost H.265 frame, wait for an IDR as before
+                                      (also for rp play) instead of skipping only the frames
+                                      that reference the lost picture
                                         stream video to an Annex-B file (default 1080p60 H.265)
   rp hevc-refs <file.h265>              per access unit of an Annex-B HEVC dump: POC, slice count, the
                                         pictures its RPS references, and the ones the dump lacks

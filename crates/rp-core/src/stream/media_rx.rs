@@ -6,6 +6,7 @@
 //! console leaves as [`Ask`]s for the caller to send.
 
 use super::io::{Configure, LinkFacts, NetSample, StreamIo};
+use super::ref_gate::RefGate;
 use crate::idr::IdrPacer;
 use crate::{netcheck, Counters, SessionEvent};
 use rp_proto::av::{AvHeader, PacketStats};
@@ -28,6 +29,9 @@ pub(crate) struct MediaConfig {
     pub(crate) verbose: bool,
     /// Test knob ([`crate::Tuning::drop_frame_every`]): drop every Nth assembled non-IDR frame.
     pub(crate) drop_frame_every: Option<u32>,
+    /// [`crate::Tuning::idr_wait_on_loss`]: after a loss, wait for an IDR (the old way) even
+    /// for H.265, instead of skipping only the frames that reference a lost picture.
+    pub(crate) idr_wait_on_loss: bool,
 }
 
 /// What MediaRx wants sent to the console.
@@ -72,12 +76,20 @@ struct Out {
     drop_every: Option<u32>,
     /// Non-IDR frames assembled so far, counted only while `drop_every` is set.
     non_idr_seen: u32,
+    /// H.265 loss concealment: frames that predict from a lost picture stop here.
+    gate: Option<RefGate>,
 }
 
 impl MediaRx {
     pub(crate) fn new(cfg: MediaConfig) -> Self {
+        let conceal = cfg.codec.is_h265() && !cfg.idr_wait_on_loss;
         Self {
-            asm: FrameAssembler::new(FrameAssemblerConfig { codec: Some(cfg.codec), deadline_us: cfg.deadline_us, ..Default::default() }),
+            asm: FrameAssembler::new(FrameAssemblerConfig {
+                codec: Some(cfg.codec),
+                deadline_us: cfg.deadline_us,
+                conceal_loss: conceal,
+                ..Default::default()
+            }),
             loss: PacketStats::new(),
             audio: AudioReceiver::new(),
             haptics: AudioReceiver::new(),
@@ -97,6 +109,7 @@ impl MediaRx {
                 v: cfg.verbose,
                 drop_every: cfg.drop_frame_every.filter(|&n| n > 0),
                 non_idr_seen: 0,
+                gate: conceal.then(|| RefGate::new(cfg.verbose)),
             },
         }
     }
@@ -155,8 +168,13 @@ impl MediaRx {
     pub(crate) fn poll(&mut self, now_us: u64, needs_idr: bool, io: &mut impl StreamIo) {
         let out = &mut self.out;
         self.asm.poll(now_us, &mut |ev| out.on_frame_event(now_us, ev, io));
-        if self.connected && self.pacer.poll(now_us, needs_idr) {
+        // The concealment's fallback goes through the same pacer as the decoder's requests.
+        let gate_wants = self.out.gate.as_ref().is_some_and(|g| g.wants_idr(now_us));
+        if self.connected && self.pacer.poll(now_us, needs_idr || gate_wants) {
             self.out.asks.push(Ask::Idr);
+            if gate_wants && let Some(g) = self.out.gate.as_mut() {
+                g.idr_asked();
+            }
         }
     }
 
@@ -199,6 +217,9 @@ impl Out {
         if let Some(p) = self.profiles.get(idx as usize) {
             log!(self.v, "video profile {idx} {}x{}", p.width, p.height);
             io.configure(Configure::Video { codec: self.codec, header: &p.header });
+            if let Some(g) = self.gate.as_mut() {
+                g.configure(&p.header);
+            }
         }
         self.cur_profile = Some(idx);
     }
@@ -227,14 +248,26 @@ impl Out {
                         log!(self.v, "drop-frame-every: dropping frame {} (non-IDR #{})", f.frame_index, self.non_idr_seen);
                         self.net.corrupt_frame();
                         self.asks.push(Ask::Corrupt { from: f.frame_index, to: f.frame_index });
+                        if let Some(g) = self.gate.as_mut() {
+                            g.loss();
+                        }
                         return;
                     }
+                }
+                if let Some(g) = self.gate.as_mut()
+                    && !g.admit(now_us, f.data)
+                {
+                    self.net.concealed();
+                    return;
                 }
                 io.frame(&f);
                 let lat = now_us.saturating_sub(f.first_unit_us);
                 self.net.frame(now_us, f.recovered_by_fec as u64, lat);
             }
             FrameEvent::CorruptFrame { from, to } => {
+                if let Some(g) = self.gate.as_mut() {
+                    g.loss();
+                }
                 self.net.corrupt_frame();
                 self.asks.push(Ask::Corrupt { from, to });
             }
@@ -266,6 +299,11 @@ impl NetMeter {
         self.net.frames += 1;
         self.net.fec += fec;
         self.net.latency_sum_us += latency_us;
+    }
+
+    /// A whole frame held back from the decoder: it predicts from a picture that never arrived.
+    pub(crate) fn concealed(&mut self) {
+        self.net.concealed += 1;
     }
 
     pub(crate) fn corrupt_frame(&mut self) {

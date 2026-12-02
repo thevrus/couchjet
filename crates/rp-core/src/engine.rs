@@ -172,6 +172,7 @@ fn add(c: &mut Counters, d: &Counters) {
     c.frames += d.frames;
     c.fec += d.fec;
     c.corrupt += d.corrupt;
+    c.concealed += d.concealed;
     c.lost += d.lost;
     c.received += d.received;
     c.av_bytes += d.av_bytes;
@@ -1009,7 +1010,7 @@ fn stream(
             path_mtu: path_mtu as usize,
             verbose: v,
         },
-        media: MediaConfig { codec, fps, deadline_us, start_us, verbose: v, drop_frame_every: cx.tuning.drop_frame_every },
+        media: MediaConfig { codec, fps, deadline_us, start_us, verbose: v, drop_frame_every: cx.tuning.drop_frame_every, idr_wait_on_loss: cx.tuning.idr_wait_on_loss },
         no_video_us: (height > 1080).then_some(NO_VIDEO_US),
         // Only with a lower level to go to, and a login that restarts unattended.
         step_down: !cx.passcode_login && cx.remote.is_none() && resilience::lower(level).is_some(),

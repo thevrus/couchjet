@@ -31,6 +31,8 @@ pub(crate) struct Opts {
     pub deadline_us: Option<u64>,
     /// Test knob (`rp stream` only): drop every Nth non-IDR frame, N >= 2.
     pub drop_frame_every: Option<u32>,
+    /// After a lost H.265 frame, wait for an IDR as before instead of concealing the loss.
+    pub idr_wait_on_loss: bool,
 }
 
 /// `dump_required`: `rp stream` needs `--dump`; `rp play` rejects it.
@@ -45,6 +47,7 @@ pub(crate) fn parse_opts(rest: &[&str], dump_required: bool) -> Result<Opts, Str
         codec: Codec::H265,
         deadline_us: None,
         drop_frame_every: None,
+        idr_wait_on_loss: false,
     };
     let mut it = rest.iter();
     while let Some(&flag) = it.next() {
@@ -71,6 +74,7 @@ pub(crate) fn parse_opts(rest: &[&str], dump_required: bool) -> Result<Opts, Str
                     n => return Err(format!("--drop-frame-every {n}: use N >= 2")),
                 }
             }
+            "--idr-wait-on-loss" => o.idr_wait_on_loss = true,
             "--width" => o.width = num(val()?)?,
             "--height" => o.height = num(val()?)?,
             "--fps" => o.fps = num(val()?)?,
@@ -127,7 +131,7 @@ pub(crate) fn config_with_keys(ip: IpAddr, regist_key: [u8; 16], rp_key: [u8; 16
 pub(crate) fn tuning(o: &Opts, report: rp_core::ReportHook) -> Tuning {
     // `rp stream --dump` is headless; `rp play` plays game audio.
     let no_audio = !o.dump.is_empty();
-    Tuning { deadline_us: o.deadline_us, width: Some(o.width), verbose: true, report: Some(report), no_audio, no_wake: false, drop_frame_every: o.drop_frame_every }
+    Tuning { deadline_us: o.deadline_us, width: Some(o.width), verbose: true, report: Some(report), no_audio, no_wake: false, drop_frame_every: o.drop_frame_every, idr_wait_on_loss: o.idr_wait_on_loss }
 }
 
 /// Forwards state events to the CLI's main loop (stats are printed from the report hook).
@@ -302,6 +306,8 @@ mod tests {
         assert_eq!(parse_opts(&["--dump", "o.h265"], true).unwrap().drop_frame_every, None);
         assert!(parse_opts(&["--dump", "o.h265", "--drop-frame-every", "1"], true).is_err());
         assert!(parse_opts(&["--dump", "o.h265", "--drop-frame-every", "0"], true).is_err());
+        assert!(parse_opts(&["--idr-wait-on-loss"], false).unwrap().idr_wait_on_loss);
+        assert!(!parse_opts(&[], false).unwrap().idr_wait_on_loss);
         assert!(parse_opts(&["--drop-frame-every", "3"], false).err().is_some_and(|e| e.contains("not supported")));
     }
 }

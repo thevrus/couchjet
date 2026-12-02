@@ -8,6 +8,7 @@ pub(crate) mod io;
 pub(crate) mod link;
 mod loss_watch;
 pub(crate) mod media_rx;
+pub(crate) mod ref_gate;
 #[cfg(test)]
 mod fake_console;
 
