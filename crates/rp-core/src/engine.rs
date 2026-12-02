@@ -1254,7 +1254,8 @@ struct StreamLoop<'a> {
     inner: Arc<Inner>,
     pipe: &'a Pipeline,
     packetizer: &'a mut MicPacketizer,
-    /// `Streaming` went out for this stream.
+    /// `Streaming` went out for this stream. Once per attempt only because `attempt` runs one
+    /// stream (and resets `streaming_at`); two streams in one attempt would send it twice.
     streaming: bool,
     /// Size of STREAMINFO's first profile, announced at connect up to 1080p.
     first_profile: Option<(u32, u32)>,
