@@ -30,12 +30,63 @@
 | Haptics, gyro source selection, remappable buttons | DualSense features on other controllers |
 | Turn the console off when the stream ends | Small setting |
 
+## Product and adoption
+
+Sorted by value for effort, best first. Effort is an estimate, not yet checked against the code.
+
+Other Remote Play clients were checked on 2026-12-01 against their store listings, official
+pages and release notes: two paid third-party clients, the main open-source client, Sony's own
+app and the PlayStation Portal. User forums were not readable, so user sentiment is thin.
+
+- **The newer paid client** (iPhone, iPad, Mac, Apple TV, Vision Pro; reportedly on Windows
+  since October 2026): frame generation, 120 fps, 4-player couch co-op, PS Plus cloud
+  streaming, launching a game directly, party chat, friends and invites. $4.99 to $24.99 per
+  platform, $39.99 for all. What its frame generation and 120 fps actually do is unconfirmed.
+- **The older paid client**: about $6.99 once, on every platform including Windows and Linux.
+  Its Android price is unconfirmed.
+- **The open-source client**: free on Linux, Windows and Mac. Keyboard and mouse mapping is one
+  of its most-discussed open requests; we already have it.
+
+Both paid clients cover iPhone and Windows, which raises the value of those two apps.
+
+| # | Idea | Value | Effort | Notes |
+|---|---|---|---|---|
+| 1 | Notarize the Mac app | High | Low | A signing and CI step. Removes the "Open Anyway" step on first launch |
+| 2 | Test PSN sign-in with a passkey account | High | Low | Reviews of the newer paid client report passkey logins failing. A launch blocker if ours fails too |
+| 3 | One-click diagnostics bundle | High | Low | A "Copy report" button: stats, connection check result, device, console model and the last 60 s of logs, with pairing keys stripped |
+| 4 | Update the site's comparison table | High | Low | Add the two paid clients with prices. "Free on every device" against $39.99 |
+| 5 | Homebrew cask, TestFlight, Obtainium or F-Droid | High | Low to medium | Replaces "build from source" for the previews. TestFlight needs App Store review |
+| 6 | Turn the console off when the stream ends | Medium | Low | Also in "Next" |
+| 7 | Idle auto-stop | Medium | Low | No input for N minutes ends the stream and frees the console. Pairs with turning the console off |
+| 8 | Mic noise suppression and echo cancelling | Medium | Low | The open-source client has it. Apple's voice processing provides it on Mac and iPad |
+| 9 | Settings backup and iCloud sync | Medium | Low | Two paid clients have it. Saves redoing remaps |
+| 10 | Zoom and stretch view modes | Medium | Low | For ultrawide Macs and 4:3 iPads. The open-source client has it |
+| 11 | Fake console for tests | High | Medium | Record a real session (handshake, Takion, video) once and replay it from a local server, so the full flow runs without the PS5. Do this before the iPhone app and couch co-op so they can be tested without the console |
+| 12 | iPhone app | High | Medium | Layout work on the iPad target, plus touch controls for a small screen |
+| 13 | Couch co-op | High | Medium | On the roadmap under "Next". The newer paid client has it, and reviews of the older one ask for it |
+| 14 | STUN client and NAT check for internet play | High | Medium | Also in "Next", in progress |
+| 15 | Sign-in by QR code | Medium | Low to medium | "Companion pairing" in "Next". The older paid client does it on TV and PC |
+| 16 | Per-game profiles | Medium | Low to medium | Remember remaps, picture mode and Smoother motion per title. Depends on how reliable the title shown for "playing" is |
+| 17 | Input latency tuning | Medium | Medium | Also in "Next" |
+| 18 | Save the last 30 s as a clip | Medium | Medium | Ring buffer of the H.265 stream, written to MP4 without re-encoding. Audio sync is the hard part |
+| 19 | Type on a keyboard into PS5 text fields | Medium | Medium | The protocol's on-screen-keyboard channel, with paste and dictation. Needs testing on the console |
+| 20 | DualSense features on other controllers | Medium | Medium | Haptics and gyro source selection. Also in "Next" |
+| 21 | Launch a specific game | High | Medium to high | The newer paid client claims it. Would allow a widget per game. The protocol path is unknown; a short investigation could move this into the top ten |
+| 22 | Internet play behind carrier NAT and over IPv6 | Medium | High | The older paid client's manual lists both as unsupported |
+
 ## Skip
 | Idea | Why |
 |---|---|
 | In-app WireGuard | macOS and iOS have system VPNs |
 | deko3d renderer and FSR 1.0 | Switch-only GPU API. FSR is already specced in `feature-specs.md` |
-| Trophies, updater, settings UI | Product extras, not protocol |
+| Trophies | A product extra, not protocol |
+| PS Plus cloud streaming | A different protocol with more legal exposure, and very high effort |
+| Friends, invites and party chat | Needs PSN's social APIs. High effort for a client whose job is the stream |
+| Vision Pro app | Small audience, a new input model, and both paid clients are already there |
+| Frame generation from 60 to 120 fps | Adds delay to games that are already smooth |
+| Spatial audio | The console sends stereo; spatialising it adds nothing real |
+| Controller-only mode, streamer mode, output for streamers, Live Activity, Mac menu bar item, moving a game between devices | Checklist features with few users. The widget and Siri already cover quick start |
+| Public compatibility table | Needs uploads from users, which conflicts with the "no analytics" promise |
 
 ## Design choices for lowest latency
 | Area | Approach |
