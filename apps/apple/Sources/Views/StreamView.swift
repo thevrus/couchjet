@@ -44,10 +44,10 @@ struct StreamView: View {
     /// (about a frame later, and frames replaced before they reach the screen), so it comes up
     /// only for the person: the pointer moving, a tap or click, or the menu closing.
     @State private var chromeVisible = false
-    /// Where the pointer was at the last hover report. Hover also reports a pointer that stayed
-    /// put while the window changed under it (the app becoming active, back from Picture in
-    /// Picture), and that isn't the person reaching for the bar.
-    @State private var lastPointer: CGPoint?
+    /// Where the pointer was at the last hover report, and when. Hover also reports a pointer
+    /// that stayed put while the window changed under it (the app becoming active, back from
+    /// Picture in Picture), and that isn't the person reaching for the bar.
+    @State private var lastPointer: (at: CGPoint, time: TimeInterval)?
     @State private var hideTask: Task<Void, Never>?
     /// Brought up by holding PS: the bar stays until it is held again.
     @State private var chromePinned = false
@@ -871,26 +871,32 @@ struct StreamView: View {
         hideTask?.cancel()
         hideTask = Task {
             try? await Task.sleep(for: .seconds(2.5))
-            // The quick menu keeps the pointer; the bar comes back when it closes.
-            if !Task.isCancelled, !quickMenuOpen {
+            // The bar goes even under the quick menu, which may close without the person
+            // (Picture in Picture, a Picture change). The menu keeps the pointer, and closing it
+            // from the menu brings the bar back.
+            if !Task.isCancelled {
                 if !chromePinned, !detailsOpen { chromeVisible = false }
                 #if os(macOS)
-                if session.phase == .streaming { NSCursor.setHiddenUntilMouseMoves(true) }
+                if !quickMenuOpen, session.phase == .streaming { NSCursor.setHiddenUntilMouseMoves(true) }
                 #endif
             }
         }
     }
 
     /// Whether a hover report is the pointer moving. On the Mac the screen position counts, so a
-    /// window growing or moving under a still pointer doesn't. The first report only records.
+    /// window growing or moving under a still pointer doesn't. A report more than 0.5 s after
+    /// the last one only records: the pointer may have moved while the game wasn't watching
+    /// (another app in front, Picture in Picture, the pointer held by the game).
     private func pointerMoved(_ inView: CGPoint) -> Bool {
         #if os(macOS)
-        let now = NSEvent.mouseLocation
+        let at = NSEvent.mouseLocation
         #else
-        let now = inView
+        let at = inView
         #endif
-        defer { lastPointer = now }
-        return lastPointer.map { $0 != now } ?? false
+        let time = ProcessInfo.processInfo.systemUptime
+        defer { lastPointer = (at, time) }
+        guard let last = lastPointer, time - last.time <= 0.5 else { return false }
+        return last.at != at
     }
 
     private func toggleBar() {
@@ -1577,7 +1583,7 @@ final class RefreshLog: NSObject {
         link?.invalidate()
         link = nil
         window = nil
-        (ticks, since, linkHz, candidateRuns) = (0, 0, 0, 0)
+        (ticks, since, linkHz, candidateHz, candidateRuns) = (0, 0, 0, 0, 0)
     }
 
     @objc private func tick(_ link: CADisplayLink) {
