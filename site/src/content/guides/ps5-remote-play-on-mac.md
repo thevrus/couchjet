@@ -20,7 +20,7 @@ Sony's support page for Mac and PC lists a macOS range, a minimum connection of 
 ## Setup
 
 1. **On the PS5:** Settings > System > Remote Play > Enable Remote Play.
-2. **On the Mac:** install Couchjet from the [Releases page] [LINK when live]. It is not notarized by Apple yet, so macOS blocks the first launch. Open System Settings > Privacy & Security, scroll down and choose Open Anyway.
+2. **On the Mac:** [download Couchjet](/install#mac) and drag it into Applications. Apple hasn't approved it yet, so macOS blocks the first launch. Open System Settings > Privacy & Security, scroll down and choose Open Anyway.
 3. **Sign in** to PlayStation Network on Sony's own sign-in page. Couchjet never sees your password; it keeps only the pairing key the console hands over.
 4. **Pick your console.** If it is the first time, the PS5 shows a PIN on screen; type it in. After that, one click starts a session.
 

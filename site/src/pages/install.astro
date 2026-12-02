@@ -1,0 +1,97 @@
+---
+import ArticleLayout from "../layouts/ArticleLayout.astro";
+import { files } from "../config";
+
+// The download menu links here with a platform in the hash (#mac, #android). The page starts that
+// download and shows the two or three steps that come after it, so nobody lands on a list of files.
+---
+
+<ArticleLayout
+  title="Install Couchjet on Mac, Android, Android TV and iPad"
+  description="Download Couchjet and get it running: the Mac app, the Android and Android TV app, and the iPad and iPhone preview."
+  path="/install"
+  h1="Install Couchjet"
+  published="2026-12-02"
+  modified="2026-12-02"
+  article={false}
+  breadcrumbs={[{ name: "Couchjet", path: "/" }, { name: "Install" }]}
+>
+  <p>Pick your device. The download starts on its own when you come from the Download menu.</p>
+
+  <h2 id="mac">Mac</h2>
+  <p><a class="get" href={files.mac} data-track="download_click" data-track-platform="Mac">Download for Mac</a></p>
+  <ol>
+    <li>Open <strong>Couchjet-mac.zip</strong> in Downloads, then drag <strong>Couchjet</strong> into <strong>Applications</strong>.</li>
+    <li>Open Couchjet. macOS says it can't check the app. Click <strong>Done</strong>.</li>
+    <li>Open <strong>System Settings &gt; Privacy &amp; Security</strong>, scroll down and click <strong>Open Anyway</strong>. You do this once.</li>
+  </ol>
+  <p>Steps 2 and 3 are there because Apple hasn't approved Couchjet yet. Needs macOS 26 or later. After this, Couchjet updates itself.</p>
+  <p>With Homebrew:</p>
+  <pre><code>brew tap thevrus/tap
+brew trust --cask thevrus/tap/couchjet
+brew install --cask couchjet</code></pre>
+
+  <h2 id="android">Android phone or tablet</h2>
+  <p><a class="get" href={files.apk} data-track="download_click" data-track-platform="Android phone">Download for Android</a></p>
+  <ol>
+    <li>Open <strong>Couchjet.apk</strong> when the download finishes.</li>
+    <li>If your phone asks, allow your browser to install apps, then go back.</li>
+    <li>Tap <strong>Install</strong>.</li>
+  </ol>
+  <p>Couchjet tells you when there's a new version.</p>
+
+  <h2 id="android-tv">Android TV and Google TV</h2>
+  <ol>
+    <li>On the TV, install <strong>Downloader</strong> by AFTVnews from the Play Store.</li>
+    <li>Open Downloader, type <strong>couchjet.app/apk</strong> and press Go.</li>
+    <li>Allow Downloader to install apps when the TV asks, then choose <strong>Install</strong>.</li>
+  </ol>
+
+  <h2 id="ipad">iPad and iPhone</h2>
+  <p>Couchjet isn't on the App Store yet. It's coming. Until then you can try the preview with AltStore or SideStore, which install apps with your own Apple Account. It takes a computer for the first setup, and the app needs a refresh every 7 days.</p>
+  <ol>
+    <li>Set up <a href="https://altstore.io">AltStore</a> or <a href="https://sidestore.io">SideStore</a> by following their guide.</li>
+    <li>In its Sources tab, add <strong>{files.altstore}</strong>.</li>
+    <li>Install Couchjet from that source.</li>
+  </ol>
+</ArticleLayout>
+
+<script>
+  import { files } from "../config";
+
+  const byHash: Record<string, string> = { "#mac": files.mac, "#android": files.apk };
+  const start = () => {
+    const url = byHash[location.hash];
+    if (url) location.href = url;
+  };
+  start();
+  addEventListener("hashchange", start);
+</script>
+
+<style>
+  .get {
+    display: inline-flex;
+    min-height: 2.75rem;
+    align-items: center;
+    border-radius: 999px;
+    padding: 0 1.25rem;
+    background: var(--color-ink);
+    color: white !important;
+    font-size: var(--text-ui);
+    font-weight: 600;
+    text-decoration: none !important;
+  }
+  pre {
+    margin-top: 0.75rem;
+    overflow-x: auto;
+    border-radius: 0.75rem;
+    padding: 1rem 1.25rem;
+    background: color-mix(in srgb, var(--color-ink) 6%, transparent);
+    font-size: var(--text-caption);
+    line-height: 1.6;
+    font-variant-ligatures: none;
+  }
+  h2 {
+    scroll-margin-top: 2rem;
+  }
+</style>

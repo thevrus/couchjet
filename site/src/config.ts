@@ -1,12 +1,22 @@
 /** Set when the first release is published. While null the page says "coming soon". */
 export const sourceUrl = "https://github.com/thevrus/couchjet";
-export const downloadUrl: string | null = `${sourceUrl}/releases/latest`;
-/** One link per platform; null shows "Soon" in the download menu until that build is published. */
+export const downloadUrl: string | null = "/install";
+/** Direct links to the newest build. The release workflow gives each file a fixed name, so
+ * releases/latest/download/<name> always serves the newest one. */
+const latest = `${sourceUrl}/releases/latest/download`;
+export const files = {
+  mac: `${latest}/Couchjet-mac.zip`,
+  apk: `${latest}/Couchjet.apk`,
+  /** The AltStore / SideStore source the release workflow publishes on gh-pages. */
+  altstore: "https://thevrus.github.io/couchjet/altstore.json",
+};
+/** One link per platform: the install page, which starts the download and shows the steps after it.
+ * null shows "Soon" in the download menu. */
 export const downloads: { name: string; url: string | null }[] = [
-  { name: "Mac", url: downloadUrl },
-  { name: "iPad", url: downloadUrl },
-  { name: "Android phone", url: downloadUrl },
-  { name: "Android TV", url: downloadUrl },
+  { name: "Mac", url: "/install#mac" },
+  { name: "iPad", url: "/install#ipad" },
+  { name: "Android phone", url: "/install#android" },
+  { name: "Android TV", url: "/install#android-tv" },
 ];
 
 /** The site's public origin, no trailing slash. Set by `site` in astro.config.mjs (PUBLIC_SITE_URL overrides it for preview builds). */
