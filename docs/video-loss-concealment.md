@@ -21,6 +21,11 @@ request, and the dump was analysed with `rp hevc-refs`.
 - The frame after that predicted from the last intact picture, skipping both the lost one and
   the tainted one. For example, POC 69 used the lost 68, and POC 70 used 67.
 - One slice per frame, short-term references only, and no IDR or CRA unless one was asked for.
+- One frame index per picture: the POC advances by exactly the frame-index step, drops
+  included.
+- The SPS has `log2_max_pic_order_cnt_lsb_minus4 = 0`: MaxPicOrderCntLsb is 16. POC MSB
+  inference (8.3.1) holds only while the previous picture is less than 8 POCs away, which is
+  133 ms at 60 fps.
 - With a longer round trip (Wi-Fi), more frames may still use the lost picture before the
   console reacts.
 
@@ -39,12 +44,28 @@ decoder in the current coded video sequence, in a ring of the last 32.
   IRAP. Long-term references are not resolved to POCs.
 - A frame that is held back never joins the set, so everything that predicts from it is held
   back too.
-- When a header does not parse, or before parameter sets or the first IRAP: frames pass until a
-  loss, and after a loss only IRAPs pass, until an IRAP parses again. This is the old rule.
+- The derived POC must equal the last judged picture's POC plus the frame-index step since it,
+  and that step must be at most MaxPicOrderCntLsb / 2. Frames lost whole never reach the reader,
+  so after a burst of 8 or more the LSB wraps and the POC would alias onto an older picture,
+  which the aliased references would then seem to name. When the check fails, tracking turns
+  off (below) and the loss is assumed.
+- A frame more than MaxPicOrderCntLsb / 2 POCs from the last delivered picture is held back
+  even when its references are intact. The decoder never sees skipped pictures, so it derives
+  this frame's POC from the last delivered one and would misplace it.
+- When tracking is off: frames pass until a loss, and after a loss only IRAPs pass, until an
+  IRAP parses again. This is the old rule. Tracking is off before the parameter sets and the
+  first IRAP, after a header that does not parse, after a failed POC check, and after a
+  profile switch (new profile header).
 
 The check uses the RPS used set, not the reference lists (`num_ref_idx_active` and list
-modification are not parsed). It can hold back a frame that would have decoded cleanly. It
-never lets through a frame whose references are missing.
+modification are not parsed). It can hold back a frame that would have decoded cleanly.
+
+What holds: while tracking is on, no frame passes unless every short-term picture in its RPS
+used set was delivered, and its POC is one the decoder derives the same way. That rests on one
+frame index per picture and on the first slice's RPS standing for the whole picture (the
+standard requires every slice of a picture to carry the same RPS). It does not cover long-term
+references before any loss (not resolved to POCs), or frames that pass while tracking is off
+and no loss was reported, for example a picture lost without a gap in frame indexes.
 
 ## Fallback bounds
 
@@ -52,14 +73,16 @@ never lets through a frame whose references are missing.
 - Once a run has lasted 150 ms without an admitted frame, it wants an IDR. That want goes
   through MediaRx's IDR pacer, the same one that serves the decoder's requests, so asks are at
   most one per 250 ms while the run lasts. There is no second path that bypasses it.
-- Frames held back without POC tracking (the parse-failure rule) want an IDR at once, as before.
+- Frames held back while tracking is off want an IDR at once, as before. That includes a burst
+  of 8 or more lost frames.
 - Each run logs one verbose line when it ends: `concealed loss: skipped K frames over M ms (idr
   asked: yes/no)`. The `concealed` stream counter counts held-back frames.
 
 ## What the decoder never sees
 
-A frame whose short-term references were not all delivered, and a frame with long-term
-references after a loss. So the decoder's own failure path (decode failed, then need IDR) still
+While tracking is on: a frame whose short-term references were not all delivered, a frame whose
+POC the decoder would derive differently, and a frame with long-term references after a loss.
+While tracking is off: any non-IRAP frame after a loss. So the decoder's own failure path (decode failed, then need IDR) still
 means a real decoder failure, not a missing reference. The decoder side (rp-media) is
 unchanged.
 
