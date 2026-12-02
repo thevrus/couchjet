@@ -1,6 +1,8 @@
 //! hevc-refs against ffmpeg's `trace_headers` (the committed `*.expected` and `*.poc` files, see
 //! testdata/make_clips.sh), a dropped access unit, and hand-built bitstreams for the syntax
-//! x265 never produces (SPS RPSs, inter-RPS prediction, long-term pictures).
+//! x265 never produces (SPS RPSs, inter-RPS prediction, long-term pictures). The bitstream
+//! reader is rp-proto's `hevc` module, so these also guard the client's loss concealment; its
+//! syntax-level tests (bit reader, POC wrap, SPS RPS sets) live there.
 
 use super::*;
 
@@ -27,7 +29,7 @@ fn oracle_line(au: &Au) -> String {
     let rps = match &au.rps {
         None => "-".to_string(),
         Some(r) if r.num_delta_pocs() == 0 => "none".to_string(),
-        Some(r) => r.neg.iter().chain(&r.pos).map(|(d, u)| format!("{d}:{}", *u as u8)).collect::<Vec<_>>().join(","),
+        Some(r) => r.entries().map(|(d, u)| format!("{d}:{}", u as u8)).collect::<Vec<_>>().join(","),
     };
     format!("type={} slices={} lsb={lsb} rps={rps}", au.nal_type, au.slices)
 }
@@ -50,6 +52,18 @@ fn every_au_of_every_clip_matches_ffmpeg_trace_headers() {
     assert_eq!(total, 60 + 60 + 120 * 3 + 300);
 }
 
+/// The cut of a live PS5 capture the concealment tests use (rp-proto testdata), against the
+/// analysis this tool printed for it before the reader moved to rp-proto (the same lines as for
+/// the full 3 MB capture, whose slices were not cut).
+#[test]
+fn a_cut_live_capture_renders_as_before_the_reader_moved() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rp-proto/testdata");
+    let a = analyze(&std::fs::read(root.join("phase0_cut.h265")).unwrap()).unwrap();
+    assert_eq!(render(&a), std::fs::read_to_string(root.join("phase0_cut.refs")).unwrap());
+    let tainted: Vec<usize> = a.aus.iter().filter(|x| x.quality == Quality::Tainted).map(|x| x.n).collect();
+    assert_eq!(tainted, [121, 240]);
+}
+
 #[test]
 fn slices_per_frame_and_idr_counts() {
     let a = analyze(&read("p_4slices")).unwrap();
@@ -65,7 +79,7 @@ fn slices_per_frame_and_idr_counts() {
 /// The clip's NAL units grouped per access unit (each starts at its access unit delimiter).
 fn au_groups(data: &[u8]) -> Vec<Vec<&[u8]>> {
     let mut groups: Vec<Vec<&[u8]>> = vec![];
-    for nal in split_annexb(data) {
+    for nal in hevc::nal_units(data) {
         if (nal[0] >> 1) & 0x3f == 35 {
             groups.push(vec![]);
         }
@@ -145,50 +159,6 @@ fn a_drop_after_the_cra_never_recovers_in_a_clip_with_no_later_irap() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Bit reader and helpers
-
-#[test]
-fn exp_golomb_and_fixed_width_reads() {
-    // 1 | 010 | 011 | 00100 | 00101 | 00110 -> ue 0, 1, 2, 3, 4, 5
-    let mut b = Bits::new(&[0b1010_0110, 0b0100_0010, 0b1001_1000]);
-    assert_eq!((0..6).map(|_| b.ue().unwrap()).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
-    // se: k=1 -> 1, k=2 -> -1, k=3 -> 2, k=4 -> -2
-    let mut b = Bits::new(&[0b0100_1100, 0b1000_0101, 0b0000_0000]);
-    assert_eq!((0..4).map(|_| b.se().unwrap()).collect::<Vec<_>>(), [1, -1, 2, -2]);
-    let mut b = Bits::new(&[0xa5, 0xff]);
-    assert_eq!((b.u(4).unwrap(), b.u(8).unwrap(), b.u(4).unwrap()), (0xa, 0x5f, 0xf));
-    assert!(b.bit().is_err());
-}
-
-#[test]
-fn emulation_prevention_and_start_codes() {
-    assert_eq!(unescape(&[0, 0, 3, 1, 0, 0, 3, 0, 0, 3]), [0, 0, 1, 0, 0, 0, 0]);
-    assert_eq!(unescape(&[0, 3, 0, 0, 3]), [0, 3, 0, 0]);
-    let s = [9, 0, 0, 0, 1, 0x40, 1, 7, 0, 0, 1, 0x42, 1, 8, 0, 0, 0, 1, 0x44, 1];
-    assert_eq!(split_annexb(&s), [&[0x40u8, 1, 7][..], &[0x42, 1, 8], &[0x44, 1]]);
-}
-
-#[test]
-fn poc_msb_wraps_both_ways_and_prev_tid0_ignores_non_reference_pictures() {
-    let mut st = PocState { prev_lsb: 0, prev_msb: 0, started: true, pending_start: false };
-    let s = |lsb, nal_type, temporal_id| Slice { nal_type, temporal_id, poc_lsb: lsb, ..Default::default() };
-    let max = 16;
-    let mut seq = vec![];
-    for lsb in [6, 12, 15, 1, 3] {
-        seq.push(derive_poc(&mut st, &s(lsb, 1, 0), max, false));
-    }
-    assert_eq!(seq, [6, 12, 15, 17, 19]);
-    // A sub-layer non-reference picture (TRAIL_N) does not move prevTid0Pic ...
-    assert_eq!(derive_poc(&mut st, &s(9, 0, 0), max, false), 25, "9 after 3: 6 apart, same MSB cycle");
-    assert_eq!(derive_poc(&mut st, &s(5, 1, 0), max, false), 21, "so 5 is judged against 3, not 9");
-    // ... and a step back across the wrap goes to the previous cycle.
-    let mut st = PocState { prev_lsb: 1, prev_msb: 16, started: true, pending_start: false };
-    assert_eq!(derive_poc(&mut st, &s(15, 1, 0), max, false), 15);
-    // An IDR resets to 0.
-    assert_eq!(derive_poc(&mut st, &s(0, IDR_N_LP, 0), max, true), 0);
-}
-
-// ---------------------------------------------------------------------------------------------
 // Hand-built bitstreams
 
 #[derive(Default)]
@@ -259,21 +229,6 @@ fn pps(dependent_slices: bool, extra_bits: u32) -> Vec<u8> {
     let mut w = W::default();
     w.ue(0).ue(0).flag(dependent_slices).flag(false).u(3, extra_bits);
     w.nal(34)
-}
-
-#[test]
-fn sps_rps_sets_including_inter_prediction() {
-    let nal = sps(false);
-    let (_, s) = parse_sps(&unescape(&nal[2..])).unwrap();
-    assert_eq!(s.log2_max_poc_lsb, 4);
-    assert_eq!((s.width, s.height, s.log2_ctb, s.pic_size_in_ctbs()), (64, 64, 4, 16));
-    assert!(s.temporal_mvp && !s.long_term_present);
-    let r = |neg: &[(i32, bool)], pos: &[(i32, bool)]| Rps { neg: neg.to_vec(), pos: pos.to_vec() };
-    assert_eq!(s.rps_sets[0], r(&[(-1, true), (-3, true)], &[(2, true)]));
-    // set 1: candidates -2 (used), -4 (not used, kept), +1 (used); deltaRps itself dropped.
-    assert_eq!(s.rps_sets[1], r(&[(-2, true), (-4, false)], &[(1, true)]));
-    // set 2: 0 vanishes, -2, +3, and deltaRps +2 itself.
-    assert_eq!(s.rps_sets[2], r(&[(-2, true)], &[(2, true), (3, true)]));
 }
 
 /// A slice segment of a picture.

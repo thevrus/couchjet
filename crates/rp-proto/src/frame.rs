@@ -9,6 +9,10 @@
 //!   at once with `CorruptFrame` + `RequestIdr`, instead of waiting for the next frame. The same
 //!   events fire on frame-index gaps and on FEC failure. Corrupt ranges are reported once each
 //!   (never twice, as in once on FEC failure and again on the next frame's gap).
+//! - After a loss, non-IDR frames are skipped until an IDR arrives, unless
+//!   [`FrameAssemblerConfig::conceal_loss`] is set: then the loss is only reported
+//!   (`CorruptFrame`), no IDR is requested, and later frames are emitted as usual for the caller
+//!   to judge (rp-core's reference gate for H.265).
 //! - Buffers are allocated once in [`FrameAssembler::new`]; no per-packet allocation, no
 //!   whole-buffer memset (only the short tail of a unit is zeroed, which FEC needs).
 //!
@@ -39,6 +43,9 @@ pub struct FrameAssemblerConfig {
     pub idr_retry_interval_us: u64,
     /// `None` disables IDR detection.
     pub codec: Option<Codec>,
+    /// Loss is reported (`CorruptFrame`) but never requests an IDR or holds back later frames:
+    /// the caller decides which frames are still decodable. Default false: wait for an IDR.
+    pub conceal_loss: bool,
 }
 
 impl Default for FrameAssemblerConfig {
@@ -49,6 +56,7 @@ impl Default for FrameAssemblerConfig {
             deadline_us: DEFAULT_DEADLINE_US,
             idr_retry_interval_us: IDR_RETRY_INTERVAL_US,
             codec: None,
+            conceal_loss: false,
         }
     }
 }
@@ -371,7 +379,12 @@ impl FrameAssembler {
         self.request_idr(now_us, sink);
     }
 
+    /// Every loss path (a frame-index gap, a failed or abandoned frame) comes here after its
+    /// `CorruptFrame`; with `conceal_loss` it stops there.
     fn request_idr(&mut self, now_us: u64, sink: &mut impl FnMut(FrameEvent<'_>)) {
+        if self.cfg.conceal_loss {
+            return;
+        }
         if !self.waiting_for_idr {
             self.waiting_for_idr = true;
             self.last_idr_request_us = now_us;
@@ -818,6 +831,94 @@ mod tests {
         assert_eq!(out[0], Ev::Corrupt(4, 4));
         assert_eq!(out[1], Ev::Frame { idx: 5, data: idr.to_vec(), idr: Some(true), fec: false });
         assert!(!a.waiting_for_idr());
+    }
+
+    fn conceal_asm() -> FrameAssembler {
+        let cfg = FrameAssemblerConfig { max_units: 16, max_unit_size: 128, codec: Some(Codec::H265), conceal_loss: true, ..Default::default() };
+        FrameAssembler::new(cfg)
+    }
+
+    /// H.265 access units: an IDR slice (type 19) and a TRAIL_R slice (type 1).
+    const IDR_265: [u8; 7] = [0, 0, 0, 1, 0x26, 0x01, 0xaf];
+    const P_265: [u8; 7] = [0, 0, 0, 1, 0x02, 0x01, 0xd0];
+
+    fn frames(out: &[Ev]) -> Vec<u16> {
+        out.iter().filter_map(|e| if let Ev::Frame { idx, .. } = e { Some(*idx) } else { None }).collect()
+    }
+
+    #[test]
+    fn conceal_loss_reports_a_gap_without_an_idr_request_and_emits_the_next_p_frame() {
+        let mut a = conceal_asm();
+        let mut st = PacketStats::new();
+        let mut out = vec![];
+        for (h, d) in &make_frame(1, &IDR_265, 100, 1) {
+            a.push(0, h, d, &mut st, &mut rec(&mut out));
+        }
+        // Frames 2 and 3 never arrive; 4 is a P frame.
+        for (h, d) in &make_frame(4, &P_265, 100, 1) {
+            a.push(1_000, h, d, &mut st, &mut rec(&mut out));
+        }
+        assert_eq!(out[1..], [Ev::Corrupt(2, 3), Ev::Frame { idx: 4, data: P_265.to_vec(), idr: Some(false), fec: false }]);
+        assert!(!a.waiting_for_idr());
+        assert_eq!(a.stats.frames_skipped_waiting_idr, 0);
+        // Long after: still no IDR request, frames keep flowing.
+        for (h, d) in &make_frame(5, &P_265, 100, 1) {
+            a.push(5_000_000, h, d, &mut st, &mut rec(&mut out));
+        }
+        assert_eq!(frames(&out), [1, 4, 5]);
+        assert!(!out.contains(&Ev::Idr));
+    }
+
+    #[test]
+    fn conceal_loss_reports_stalled_failed_and_rejected_frames_once_without_an_idr_request() {
+        let mut a = conceal_asm();
+        let mut st = PacketStats::new();
+        let mut out = vec![];
+        for (h, d) in &make_frame(1, &IDR_265, 100, 1) {
+            a.push(0, h, d, &mut st, &mut rec(&mut out));
+        }
+        // Frame 2 stalls: abandoned at its deadline.
+        let f2 = make_frame(2, &payload(5, 400), 100, 1);
+        a.push(1_000, &f2[0].0, &f2[0].1, &mut st, &mut rec(&mut out));
+        a.poll(1_000 + DEFAULT_DEADLINE_US, &mut rec(&mut out));
+        // Frame 3 is incomplete when frame 4 starts: failed by the next frame.
+        let f3 = make_frame(3, &payload(6, 400), 100, 1);
+        a.push(20_000, &f3[0].0, &f3[0].1, &mut st, &mut rec(&mut out));
+        for (h, d) in &make_frame(4, &P_265, 100, 1) {
+            a.push(30_000, h, d, &mut st, &mut rec(&mut out));
+        }
+        // Frame 5's unit size is above max_unit_size: rejected and failed.
+        let big = make_frame(5, &payload(1, 1000), 300, 1);
+        a.push(40_000, &big[0].0, &big[0].1, &mut st, &mut rec(&mut out));
+        for (h, d) in &make_frame(6, &P_265, 100, 1) {
+            a.push(50_000, h, d, &mut st, &mut rec(&mut out));
+        }
+        assert_eq!(out[1..], [
+            Ev::Corrupt(2, 2),
+            Ev::Corrupt(3, 3),
+            Ev::Frame { idx: 4, data: P_265.to_vec(), idr: Some(false), fec: false },
+            Ev::Corrupt(5, 5),
+            Ev::Frame { idx: 6, data: P_265.to_vec(), idr: Some(false), fec: false },
+        ]);
+        assert_eq!(a.stats.frames_failed, 3);
+        assert!(!a.waiting_for_idr());
+    }
+
+    /// The default keeps today's behaviour on the same script: IDR request, P frames held back.
+    #[test]
+    fn without_conceal_loss_an_h265_gap_still_requests_an_idr_and_skips_p_frames() {
+        let cfg = FrameAssemblerConfig { max_units: 16, max_unit_size: 128, codec: Some(Codec::H265), ..Default::default() };
+        let mut a = FrameAssembler::new(cfg);
+        let mut st = PacketStats::new();
+        let mut out = vec![];
+        for (fi, au, t) in [(1, &IDR_265, 0), (4, &P_265, 1_000), (5, &P_265, 2_000), (6, &IDR_265, 3_000)] {
+            for (h, d) in &make_frame(fi, au, 100, 1) {
+                a.push(t, h, d, &mut st, &mut rec(&mut out));
+            }
+        }
+        assert_eq!(out[1..3], [Ev::Corrupt(2, 3), Ev::Idr]);
+        assert_eq!(frames(&out), [1, 6]);
+        assert_eq!(a.stats.frames_skipped_waiting_idr, 2);
     }
 
     #[test]
