@@ -4,7 +4,7 @@ title: "PS5 Remote Play lag: a checklist in order of impact"
 h1: "PS5 Remote Play lag: a checklist in order of impact"
 description: "Remote Play stuttering or lagging? Work through Sony's own fixes in order: wired link, 5 GHz Wi-Fi, background traffic, ports. Then read your stats."
 published: 2026-11-30
-modified: 2026-11-30
+modified: 2026-12-02
 draft: false
 # Open items before this can ship: DRAFT. Needs author, a first-hand before/after case, [VERIFY], a human read
 ---
@@ -35,8 +35,18 @@ What the numbers tell you:
 | Data rate hits the picture-mode cap and delay climbs | Link too slow for the mode; drop to Balanced (1080p, 30 Mbps) or Smoothest |
 | Frame rate steady, delay high | Wi-Fi congestion or distance |
 | Frame rate dips in busy scenes | Console is the limit; check the game's own frame rate |
+| Stutter at a steady rhythm on Mac or iPad, delay spikes | Wi-Fi radio shared with AirDrop or AirPlay. See "Mac and iPad" below |
 
 Couchjet's modes: Sharpest is 1080p at 50 Mbps, Balanced is 1080p at 30 Mbps, and Smoothest is for slow Wi-Fi. It lowers quality on a weak network instead of freezing.
+
+## Mac and iPad: stutter at a steady rhythm
+
+If the picture hitches every second or so and the stats show delay spikes while the data rate stays normal, look at AirDrop and AirPlay. Apple devices run a second Wi-Fi link, called AWDL, for AirDrop, AirPlay, Sidecar and other Continuity features. While it is active, the Wi-Fi radio keeps leaving your router's channel for short moments to listen on AWDL's own channels, and stream packets arrive late or get lost.
+
+What helps:
+
+- **Use a cable.** A Mac on Ethernet doesn't share its Wi-Fi radio with the stream, so this problem goes away.
+- **Move your router to channel 44 or 149 on 5 GHz**, or channel 6 on 2.4 GHz. These are the channels AWDL meets on, so the radio has less hopping to do. It's a partial fix. The stutter gets smaller but may not stop.
 
 ## One thing that looks like lag but isn't
 
@@ -55,3 +65,4 @@ We haven't posted a side-by-side delay comparison with Sony's app and won't clai
 
 - Sony, [How to troubleshoot Remote Play connection issues](https://www.playstation.com/en-us/support/games/ps4-remote-play-connection-troubleshooting/)
 - Couchjet README, November 2026
+- Stute, Kreitschmann and Hollick, [One Billion Apples' Secret Sauce: Recipe for the Apple Wireless Direct Link Ad hoc Protocol](https://arxiv.org/abs/1808.03156), MobiCom 2018
