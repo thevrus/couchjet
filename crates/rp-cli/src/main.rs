@@ -2,12 +2,15 @@
 mod app_window;
 mod args;
 mod consoles;
+mod headless;
 mod hevc_refs;
 mod named_cmd;
 mod passcode_prompt;
 mod play_cmd;
+mod press_cmd;
 mod psn_cmd;
 mod rest_cmd;
+mod screenshot_cmd;
 mod status_cmd;
 mod stream_cmd;
 
@@ -53,9 +56,25 @@ const USAGE: &str = "usage:
   rp play --psn <console name> [same options]
                                         experimental: the same over the internet, through PSN
                                         (after `rp psn login`; `rp psn consoles` lists the names)
+  rp screenshot [name|ip regist-file] <out.jpg> [--wait-ms N] [--json]
+                                        save the console's picture as a JPEG (macOS): a small 1080p
+                                        session, never wakes a console in rest mode (exit 3).
+                                        --json prints {path, width, height, app}. --wait-ms is how
+                                        long to wait for the first picture (default 10000)
+  rp press [name|ip regist-file] <button>... [--hold-ms N] [--gap-ms N] [--screenshot <out.jpg>]
+                                        press buttons (default hold 100 ms, gap 250 ms). Buttons:
+                                        cross circle square triangle up down left right l1 r1 l2 r2
+                                        l3 r3 options create share ps touchpad. OFF unless
+                                        RP_ALLOW_INPUT=1: automated input can break PlayStation
+                                        Network terms (Terms of Service section 10.7 bans bots or
+                                        scripts) and can get an account or console suspended, so set
+                                        it only for your own testing or accessibility use
   rp --skill                            print a short guide for AI agents (markdown)
 
-rest, stream and play take a saved name, or nothing for the default console, in place of
+One session at a time: after any session ends the console answers busy for 10 to 14 s, so
+wait 15 s between screenshot, press, play and stream runs.
+
+rest, stream, play, screenshot and press take a saved name, or nothing for the default console, in place of
 <ip> <regist-file>. --json can go anywhere and prints JSON on stdout (errors stay on stderr).
 
 exit codes: 0 ok, 1 error, 2 usage error, 3 console not found or not answering";
@@ -74,12 +93,12 @@ fn main() -> ExitCode {
 
 /// Commands that print JSON under `--json`.
 fn takes_json(args: &[&str]) -> bool {
-    matches!(args, ["discover", ..] | ["status", ..] | ["consoles"] | ["psn", "consoles"])
+    matches!(args, ["discover", ..] | ["status", ..] | ["screenshot", ..] | ["consoles"] | ["psn", "consoles"])
 }
 
 fn run(args: &[&str], json: bool) -> Result<(), Fail> {
     if json && !takes_json(args) {
-        return Err(Fail::usage("--json works with discover, status, consoles and psn consoles"));
+        return Err(Fail::usage("--json works with discover, status, screenshot, consoles and psn consoles"));
     }
     let s = |r: Result<(), String>| r.map_err(Fail::from);
     match args {
@@ -103,6 +122,19 @@ fn run(args: &[&str], json: bool) -> Result<(), Fail> {
                 return Err(Fail::usage(USAGE));
             }
             s(rest_cmd::run(&r.ip.to_string(), &r.regist))
+        }
+        ["screenshot", rest @ ..] => {
+            let spec = args::split_spec_unless(rest, screenshot_cmd::is_out_path)?;
+            let opts = screenshot_cmd::parse(spec.rest())?;
+            let r = args::resolve(spec, named_cmd::load_all)?;
+            screenshot_cmd::run(r.ip, &r.regist, &opts, json)
+        }
+        ["press", rest @ ..] => {
+            press_cmd::gate()?;
+            let spec = args::split_spec_unless(rest, press_cmd::is_button)?;
+            let opts = press_cmd::parse(spec.rest())?;
+            let r = args::resolve(spec, named_cmd::load_all)?;
+            press_cmd::run(r.ip, &r.regist, &opts)
         }
         ["psn"] => s(psn_cmd::account_id()),
         ["psn", "login"] => s(psn_cmd::login()),
@@ -168,6 +200,18 @@ mod tests {
         assert!(takes_json(&["discover"]) && takes_json(&["status", "den"]) && takes_json(&["consoles"]) && takes_json(&["psn", "consoles"]));
         assert!(!takes_json(&["wake", "den"]) && !takes_json(&["play"]) && !takes_json(&["psn", "login"]));
         assert_eq!(run(&["wake"], true).unwrap_err().code, 2);
+        assert!(takes_json(&["screenshot", "a.jpg"]) && !takes_json(&["press", "cross"]));
+    }
+
+    #[test]
+    fn press_is_refused_without_the_opt_in() {
+        if std::env::var_os(press_cmd::ENV).is_some() {
+            return;
+        }
+        let e = run(&["press", "cross"], false).unwrap_err();
+        assert_eq!(e.code, 2);
+        assert!(e.msg.contains("10.7") && e.msg.contains("RP_ALLOW_INPUT=1"));
+        assert_eq!(run(&["press", "cross"], true).unwrap_err().code, 2);
     }
 
     #[test]
@@ -188,6 +232,8 @@ mod tests {
     fn usage_lists_the_exit_codes_and_skill_has_no_addresses() {
         assert!(USAGE.contains("exit codes: 0 ok, 1 error, 2 usage error, 3 console not found"));
         assert!(!SKILL.contains(';'));
+        assert!(USAGE.contains("RP_ALLOW_INPUT=1") && USAGE.contains("10.7"));
+        assert!(SKILL.contains("RP_ALLOW_INPUT=1") && SKILL.contains("10.7"));
         assert!(!SKILL.split(|c: char| !(c.is_ascii_digit() || c == '.')).any(|w| w.parse::<IpAddr>().is_ok()));
     }
 }

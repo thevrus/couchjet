@@ -54,6 +54,25 @@ pub fn split_spec<'a>(args: &'a [&'a str]) -> Result<Spec<'a>, Fail> {
     }
 }
 
+/// Like [`split_spec`], for commands whose first positional argument can be something else
+/// (a button, an output file): when `not_a_console(first)` holds, nothing names a console and
+/// the default is used.
+pub fn split_spec_unless<'a>(args: &'a [&'a str], not_a_console: impl Fn(&str) -> bool) -> Result<Spec<'a>, Fail> {
+    match args {
+        [first, ..] if first.parse::<IpAddr>().is_err() && not_a_console(first) => Ok(Spec::Named { name: None, rest: args }),
+        _ => split_spec(args),
+    }
+}
+
+impl<'a> Spec<'a> {
+    /// The arguments after the console, whichever form named it.
+    pub fn rest(&self) -> &'a [&'a str] {
+        match self {
+            Spec::Explicit { rest, .. } | Spec::Named { rest, .. } => rest,
+        }
+    }
+}
+
 /// Where to connect and with which pairing file.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Resolved<'a> {
@@ -117,6 +136,18 @@ mod tests {
         assert_eq!(split_spec(&["attic", "--fps", "60"]), Ok(Spec::Named { name: Some("attic"), rest: &["--fps", "60"] }));
         assert_eq!(split_spec(&["--fps", "60"]), Ok(Spec::Named { name: None, rest: &["--fps", "60"] }));
         assert_eq!(split_spec(&[]), Ok(Spec::Named { name: None, rest: &[] }));
+    }
+
+    #[test]
+    fn first_argument_that_is_not_a_console_keeps_the_default() {
+        let is_file = |a: &str| a.ends_with(".jpg");
+        assert_eq!(split_spec_unless(&["a.jpg"], is_file), Ok(Spec::Named { name: None, rest: &["a.jpg"] }));
+        assert_eq!(split_spec_unless(&["attic", "a.jpg"], is_file), Ok(Spec::Named { name: Some("attic"), rest: &["a.jpg"] }));
+        assert_eq!(
+            split_spec_unless(&["10.0.0.9", "k", "a.jpg"], is_file),
+            Ok(Spec::Explicit { ip: "10.0.0.9", regist: "k", rest: &["a.jpg"] })
+        );
+        assert_eq!(split_spec(&["attic", "a.jpg"]).unwrap().rest(), &["a.jpg"]);
     }
 
     #[test]

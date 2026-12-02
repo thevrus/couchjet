@@ -18,7 +18,7 @@ const STANDBY_WAIT: Duration = Duration::from_secs(30);
 const SILENT: &str = "the console does not answer: it is off, or still settling into rest mode";
 
 /// Counts frames and drops them.
-struct NullSink(SinkStats);
+pub(crate) struct NullSink(pub SinkStats);
 
 impl VideoSink for NullSink {
     fn configure(&mut self, codec: rp_media::Codec, _header: &[u8]) -> rp_media::Result<VideoFormat> {

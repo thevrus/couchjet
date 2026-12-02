@@ -13,11 +13,23 @@ JSON goes to stdout and nothing else does. Errors go to stderr.
 
 ## Naming a console
 
-`rp use NAME IP REGIST-FILE [ps4]` saves a console and makes it the default. `rp use NAME` switches the default. `rp status`, `rp wake`, `rp rest`, `rp play` and `rp stream` accept a name, or nothing for the default, in place of an address and a pairing file. The address-first forms still work.
+`rp use NAME IP REGIST-FILE [ps4]` saves a console and makes it the default. `rp use NAME` switches the default. `rp status`, `rp wake`, `rp rest`, `rp play`, `rp stream`, `rp screenshot` and `rp press` accept a name, or nothing for the default, in place of an address and a pairing file. The address-first forms still work.
+
+## See the screen
+
+`rp screenshot [NAME] out.jpg` opens a small 1080p session, waits for the first picture (`--wait-ms N`, default 10000), saves it as a JPEG and disconnects. It works on macOS only. It never wakes a console in rest mode and exits 3 with a message instead, so run `rp status` first and ask the human before `rp wake`. With `--json` it prints `path`, `width`, `height` and `app` (the running game, or null). Then look at the image file. The picture is the user's game, so keep it local.
+
+## Press buttons
+
+`rp press [NAME] BUTTON...` presses each button in order. Buttons are cross, circle, square, triangle, up, down, left, right, l1, r1, l2, r2, l3, r3, options, create (or share), ps and touchpad. `--hold-ms N` sets how long each is held (default 100) and `--gap-ms N` the pause between them (default 250). `--screenshot out.jpg` saves a picture about 700 ms after the last press. An unknown button exits 2 and lists the valid names.
+
+This is off by default. Automated input can break PlayStation Network terms (Terms of Service section 10.7 bans bots or scripts) and can get an account or console suspended. Only the human can turn it on, by setting `RP_ALLOW_INPUT=1` in the environment for their own testing or accessibility use. Never set it yourself. Without it `rp press` exits 2.
+
+A typical loop is `rp screenshot`, decide, `rp press`, `rp screenshot`. Each command is its own session, so wait 15 seconds between them.
 
 ## Rules
 
-- A console takes one client at a time. After any client disconnects, the PS5 answers busy for 10 to 14 seconds. Wait 15 seconds before you reconnect.
+- A console takes one client at a time. Run one `rp` session command at a time. After any client disconnects, the PS5 answers busy for 10 to 14 seconds. Wait 15 seconds before you reconnect.
 - Ask the human before `wake`, `rest`, `play` or `stream` when someone else may be using the console. Waking, resting or connecting interrupts them.
 - Never print, copy, move or edit anything in `~/.config/rp`. It holds pairing keys. `rp` itself only creates the `consoles` file there.
 - Pairing a new console needs a human to read the PIN off the console's screen. You cannot do it alone.
