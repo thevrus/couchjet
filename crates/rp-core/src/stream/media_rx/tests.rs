@@ -609,3 +609,24 @@ fn h265_a_burst_of_8_or_more_lost_frames_is_never_concealed_by_aliased_pocs() {
         assert_eq!(delivered(&mut io), (1..=100).collect::<Vec<u16>>(), "burst {burst}");
     }
 }
+
+/// A profile switch restarts tracking: until the next IRAP, a loss holds back every non-IRAP
+/// frame, even one whose references look intact.
+#[test]
+fn h265_after_a_profile_switch_a_loss_waits_for_an_irap() {
+    let (mut m, mut io) = (media_h265(false, None), ScriptIo::default());
+    let (header, aus) = crate::stream::ref_gate::phase0_cut();
+    let profile = |width| VideoProfile { width, height: 1080, header: header.clone() };
+    m.configure(&StreamInfo { video_profiles: vec![profile(1920), profile(1440)], audio_header: [9; 14] }, &mut io);
+    m.connected(0);
+    m.asks().for_each(drop);
+    io.take();
+    // AUs 0..=120 at frame indexes 1..=121, profile 1 from AU 110. Then AU 121 never arrives
+    // (nor the frame lost in the capture before it): AU 122, POC 70, predicts only from 67
+    // (AU 120), which was delivered, at frame index 124.
+    let mut frames: Vec<_> = (0..=120usize).map(|i| frame(i as u16 + 1, (i >= 110) as u8, &aus[i])).collect();
+    frames.push(frame(124, 1, &aus[122]));
+    let asked = play(&mut m, &mut io, 1_000_000, &frames);
+    assert_eq!(asked, [Ask::Corrupt { from: 122, to: 123 }, Ask::Idr]);
+    assert_eq!(delivered(&mut io), (1..=121).collect::<Vec<u16>>(), "AU 122 held back");
+}

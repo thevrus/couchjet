@@ -71,8 +71,10 @@ impl RefGate {
     }
 
     /// A profile header: its VPS/SPS/PPS. One that does not parse leaves the frames that need
-    /// it to fail their parse, which takes the safe path.
+    /// it to fail their parse, which takes the safe path. A new profile is a new picture size
+    /// and possibly new parameter sets: POC tracking restarts at the next IRAP that parses.
     pub(crate) fn configure(&mut self, header: &[u8]) {
+        self.blind = true;
         if let Err(e) = self.refs.configure(header) {
             log!(self.v, "loss concealment: profile header did not parse ({e}); IDR wait after a loss");
         }
