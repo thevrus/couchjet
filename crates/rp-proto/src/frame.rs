@@ -153,7 +153,7 @@ impl FrameAssembler {
 
     /// When [`FrameAssembler::poll`] must run next to enforce the deadline.
     pub fn next_deadline(&self) -> Option<u64> {
-        self.cur.filter(|c| !c.done).map(|c| c.first_us + self.cfg.deadline_us)
+        self.cur.filter(|c| !c.done).map(|c| c.first_us.saturating_add(self.cfg.deadline_us))
     }
 
     /// Abandons the current frame if its deadline passed.
@@ -247,7 +247,8 @@ impl FrameAssembler {
         let total = h.units_in_frame_total as usize;
         let fec = h.units_in_frame_fec as usize;
         let ok = (|| {
-            if total < fec {
+            if total <= fec {
+                // No source unit: nothing to assemble.
                 return false;
             }
             c.source_expected = total - fec;
@@ -263,6 +264,13 @@ impl FrameAssembler {
             let slots = c.source_expected + c.fec_expected;
             c.unit_size != 0 && c.unit_size <= self.cfg.max_unit_size && slots <= self.unit_len.len()
         })();
+        if !ok {
+            // Marks the frame invalid: `put` takes no unit of it, so no index can pass a bound
+            // checked above (`slots` against `unit_len`, `unit_size` against the buffer). Nor
+            // does its header's unit count reach the loss statistics.
+            c.unit_size = 0;
+            (c.source_expected, c.fec_expected) = (0, 0);
+        }
         self.cur = Some(c);
         if ok {
             let slots = c.source_expected + c.fec_expected;
@@ -942,6 +950,29 @@ mod tests {
         let big = make_frame(1, &payload(1, 1000), 300, 1);
         b.push(0, &big[0].0, &big[0].1, &mut st, &mut rec(&mut out));
         assert_eq!(out[out.len() - 2..], [Ev::Corrupt(1, 1), Ev::Idr]);
+        // A frame of more units than there are slots fails, and its later units are rejected
+        // rather than indexing past the slots.
+        let mut c = asm();
+        let mut h = f[0].0;
+        h.units_in_frame_total = 600;
+        h.units_in_frame_fec = 1;
+        c.push(0, &h, &f[0].1, &mut st, &mut rec(&mut out));
+        h.unit_index = 520;
+        c.push(0, &h, &f[1].1, &mut st, &mut rec(&mut out));
+        assert_eq!(c.stats.units_rejected, 2);
+        // A deadline past the end of time is never reached, not an overflow.
+        let mut d = FrameAssembler::new(FrameAssemblerConfig { max_units: 64, max_unit_size: 128, deadline_us: u64::MAX, ..Default::default() });
+        d.push(u64::MAX - 10, &f[0].0, &f[0].1, &mut st, &mut rec(&mut out));
+        assert_eq!(d.next_deadline(), Some(u64::MAX));
+        d.poll(u64::MAX - 1, &mut rec(&mut out));
+        assert_eq!(d.stats.frames_failed, 0);
+        // A frame with no source unit fails rather than emitting an empty frame.
+        let mut e = asm();
+        let mut h = f[0].0;
+        h.units_in_frame_fec = h.units_in_frame_total;
+        out.clear();
+        e.push(0, &h, &f[0].1, &mut st, &mut rec(&mut out));
+        assert_eq!(out, [Ev::Corrupt(1, 1), Ev::Idr]);
     }
 
     /// Real captured frames (plaintext NALs): frame 1
