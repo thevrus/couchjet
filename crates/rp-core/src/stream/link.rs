@@ -359,6 +359,10 @@ impl Link {
                 StreamEvent::Connected => self.on_connected(now_us, io, up)?,
                 // Heartbeats (3) are routine; log the rest.
                 StreamEvent::Other(m) if m.r#type == 3 => {}
+                // FpsChange, and types this build does not know: the raw bytes, to learn the layout.
+                StreamEvent::Other(m) if odd_type(m.r#type) => {
+                    log!(self.v, "stream message type {} ({} B): {}", m.r#type, d.len(), hex_prefix(d, 256))
+                }
                 StreamEvent::Other(m) => log!(self.v, "stream message type {}", m.r#type),
             }
         }
@@ -383,6 +387,17 @@ impl Link {
         }
         Ok(())
     }
+}
+
+/// FpsChange, or a payload type this build does not know.
+fn odd_type(t: i32) -> bool {
+    use rp_proto::proto::PayloadType;
+    t == PayloadType::FpsChange as i32 || PayloadType::try_from(t).is_err()
+}
+
+/// At most `max` bytes of `d` in hex. Verbose-only, so it may allocate.
+fn hex_prefix(d: &[u8], max: usize) -> String {
+    d.iter().take(max).map(|b| format!("{b:02x}")).collect()
 }
 
 /// Takion's sink for sends and timers: transmits, and notes a handshake that gave up.

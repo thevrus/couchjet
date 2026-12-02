@@ -336,3 +336,12 @@ fn the_link_measures_the_heartbeat_round_trip_and_counts_idr_requests() {
     p.work(hb_at + 30_000).unwrap();
     assert_eq!(p.link.facts(), LinkFacts { rtt_us: Some(23_000), idr_requests: 3, untracked: 0 });
 }
+
+#[test]
+fn fps_change_and_unknown_types_are_odd_the_rest_are_not() {
+    use rp_proto::proto::PayloadType;
+    assert!(super::odd_type(PayloadType::FpsChange as i32));
+    assert!(super::odd_type(77));
+    assert!(!super::odd_type(PayloadType::Heartbeat as i32));
+    assert_eq!(super::hex_prefix(&[0x0a, 0xff, 1], 2), "0aff");
+}
