@@ -1755,14 +1755,23 @@ mod tests {
     }
 
     fn connected_with(cfg: TakionConfig) -> (Takion<NoCrypto>, Rec) {
+        connected_at(cfg, 0)
+    }
+
+    /// The handshake with `connect` at `t0`, INIT_ACK at `t0 + 10`, COOKIE_ACK at `t0 + 20`.
+    fn connected_at(cfg: TakionConfig, t0: u64) -> (Takion<NoCrypto>, Rec) {
         let mut t = Takion::<NoCrypto>::new(cfg).unwrap();
         let mut rec = Rec::default();
-        t.connect(0, &mut rec);
-        t.handle_datagram(10, &mut fake_init_ack(TAG_LOCAL), &mut rec);
+        t.connect(t0, &mut rec);
+        assert_eq!(t.poll_timeout(), Some(t0 + EXPECT_TIMEOUT_US));
+        t.handle_datagram(t0 + 10, &mut fake_init_ack(TAG_LOCAL), &mut rec);
+        assert_eq!(t.poll_timeout(), Some(t0 + 10 + EXPECT_TIMEOUT_US));
         let mut ca = [0u8; 17];
         test_header(&mut ca, TAG_LOCAL, 0xb, 0);
-        t.handle_datagram(20, &mut ca, &mut rec);
+        t.handle_datagram(t0 + 20, &mut ca, &mut rec);
         assert_eq!(t.state(), TakionState::Connected);
+        assert_eq!(rec.events, vec!["Connected"]);
+        assert_eq!(t.poll_timeout(), None);
         rec.tx.clear();
         rec.events.clear();
         (t, rec)
@@ -1823,6 +1832,63 @@ mod tests {
         assert_eq!(rec.tx.len(), 3);
         assert_eq!(rec.events, vec!["Disconnected(HandshakeTimeout)"]);
         assert_eq!(t.state(), TakionState::Closed);
+    }
+
+    /// The caller's clock is µs on a session clock: from a session's second stream on, Takion
+    /// starts far above 0. Handshake, resend and congestion timers keep the same outcomes and
+    /// the same deadlines relative to the start.
+    #[test]
+    fn timers_behave_the_same_an_hour_into_the_session() {
+        for t0 in [0, 3_600_000_000] {
+            let (mut t, mut rec) = connected_at(TakionConfig::new(TAG_LOCAL, 12), t0);
+
+            // A data message and its resend.
+            let sent = t0 + 1_000;
+            let seq = t.send_data(sent, 1, 2, &[0x08, 0x19], &mut rec).unwrap();
+            let d = rec.tx[0].clone();
+            let due = sent + RESEND_TIMEOUT_US + 1;
+            assert_eq!(t.poll_timeout(), Some(due), "t0 {t0}");
+            t.handle_timeout(due - 1, &mut rec);
+            assert_eq!(rec.tx.len(), 1, "t0 {t0}: not yet due");
+            t.handle_timeout(due, &mut rec);
+            assert_eq!(rec.tx.len(), 2, "t0 {t0}");
+            assert_eq!(rec.tx[1], d, "t0 {t0}: resend uses the stored bytes");
+            assert_eq!(t.poll_timeout(), Some(due + RESEND_TIMEOUT_US + 1), "t0 {t0}");
+            t.handle_datagram(due + 10, &mut encode_data_ack(TAG_LOCAL, 0, seq, A_RWND), &mut rec);
+            assert_eq!(rec.acks, vec![seq]);
+            assert_eq!(t.poll_timeout(), None, "t0 {t0}");
+
+            // Congestion reports from the stream connecting.
+            let mut cc = CongestionControl::new(t0 + 20, 0.05);
+            let mut stats = av::PacketStats::new();
+            stats.push_generation(18, 2);
+            assert_eq!(cc.next_timeout(), t0 + 20 + CONGESTION_INTERVAL_US);
+            assert!(cc.poll(t0 + 20 + CONGESTION_INTERVAL_US - 1, &mut stats).is_none(), "t0 {t0}");
+            let p = cc.poll(t0 + 20 + CONGESTION_INTERVAL_US, &mut stats).unwrap();
+            assert_eq!((p.received, p.lost), (19, 1));
+            assert_eq!(cc.next_timeout(), t0 + 20 + 2 * CONGESTION_INTERVAL_US);
+
+            // A handshake nobody answers: three INITs, then HandshakeTimeout.
+            let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, 12)).unwrap();
+            let mut rec = Rec::default();
+            t.connect(t0, &mut rec);
+            for k in 1..u64::from(MAX_CONNECT_TRIES) {
+                let deadline = t0 + k * EXPECT_TIMEOUT_US;
+                assert_eq!(t.poll_timeout(), Some(deadline), "t0 {t0}");
+                t.handle_timeout(deadline - 1, &mut rec);
+                assert_eq!(rec.tx.len() as u64, k, "t0 {t0}: not yet due");
+                t.handle_timeout(deadline, &mut rec);
+                assert_eq!(rec.tx.len() as u64, k + 1, "t0 {t0}");
+            }
+            let last = t0 + u64::from(MAX_CONNECT_TRIES) * EXPECT_TIMEOUT_US;
+            assert_eq!(t.poll_timeout(), Some(last), "t0 {t0}");
+            t.handle_timeout(last - 1, &mut rec);
+            assert!(rec.events.is_empty(), "t0 {t0}");
+            t.handle_timeout(last, &mut rec);
+            assert!(rec.tx.iter().all(|d| d.len() == INIT_SIZE));
+            assert_eq!(rec.events, vec!["Disconnected(HandshakeTimeout)"], "t0 {t0}");
+            assert_eq!(t.state(), TakionState::Closed);
+        }
     }
 
     #[test]
