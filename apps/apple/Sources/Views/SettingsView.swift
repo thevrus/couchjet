@@ -57,7 +57,7 @@ enum SettingKey {
 
 /// The pages of Settings, listed down a sidebar the way System Settings lists its own.
 enum SettingsPage: String, Hashable, CaseIterable {
-    case account, picture, controller, buttons, sound, updates, privacy, licenses
+    case account, picture, controller, buttons, sound, updates, privacy, help, licenses
 
     var title: String {
         switch self {
@@ -68,6 +68,7 @@ enum SettingsPage: String, Hashable, CaseIterable {
         case .sound: "Sound"
         case .updates: "Software Update"
         case .privacy: "Privacy"
+        case .help: "Help"
         case .licenses: "Licenses"
         }
     }
@@ -81,6 +82,7 @@ enum SettingsPage: String, Hashable, CaseIterable {
         case .sound: "speaker.wave.2.fill"
         case .updates: "gear.badge"
         case .privacy: "hand.raised.fill"
+        case .help: "questionmark"
         case .licenses: "doc.text.fill"
         }
     }
@@ -95,6 +97,7 @@ enum SettingsPage: String, Hashable, CaseIterable {
         case .sound: .red
         case .updates: .gray
         case .privacy: .blue
+        case .help: .gray
         case .licenses: .gray
         }
     }
@@ -208,6 +211,7 @@ struct SettingsView: View {
         case .sound: SoundPage()
         case .updates: UpdatesPage()
         case .privacy: PrivacyPage()
+        case .help: HelpPage()
         case .licenses: LicensesPage()
         }
     }
@@ -265,7 +269,7 @@ private struct SettingsSidebar: View {
                 }
             }
             Section {
-                ForEach([SettingsPage.updates, .licenses], id: \.self) { item in
+                ForEach([SettingsPage.updates, .help, .licenses], id: \.self) { item in
                     Label {
                         Text(item.title)
                     } icon: {
@@ -919,6 +923,37 @@ private struct PrivacyPage: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+private struct HelpPage: View {
+    @State private var copied = false
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Report a problem")
+                        Text(copied
+                            ? "Copied. Paste it into your report."
+                            : "Copies the app and system versions, your picture settings and the last minute of your last game’s log. Your console’s name, network addresses and keys are left out.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Copy Report", action: copy)
+                        .padTarget("copyReport", shape: .button, action: copy)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func copy() {
+        DiagnosticsReport.copy()
+        copied = true
     }
 }
 

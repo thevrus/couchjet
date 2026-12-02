@@ -29,6 +29,7 @@
 		3F16D8745D940D72BFE89971 /* Intents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E9300B58EFDEB79E8D58A5B /* Intents.swift */; };
 		4138221545EF9424F4AF7061 /* ConsoleDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = D74BD623E62BAB0484758BA2 /* ConsoleDetail.swift */; };
 		43281FED7B9822A2B3B6C53E /* ButtonMapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE3F1757E2A6660162EF9CC0 /* ButtonMapTests.swift */; };
+		463FD6456A8D9332520AE0FF /* DiagnosticsReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 565FDEC6B6717608DA2ADEF5 /* DiagnosticsReport.swift */; };
 		468223951010CAE861ADD272 /* Controllers.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9CCF04B79513F835534038A /* Controllers.swift */; };
 		4B79D45D37979957F0862446 /* Pairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34FCA1F0D87F0A250556B4D6 /* Pairing.swift */; };
 		53E571CB18F4F78DC86B81F5 /* Gloss.swift in Sources */ = {isa = PBXBuildFile; fileRef = B856E5048F27D8F1ECD745E8 /* Gloss.swift */; };
@@ -76,6 +77,7 @@
 		C58FFEE10F3822DA9C4581FD /* MiniWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4362AD6DD0E2B7CD95B0B3B6 /* MiniWindow.swift */; };
 		C6E549636E4DC764A108194C /* VPN.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14C4D29E6414F4427EEB66ED /* VPN.swift */; };
 		C91B7FFEEE572E63E68D05A6 /* Engine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFD0B4A1FB1BEA6940671559 /* Engine.swift */; };
+		CC20C2EDD2166D2AC15C7312 /* DiagnosticsReportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B60C2F326C260703DE58A04 /* DiagnosticsReportTests.swift */; };
 		CC3DBFAB1D215944B2C4AFF3 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60A347B6CD0981C13192847 /* LibraryView.swift */; };
 		CDCB2B35EED6DB944E9C627D /* Toast.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F77BBB50B4CE218821CC206 /* Toast.swift */; };
 		D17BDB574C99015B9DB803E7 /* MiniWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4362AD6DD0E2B7CD95B0B3B6 /* MiniWindow.swift */; };
@@ -86,6 +88,7 @@
 		D84A25E69CDB9B348389C719 /* ButtonMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D4FB2920FF8BEA81746EE8 /* ButtonMap.swift */; };
 		D8CF767D6462E6CE57236EAD /* VideoLayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA55BE070C430BAA5884D026 /* VideoLayer.swift */; };
 		D9147AA1D4C8AF07D21D55C5 /* BluetoothBattery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 621DB061654DC6672BE8648E /* BluetoothBattery.swift */; };
+		DEA99421796C58650211E35E /* DiagnosticsReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 565FDEC6B6717608DA2ADEF5 /* DiagnosticsReport.swift */; };
 		E0AE1C696A9D55E25FDC89CB /* UpdateNotice.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4E0A5379CA34B2128B81614 /* UpdateNotice.swift */; };
 		E171F82DB18F1488627DE51F /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60A347B6CD0981C13192847 /* LibraryView.swift */; };
 		E1C52F017A3330A9F5B64D85 /* Intents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E9300B58EFDEB79E8D58A5B /* Intents.swift */; };
@@ -170,12 +173,14 @@
 		4362AD6DD0E2B7CD95B0B3B6 /* MiniWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniWindow.swift; sourceTree = "<group>"; };
 		46B21977A535AEC462FA7A3F /* Couchjet.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Couchjet.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		54058F3BCB8342902A21B6D7 /* licenses.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = licenses.json; sourceTree = "<group>"; };
+		565FDEC6B6717608DA2ADEF5 /* DiagnosticsReport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsReport.swift; sourceTree = "<group>"; };
 		621DB061654DC6672BE8648E /* BluetoothBattery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BluetoothBattery.swift; sourceTree = "<group>"; };
 		6ADE3234AC916470A9E5A5E6 /* Motion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Motion.swift; sourceTree = "<group>"; };
 		6E9300B58EFDEB79E8D58A5B /* Intents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Intents.swift; sourceTree = "<group>"; };
 		6FCBF582ED407D4D8C904A0D /* CouchjetWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CouchjetWidget.swift; sourceTree = "<group>"; };
 		706392489B02BD928DE6180B /* InstallCountTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstallCountTests.swift; sourceTree = "<group>"; };
 		76965E9C41871B60DF807351 /* CouchjetiOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = CouchjetiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		7B60C2F326C260703DE58A04 /* DiagnosticsReportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsReportTests.swift; sourceTree = "<group>"; };
 		7F77BBB50B4CE218821CC206 /* Toast.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Toast.swift; sourceTree = "<group>"; };
 		86256E6D433F091F33337CCF /* TouchDemo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchDemo.swift; sourceTree = "<group>"; };
 		907E30C3A8B7F8287CCEB018 /* UpdatesPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdatesPage.swift; sourceTree = "<group>"; };
@@ -236,6 +241,7 @@
 				A0D4FB2920FF8BEA81746EE8 /* ButtonMap.swift */,
 				D9CCF04B79513F835534038A /* Controllers.swift */,
 				323718B209B9D572B6E34F31 /* CouchjetApp.swift */,
+				565FDEC6B6717608DA2ADEF5 /* DiagnosticsReport.swift */,
 				C74E510CFCE2EC8E5F60368D /* InstallCount.swift */,
 				6E9300B58EFDEB79E8D58A5B /* Intents.swift */,
 				0A2D4F5C92A5D911644D86E1 /* LastFrames.swift */,
@@ -261,6 +267,7 @@
 			isa = PBXGroup;
 			children = (
 				DE3F1757E2A6660162EF9CC0 /* ButtonMapTests.swift */,
+				7B60C2F326C260703DE58A04 /* DiagnosticsReportTests.swift */,
 				706392489B02BD928DE6180B /* InstallCountTests.swift */,
 				2048F08A492D390EF4B7B2A4 /* MiniWindowTests.swift */,
 				264CADC2F547165A5F7BF8FD /* StreamSessionTests.swift */,
@@ -597,6 +604,7 @@
 				80E6D38FFBBCAAFA1CD3383A /* ConsoleDetail.swift in Sources */,
 				468223951010CAE861ADD272 /* Controllers.swift in Sources */,
 				E9B0AC8FB2136A96692CC4C5 /* CouchjetApp.swift in Sources */,
+				463FD6456A8D9332520AE0FF /* DiagnosticsReport.swift in Sources */,
 				6F619F2285EEF70D5FE29E95 /* Engine.swift in Sources */,
 				579BB1DD263616D0460E208A /* FirstRun.swift in Sources */,
 				30C2003014ED2AC2B3E6D419 /* Gloss.swift in Sources */,
@@ -645,6 +653,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				43281FED7B9822A2B3B6C53E /* ButtonMapTests.swift in Sources */,
+				CC20C2EDD2166D2AC15C7312 /* DiagnosticsReportTests.swift in Sources */,
 				D3D3C2E6498660ECBD117DE4 /* InstallCountTests.swift in Sources */,
 				62016D9FEFAF7293FDE8C42C /* MiniWindowTests.swift in Sources */,
 				E708030C37DED572410CFBD0 /* StreamSessionTests.swift in Sources */,
@@ -664,6 +673,7 @@
 				4138221545EF9424F4AF7061 /* ConsoleDetail.swift in Sources */,
 				9B68AE14CF4A37A9DBE18F45 /* Controllers.swift in Sources */,
 				F064BC942590C1D39C5F67F8 /* CouchjetApp.swift in Sources */,
+				DEA99421796C58650211E35E /* DiagnosticsReport.swift in Sources */,
 				C91B7FFEEE572E63E68D05A6 /* Engine.swift in Sources */,
 				2E0A7AC415585805F62692F2 /* FirstRun.swift in Sources */,
 				53E571CB18F4F78DC86B81F5 /* Gloss.swift in Sources */,

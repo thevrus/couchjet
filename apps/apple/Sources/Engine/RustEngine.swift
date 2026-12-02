@@ -99,6 +99,7 @@ final class EngineSessionRunner: Sendable {
     ) -> (EngineSessionRunner?, AsyncThrowingStream<SessionEvent, Error>) {
         let (events, continuation) = AsyncThrowingStream<SessionEvent, Error>.makeStream()
         let relay = EventRelay(console: console, overInternet: overInternet, continuation: continuation)
+        DiagnosticsReport.log.withLock { $0.begin(console, options: options, overInternet: overInternet) }
         // Installed before start: the engine may end the session (and finish the stream) inside
         // `start`, and onTermination must already be there to release the runner.
         let slot = OSAllocatedUnfairLock<(runner: EngineSessionRunner?, ended: Bool)>(initialState: (nil, false))
@@ -142,9 +143,11 @@ final class EngineSessionRunner: Sendable {
             if ended { runner.stop() }
             return (runner, events)
         } catch let error as FfiError {
+            DiagnosticsReport.log.withLock { $0.end("could not start: \(error)") }
             continuation.finish(throwing: EngineMessage(message: Self.message(error)))
             return (nil, events)
         } catch {
+            DiagnosticsReport.log.withLock { $0.end("could not start: \(error)") }
             continuation.finish(throwing: error)
             return (nil, events)
         }
@@ -347,6 +350,7 @@ private final class EventRelay: EngineEvents, Sendable {
     }
 
     func onEvent(event: EngineEvent) {
+        report(event)
         switch event {
         case .waking: continuation.yield(.waking)
         case .askingPsn: continuation.yield(.askingPSN)
@@ -386,6 +390,41 @@ private final class EventRelay: EngineEvents, Sendable {
                 continuation.finish(throwing: Self.error(failure, console, overInternet: overInternet))
             } else {
                 continuation.finish()
+            }
+        }
+    }
+
+    /// Keeps the event for Settings › Help › Copy Report (`DiagnosticsReport`).
+    private func report(_ event: EngineEvent) {
+        DiagnosticsReport.log.withLock { log in
+            switch event {
+            case .waking: log.note("waking the console")
+            case .askingPsn: log.note("asking PlayStation Network")
+            case .findingPath: log.note("finding a path")
+            case .connecting: log.note("connecting")
+            case let .streaming(width, height, hevc, hdr):
+                let format = VideoFormat(width: Int(width), height: Int(height), hevc: hevc, hdr: hdr)
+                log.picture(format.summary)
+                log.note("streaming \(format.summary)")
+            case .reconnecting: log.note("reconnecting")
+            case let .passcodeNeeded(wrong): log.note("passcode needed wrong=\(wrong)")
+            case let .stats(s):
+                log.note(
+                    "stats fps_presented=\(s.fpsPresented) fps_net=\(s.fpsNet) fps_generated=\(s.fpsGenerated) "
+                        + "dropped=\(s.framesDropped) glass_ms=\(s.glassMs) decode_ms=\(s.decodeMs) "
+                        + "assembly_ms=\(s.assemblyMs) rtt_ms=\(s.rttMs) mbps=\(s.mbps) loss_pct=\(s.lossPct) "
+                        + "framegen_behind=\(s.framegenBehind)")
+            case let .netCheck(check):
+                let rtt = check.rttMs.map { "\($0)" } ?? "none"
+                let measured = "rtt_ms=\(rtt) mtu=\(check.mtu) loss_pct=\(check.lossPct) jitter_ms=\(check.jitterMs)"
+                log.netCheck("\(check.advice) (\(measured))")
+                log.note("net check: \(check.advice) \(measured)")
+            case let .diagnostics(lines): lines.forEach { log.note($0) }
+            case .rumble, .triggers: break
+            case let .ended(failure):
+                let how = failure.map { "\($0)" } ?? "stopped"
+                log.end(how)
+                log.note("ended: \(how)")
             }
         }
     }
