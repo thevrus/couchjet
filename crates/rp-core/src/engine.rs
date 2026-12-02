@@ -1309,10 +1309,9 @@ impl StreamLoop<'_> {
         self.rx.media.poll(t, self.pipe.needs_idr(), &mut self.rx.io);
         self.rx.take_asks();
         if let Some(c) = self.cc.as_mut()
-            && let Some(p) = c.poll(t, self.rx.media.loss())
+            && let Some(p) = self.rx.media.congestion(t, c)
         {
             let (lost, received) = (p.lost as u64, p.received as u64);
-            self.rx.media.net().packets(lost, received);
             self.takion.send_congestion(&p, &mut self.rx);
             if self.watch.as_mut().is_some_and(|w| w.feed(t, lost, received)) {
                 return Err(End::StepDown);

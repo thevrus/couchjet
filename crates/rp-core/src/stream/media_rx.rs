@@ -12,6 +12,7 @@ use rp_proto::av::{AvHeader, PacketStats};
 use rp_proto::feedback::HapticsRumble;
 use rp_proto::frame::{AudioReceiver, FrameAssembler, FrameAssemblerConfig, FrameEvent};
 use rp_proto::stream::{Codec, StreamInfo, VideoProfile};
+use rp_proto::takion::{CongestionControl, CongestionPacket};
 
 /// Room for the asks one call can raise (a gap report and an IDR request per frame boundary);
 /// the queue is drained after every call, so it never grows past this in practice.
@@ -161,13 +162,16 @@ impl MediaRx {
         self.out.asks.drain(..)
     }
 
-    /// Loss tracking, read by the congestion report.
-    pub(crate) fn loss(&mut self) -> &mut PacketStats {
-        &mut self.loss
+    /// The congestion report due at `now_us`, built from this stream's loss tracking (video
+    /// units and audio), whose lost and received counts it adds to the stream's counters.
+    pub(crate) fn congestion(&mut self, now_us: u64, cc: &mut CongestionControl) -> Option<CongestionPacket> {
+        let p = cc.poll(now_us, &mut self.loss)?;
+        self.out.net.packets(p.lost as u64, p.received as u64);
+        Some(p)
     }
 
     /// The stream's network counters. The caller feeds them what it learns outside the media
-    /// path: congestion counts, IDR requests sent, heartbeats and their acks.
+    /// path: IDR requests sent, heartbeats and their acks.
     pub(crate) fn net(&mut self) -> &mut NetMeter {
         &mut self.out.net
     }

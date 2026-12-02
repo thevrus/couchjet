@@ -730,3 +730,18 @@ Residual risks:
 - `StreamHandshake::handle_data` returns a `Vec` and `Pending::Data` copies each protobuf message (1104). Both are control-path allocations at about 1 Hz from heartbeats. They move into Link unchanged. `MicPacket` owns a `Vec` per frame (about 100 Hz while the mic is open); also unchanged.
 - PR 3a closes the six `Meter` field leaks in `.harness/deslop-allow.txt` (lines 20-25: `asm_skipped`, `half`, `idr_requests`, `rtt_us`, `sec`, `total`) only if the per-stream half hands over a `NetSample` and nothing else. The baseline file must be regenerated in that PR.
 - There is no known live check that proves a DISCONNECT was sent: the console is busy for 10 to 14 s after any disconnect either way. "Reconnect at the first try after 15 s" is weak evidence; the scripted teardown test is the strong one.
+
+## 14. Notes from PR 3b
+
+Where the code differs from section 5.4, and why. None of these changes behaviour.
+
+- `MediaRx::poll` does not end a rumble. Today a rumble ends only on the next AV packet (`HapticsRumble::tick` in the AV path), and ticking it from `poll` would end it on a timer instead, which is a behaviour change. `av` ticks it on every packet, video too, as before. If that change is wanted, it belongs with PR 5's other timing changes.
+- The per-stream `NetMeter` from PR 3a moved into `MediaRx` whole, so `the_split_meter_composes_what_the_old_one_did` still runs it unchanged. It includes the heartbeat RTT pairing and the count of IDR requests sent, which the loop feeds through `MediaRx::net()` until PR 4 gives the heartbeat to Link. IDR requests are still counted when they are sent, not when MediaRx asks, so a stream that ends partway through a batch reports the same count as before.
+- `loss()` and `counted(&Loss)` became one method, `congestion(now_us, &mut CongestionControl) -> Option<CongestionPacket>`: it polls congestion control on MediaRx's loss tracking and counts what it reported. Handing out `&mut PacketStats` was a field leak (deslop), and the count always followed the poll.
+- `sample(now_us, stream_end, untracked) -> NetSample` instead of `sample(now_us) -> MediaSample`: until Link exists, the untracked count comes from Takion in the loop.
+- `MediaConfig` carries `start_us` for the "first frame assembled at N ms after takion start" line.
+- Asks keep their old place. After every `av` and `poll`, the loop moves `asks()` into its `Pending` queue, so a corrupt report or IDR ask is sent in the same order among the datagram's other work as before. The connect-time IDR goes out at once inside the connect handling, as it did.
+- `LiveIo` has three inherent methods besides the trait: `flush`, `sample` (composes through the session Meter, as `on_sample` did) and `read_timeout_set` (the Meter is now LiveIo's). The loop keeps its own once-per-stream `Streaming` flag; `LiveIo::event` stamps `streaming_at`.
+- `log!` moved to the crate root here, not in PR 2.
+- `audio_and_haptics_indexes_do_not_interfere` moved to the MediaRx tests with `AvAudio`. `untracked_sends_add_up_across_streams` stays in the engine tests: since PR 3a it tests the session Meter, not MediaRx.
+- deslop reports `shallow-module` on `rp_core::stream` (22 of 35 functions called from outside). Before this PR the module already showed its Watchdog (8) and `End::owes_disconnect`. MediaRx adds 10, and three NetMeter facts reach it through `net()`. The finding is the interim state between PR 3b and PR 5: PR 4 takes the heartbeat facts into Link, and PR 5 moves the loop into `stream/` and makes Watchdog private.
