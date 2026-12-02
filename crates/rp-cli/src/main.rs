@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod app_window;
+mod hevc_refs;
 mod passcode_prompt;
 mod play_cmd;
 mod psn_cmd;
@@ -27,6 +28,8 @@ const USAGE: &str = "usage:
             [--drop-frame-every N]    test knob: drop every Nth non-IDR frame (N >= 2), report it
                                       corrupt, ask for no IDR
                                         stream video to an Annex-B file (default 1080p60 H.265)
+  rp hevc-refs <file.h265>              per access unit of an Annex-B HEVC dump: POC, slice count, the
+                                        pictures its RPS references, and the ones the dump lacks
   rp play <ip> <regist-file> [--fps 60] [--width 1920 --height 1080] [--bitrate-kbps N]
           [--deadline-ms N] [--codec h264|h265|h265hdr]
                                         live video in a window (macOS; Cmd+F full screen, Cmd+Q quit)
@@ -47,6 +50,7 @@ fn main() -> ExitCode {
         ["psn", "consoles"] => psn_cmd::consoles(),
         ["psn", "logout"] => psn_cmd::logout(),
         ["regist", ip, pin, account_id] => regist(ip, pin, account_id),
+        ["hevc-refs", rest @ ..] => hevc_refs::run(rest),
         ["stream", ip, regist_file, rest @ ..] => stream_cmd::run(ip, regist_file, rest),
         ["play", "--psn", name, rest @ ..] => play_cmd::run_psn(name, rest),
         ["play", ip, regist_file, rest @ ..] => play_cmd::run(ip, regist_file, rest),
