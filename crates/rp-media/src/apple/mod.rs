@@ -774,6 +774,10 @@ struct Counters {
     dropped_handover: AtomicU64,
     /// [`SinkStats::framegen_uncounted`].
     framegen_uncounted: AtomicU64,
+    /// [`SinkStats::framegen_left_out`].
+    framegen_left_out: AtomicU64,
+    /// [`SinkStats::replaced_held`].
+    replaced_held: AtomicU64,
     skipped_hidden: AtomicU64,
     display_ticks: AtomicU64,
     /// [`SinkStats::frames_generated`].
@@ -832,6 +836,8 @@ impl Counters {
             dropped_superseded,
             dropped_handover: self.dropped_handover.load(Relaxed),
             framegen_uncounted: self.framegen_uncounted.load(Relaxed),
+            framegen_left_out: self.framegen_left_out.load(Relaxed),
+            replaced_held: self.replaced_held.load(Relaxed),
             skipped_hidden: self.skipped_hidden.load(Relaxed),
             display_ticks: self.display_ticks.load(Relaxed),
             frames_generated: self.generated.load(Relaxed),

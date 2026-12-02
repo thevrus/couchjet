@@ -73,6 +73,8 @@ struct StreamView: View {
     #if os(macOS)
     /// Picture in Picture: the game in a small window that floats over other apps.
     @State private var miniWindow = MiniWindow()
+    /// The window's refresh, visibility and focus in the log, on change.
+    @State private var refreshLog = RefreshLog()
     /// The setting: switching to another app puts the game in Picture in Picture.
     @AppStorage(SettingKey.pictureInPicture) private var autoPiP = false
     #endif
@@ -414,11 +416,13 @@ struct StreamView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             autoStartPiP()
+            refreshLog.watch(window)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didUnhideNotification)) { _ in bringBack() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             returnFromPiP()
             bringBack()
+            refreshLog.watch(window)
         }
         #else
         .onReceive(NotificationCenter.default.publisher(for: UIWindow.didBecomeKeyNotification)) { note in
@@ -452,6 +456,7 @@ struct StreamView: View {
             controllers.resetFeedback()
             #if os(macOS)
             controllers.releasePointer(from: window)
+            refreshLog.end()
             // MiniWindow puts the window back as it closes; the pad stays in the background only
             // for another game still in Picture in Picture.
             controllers.updatePlaysInBackground(window: controlsOwner, inPictureInPicture: false)
@@ -713,6 +718,7 @@ struct StreamView: View {
     private func updateVisibility() {
         #if os(macOS)
         guard let window else { return }
+        refreshLog.watch(window)
         let visible = window.occlusionState.contains(.visible) && !window.isMiniaturized && scenePhase != .background
         showAfterSettle?.cancel()
         showAfterSettle = nil
@@ -1500,3 +1506,81 @@ private struct SwitchingPicture: View {
         }
     }
 }
+
+#if os(macOS)
+/// Logs what the game window is shown at, on change only, to read against the 1 Hz video
+/// line: the rate the window's display link really ticks at (counted over a second), the
+/// screen's top rate and refresh range, and whether the window is visible and key and
+/// Couchjet active. The link doesn't tick while the window is hidden or on no display
+/// (NSWindow.h), so a change in visibility or focus is logged when it's told.
+@MainActor
+final class RefreshLog: NSObject {
+    private var link: CADisplayLink?
+    private weak var window: NSWindow?
+    private var ticks = 0
+    private var since: CFTimeInterval = 0
+    private var linkHz = 0
+    private var logged = ""
+    private var ended = false
+
+    /// Follows `window` (a new one gets a new link) and logs if anything changed.
+    func watch(_ window: NSWindow?) {
+        guard !ended else { return } // a visibility update during teardown must not start a link nobody stops
+        if window !== self.window {
+            stop()
+            self.window = window
+            if let window {
+                let link = window.displayLink(target: self, selector: #selector(tick(_:)))
+                link.add(to: .main, forMode: .common)
+                self.link = link
+            }
+        }
+        report()
+    }
+
+    /// The view is gone: stop for good.
+    func end() {
+        ended = true
+        stop()
+    }
+
+    private func stop() {
+        link?.invalidate()
+        link = nil
+        window = nil
+        (ticks, since, linkHz) = (0, 0, 0)
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        guard since > 0, link.timestamp - since < 2 else {
+            (ticks, since) = (0, link.timestamp) // first tick, or back from a pause
+            return
+        }
+        ticks += 1
+        let elapsed = link.timestamp - since
+        guard elapsed >= 1 else { return }
+        // To the nearest 5 Hz: a second's count wobbles by a tick either way.
+        linkHz = Int((Double(ticks) / elapsed / 5).rounded()) * 5
+        (ticks, since) = (0, link.timestamp)
+        report()
+    }
+
+    private func report() {
+        guard let window else { return }
+        let screen = window.screen
+        let visible = window.occlusionState.contains(.visible)
+        // A hidden window's link pauses, so its last rate would be stale.
+        let line = "refresh: link=\(visible ? linkHz : 0)Hz screenMax=\(screen?.maximumFramesPerSecond ?? 0)Hz "
+            + "interval=\(ms(screen?.minimumRefreshInterval))-\(ms(screen?.maximumRefreshInterval))ms "
+            + "visible=\(visible) key=\(window.isKeyWindow) "
+            + "active=\(NSApp.isActive)"
+        guard line != logged else { return }
+        logged = line
+        streamLog.info("\(line, privacy: .public)")
+    }
+
+    private func ms(_ seconds: TimeInterval?) -> String {
+        String(format: "%.1f", (seconds ?? 0) * 1000)
+    }
+}
+#endif

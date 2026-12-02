@@ -425,8 +425,12 @@ impl FrameGen {
             let between = match step.turn {
                 Turn::LeftOut => {
                     before = Some(image);
-                    // A frame that was shown already is only left out of the bookkeeping.
-                    report.left_out += u32::from(!shown);
+                    // A frame that was shown already is only left out of the bookkeeping. One
+                    // that was not is decoded and never presented, and nothing else counts it.
+                    if !shown {
+                        report.left_out += 1;
+                        shared.counters.framegen_left_out.fetch_add(1, Relaxed);
+                    }
                     report.frame(self, pacer.behind());
                     continue;
                 }

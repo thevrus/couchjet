@@ -672,12 +672,12 @@ fn diagnostics(r: &core::Report) -> Vec<String> {
             if r.last { " last" } else { "" },
         ),
         format!(
-            "video dec={} shown={} dropped={} no_drawable={} superseded={} hidden={} errors={} probes={} recov={} {} claim_shown_max_us={} claim_shown_p50_us={} claim_shown_p90_us={} skip_settling={} gen_skip={} handover={} claim_shown_p10_us={}",
+            "video dec={} shown={} dropped={} no_drawable={} superseded={} hidden={} errors={} probes={} recov={} {} claim_shown_max_us={} claim_shown_p50_us={} claim_shown_p90_us={} skip_settling={} gen_skip={} handover={} claim_shown_p10_us={} replaced={} left_out={} generated={}",
             v.frames_decoded, v.frames_presented, v.frames_dropped, v.dropped_no_drawable,
             v.dropped_superseded, v.skipped_hidden, v.decode_errors, v.layer_probes, v.layer_recoveries,
             v.skips.log_fields(), v.max_claim_to_shown_us, v.claim_shown_p50_us, v.claim_shown_p90_us,
             v.skips.get(rp_media::skip::Skip::Settling), v.framegen_uncounted, v.dropped_handover,
-            v.claim_shown_p10_us,
+            v.claim_shown_p10_us, v.replaced_held, v.framegen_left_out, v.frames_generated,
         ),
         r.audio.to_string(),
     ]
@@ -1031,7 +1031,8 @@ mod tests {
         assert!(
             lines[1].ends_with(
                 " skip_commands=0 claim_shown_max_us=0 claim_shown_p50_us=0 claim_shown_p90_us=0 \
-                 skip_settling=0 gen_skip=0 handover=0 claim_shown_p10_us=0"
+                 skip_settling=0 gen_skip=0 handover=0 claim_shown_p10_us=0 replaced=0 \
+                 left_out=0 generated=0"
             ),
             "{}",
             lines[1]

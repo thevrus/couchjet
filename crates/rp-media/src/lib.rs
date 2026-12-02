@@ -262,6 +262,17 @@ pub struct SinkStats {
     /// queue, frames in the queue when the sink stopped (Apple; 0 elsewhere). Not part of
     /// `frames_dropped`.
     pub framegen_uncounted: u64,
+    /// Repeats of the picture before (a 30 fps game sends each picture twice) that frame
+    /// generation left out on purpose, to give their slot to a generated frame (Apple; 0
+    /// elsewhere). Decoded and never presented, but no picture is lost: the repeat shows what
+    /// the frame before it showed. Not part of `frames_dropped`. Where no generated frame took
+    /// the slot (a still picture or a cut, see `pace`), `frames_presented` falls short of
+    /// `frames_decoded` by this much.
+    pub framegen_left_out: u64,
+    /// Decoded frames held for a drawable and replaced there by a newer one (Apple; 0
+    /// elsewhere). Already part of `frames_dropped`, under `skip_pool_full`, or under
+    /// `skip_settling` while the window settles: this is the same loss told apart by path.
+    pub replaced_held: u64,
     /// Frames decoded but not drawn while [`VideoSink::set_presenting`] was off. Not part of
     /// `frames_dropped`: nobody could have seen them.
     pub skipped_hidden: u64,
@@ -420,6 +431,8 @@ impl SinkStats {
             framegen_uncounted: self
                 .framegen_uncounted
                 .saturating_sub(earlier.framegen_uncounted),
+            framegen_left_out: self.framegen_left_out.saturating_sub(earlier.framegen_left_out),
+            replaced_held: self.replaced_held.saturating_sub(earlier.replaced_held),
             skips: self.skips.since(&earlier.skips),
             skipped_hidden: self.skipped_hidden.saturating_sub(earlier.skipped_hidden),
             display_ticks: self.display_ticks.saturating_sub(earlier.display_ticks),

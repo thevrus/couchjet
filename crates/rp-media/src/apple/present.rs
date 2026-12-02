@@ -1104,6 +1104,11 @@ pub(super) fn on_frame_within(
     };
     let hand = Slot { id, kind, frame };
     let applied = flight.apply(shared.us(Instant::now()), event, Some(hand));
+    // A held real frame this one replaced (newest wins): counted by its skip reason in
+    // `settle`, and here by its path.
+    if applied.evicted.as_ref().is_some_and(|(slot, _)| slot.kind == Kind::Real) {
+        shared.counters.replaced_held.fetch_add(1, Relaxed);
+    }
     settle(shared, flight, applied, Some(id))
 }
 
