@@ -255,7 +255,7 @@ impl Out {
                     }
                 }
                 if let Some(g) = self.gate.as_mut()
-                    && !g.admit(now_us, f.data)
+                    && !g.admit(now_us, f.frame_index, f.data)
                 {
                     self.net.concealed();
                     return;

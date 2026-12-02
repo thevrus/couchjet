@@ -41,6 +41,11 @@ pub(crate) struct RefGate {
     delivered: [i64; DELIVERED],
     len: usize,
     next: usize,
+    /// Frame index of the last access unit judged, and the POC of the last one whose POC was
+    /// derived (delivered or skipped): the console sends one frame index per picture, so the
+    /// two advance together while POC derivation holds.
+    last_index: Option<u16>,
+    last_poc: Option<i64>,
     run: Option<Run>,
     v: bool,
 }
@@ -54,6 +59,8 @@ impl RefGate {
             delivered: [0; DELIVERED],
             len: 0,
             next: 0,
+            last_index: None,
+            last_poc: None,
             run: None,
             v: verbose,
         }
@@ -72,18 +79,22 @@ impl RefGate {
         self.lost = true;
     }
 
-    /// Whether the access unit `au`, assembled at `now_us`, may go to the decoder.
-    pub(crate) fn admit(&mut self, now_us: u64, au: &[u8]) -> bool {
+    /// Whether the access unit `au`, frame `frame_index`, assembled at `now_us`, may go to the
+    /// decoder.
+    pub(crate) fn admit(&mut self, now_us: u64, frame_index: u16, au: &[u8]) -> bool {
+        let index_delta = self.last_index.map(|l| frame_index.wrapping_sub(l));
+        self.last_index = Some(frame_index);
         let pic = self.refs.picture(au);
         let irap = || hevc::first_slice_type(au).is_some_and(hevc::is_irap);
-        self.judge(now_us, pic, irap)
+        self.judge(now_us, pic, index_delta, irap)
     }
 
-    /// [`Self::admit`] on a parsed picture; `irap` reads the NAL type when the header did not
-    /// parse.
-    fn judge(&mut self, now_us: u64, pic: Result<Pic, HevcError>, irap: impl FnOnce() -> bool) -> bool {
+    /// [`Self::admit`] on a parsed picture. `index_delta`: frame indexes since the last access
+    /// unit judged. `irap` reads the NAL type when the header did not parse.
+    fn judge(&mut self, now_us: u64, pic: Result<Pic, HevcError>, index_delta: Option<u16>, irap: impl FnOnce() -> bool) -> bool {
         match pic {
             Ok(p) if p.irap => {
+                self.last_poc = Some(p.poc);
                 if p.starts_sequence || self.blind {
                     // Pictures before it are no reference for anything after it.
                     (self.len, self.next) = (0, 0);
@@ -94,6 +105,20 @@ impl RefGate {
                 true
             }
             Ok(p) if !self.blind => {
+                // POC MSB inference (8.3.1) holds only across fewer than MaxPicOrderCntLsb / 2
+                // pictures. Frames lost whole never update it, so after a longer burst the POC
+                // aliases onto an older picture and so would its references. The derived POC
+                // must be the last one plus the frame indexes in between; otherwise tracking
+                // is off until the next IRAP.
+                let coherent = index_delta.zip(self.last_poc).is_some_and(|(d, prev)| {
+                    u32::from(d) <= p.max_poc_lsb / 2 && p.poc == prev + i64::from(d)
+                });
+                self.last_poc = Some(p.poc);
+                if !coherent {
+                    self.blind = true;
+                    self.lost = true;
+                    return self.judge_blind(now_us);
+                }
                 let refs_here = p.used_st.as_slice().iter().all(|r| self.delivered[..self.len].contains(r));
                 if refs_here && !(p.used_lt() && self.lost) {
                     self.deliver(p.poc);

@@ -678,6 +678,9 @@ pub struct Pic {
     /// Long-term entries, and how many of them the picture predicts from.
     pub long_term: u32,
     pub long_term_used: u32,
+    /// MaxPicOrderCntLsb of its SPS. POC MSB inference (8.3.1) holds only while the previous
+    /// picture of temporal id 0 is less than half of it away.
+    pub max_poc_lsb: u32,
 }
 
 impl Pic {
@@ -847,6 +850,7 @@ impl HevcRefs {
             used_st: Pocs::default(),
             long_term: s.long_term,
             long_term_used: s.long_term_used,
+            max_poc_lsb: max_lsb,
         };
         if pic.chain_known {
             pic.poc = derive_poc(&mut self.poc, nal_type, temporal_id, s.poc_lsb, max_lsb, starts_sequence);

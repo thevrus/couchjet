@@ -580,3 +580,32 @@ fn h265_concealment_allocates_nothing_after_warm_up() {
     assert!(idr_asks >= 2 && s.net.concealed > 50 && io.frames > 150, "{idr_asks} IDR asks, {} concealed, {} frames", s.net.concealed, io.frames);
 }
 
+
+/// A burst of 8 or more whole frames: with the capture's 4-bit POC LSB the next picture's POC
+/// would alias onto an older delivered one, which its references would then seem to name. The
+/// frame-index step gives it away: held back, and an IDR asked at once.
+#[test]
+fn h265_a_burst_of_8_or_more_lost_frames_is_never_concealed_by_aliased_pocs() {
+    for burst in 8..=16usize {
+        let (mut m, mut io) = (media_h265(false, None), ScriptIo::default());
+        let aus = h265_setup(&mut m, &mut io);
+        io.take();
+        let mut order: Vec<usize> = (0..100).collect();
+        order.extend(100 + burst..100 + burst + 3);
+        let frames = h265_frames(&aus, &order, &[]);
+        // The burst: frame indexes 101..=100+burst never arrive.
+        let frames: Vec<_> = frames
+            .into_iter()
+            .enumerate()
+            .map(|(k, (mut h, d))| {
+                if k >= 100 {
+                    h.frame_index += burst as u16;
+                }
+                (h, d)
+            })
+            .collect();
+        let asked = play(&mut m, &mut io, 1_000_000, &frames);
+        assert_eq!(asked, [Ask::Corrupt { from: 101, to: 100 + burst as u16 }, Ask::Idr], "burst {burst}");
+        assert_eq!(delivered(&mut io), (1..=100).collect::<Vec<u16>>(), "burst {burst}");
+    }
+}

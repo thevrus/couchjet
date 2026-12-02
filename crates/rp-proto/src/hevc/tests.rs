@@ -298,4 +298,6 @@ fn a_live_capture_gives_the_pocs_and_references_of_its_analysis() {
     assert_eq!(at(241), (190, vec![187]));
     assert_eq!(at(259), (208, vec![207]));
     assert_eq!(pics[121].rps.unwrap().num_delta_pocs(), 9);
+    // A 4-bit POC LSB: MSB inference holds only across gaps under 8 pictures.
+    assert!(pics.iter().all(|p| p.max_poc_lsb == 16));
 }
