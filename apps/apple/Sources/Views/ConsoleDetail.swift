@@ -439,19 +439,34 @@ private struct ControllerSection: View {
     @ViewBuilder
     private func detail(_ pad: Controllers.Pad?) -> some View {
         if let pad {
-            if pad.charging {
+            if let level = pad.battery {
+                battery(level, charging: pad.charging)
+            } else if pad.charging {
                 Text("Charging").foregroundStyle(.secondary)
-            } else if let level = pad.battery {
-                if level < 0.2 {
-                    Text("Battery low").foregroundStyle(Palette.rest.light)
-                } else {
-                    Text("Battery \(Int((level * 100).rounded()))%").foregroundStyle(.secondary)
-                }
             } else {
                 Text("Ready").foregroundStyle(.secondary)
             }
         } else {
             Text("Turn it on before you play.").foregroundStyle(.secondary)
         }
+    }
+
+    /// The system's own way of saying it: the battery glyph beside the figure, and only the glyph
+    /// turns red when the pad needs charging or new batteries.
+    private func battery(_ level: Float, charging: Bool) -> some View {
+        let percent = "\(Int((level * 100).rounded()))%"
+        let low = BatteryGlyph.isLow(level: level, charging: charging)
+        let state = charging ? "Charging" : low ? "Low battery" : nil
+        return HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: BatteryGlyph.name(level: level, charging: charging))
+                .foregroundStyle(low ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                .contentTransition(.symbolEffect(.replace))
+            Text(state.map { "\($0) · \(percent)" } ?? percent)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .contentTransition(.opacity)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(state.map { "\($0), \(percent)" } ?? "Battery \(percent)")
     }
 }

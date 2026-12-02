@@ -18,7 +18,7 @@ struct Backdrop: View {
     var body: some View {
         ZStack {
             // What shows if the shader can't be built, and under a state fading in.
-            Color(hex: 0x030509)
+            Color.ink
             Gloss(tint: tint, warmth: warmth, lit: lit, paused: reduceMotion || !appearsActive, seed: Gloss.seed(for: key))
             // A shader's colors don't interpolate, so a new state fades in over the old one.
             .id(scene)

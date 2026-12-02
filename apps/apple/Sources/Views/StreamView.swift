@@ -179,7 +179,8 @@ struct StreamView: View {
                 // Outside the switch, so the first frame doesn't swap it for another view: it stays
                 // up and opens into the game.
                 if showsConnecting {
-                    ConnectingView(console: console, step: connectingStep(console), arriving: arrivalPending,
+                    ConnectingView(console: console, step: connectingStep(console),
+                                   waking: session.phase == .waking, arriving: arrivalPending,
                                    arrived: finishArrival, cancel: { dismiss() })
                         .transition(.opacity)
                 }
@@ -918,6 +919,8 @@ private struct ConnectingView: View {
     let console: Console
     /// One line for what is happening now ("Connecting…").
     let step: String
+    /// The console is still being woken: nothing is on its way to it yet.
+    var waking = false
     /// The first picture is in: play the arrival, then call `arrived`.
     var arriving = false
     var arrived: () -> Void = {}
@@ -931,72 +934,89 @@ private struct ConnectingView: View {
 
     private static let light = Color.playStationBlue.mix(with: .white, by: 0.35)
 
-    var body: some View {
-        ZStack {
-            // Only the backdrop is masked; the controls have already left when the hole opens,
-            // and glass and the spinner stay out of the mask's compositing.
-            GeometryReader { geo in
-                let reach = hypot(geo.size.width, geo.size.height) * 1.3
-                ZStack {
-                    Backdrop(palette: console.palette, key: console.id, quiet: true)
-                        .scaleEffect(open ? 1.35 : 1)
-                    // One directional band of light, not a glow: it enters off one edge and leaves off the other.
-                    LinearGradient(colors: [.clear, Self.light.opacity(0.5), .clear],
-                                   startPoint: .leading, endPoint: .trailing)
-                        .frame(width: geo.size.width * 0.3, height: geo.size.height * 2)
-                        .rotationEffect(.degrees(16))
-                        .offset(x: lift ? geo.size.width : -geo.size.width)
-                        .blendMode(.plusLighter)
-                        .animation(.easeInOut(duration: 1.0), value: lift)
-                        .opacity(lift ? 1 : 0)
-                }
-                .frame(width: geo.size.width, height: geo.size.height)
-                .clipped()
-                // A widening hole with a soft edge: the game shows through from the middle out.
-                .mask {
-                    ZStack {
-                        Rectangle()
-                        // The soft edge is drawn once and only scaled, so no blur is redone each frame over the video.
-                        Circle()
-                            .fill(RadialGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.8),
-                                                        .init(color: .clear, location: 1)],
-                                                 center: .center, startRadius: 0, endRadius: reach / 2))
-                            .frame(width: reach, height: reach)
-                            .scaleEffect(open ? 1 : 0.001)
-                            .blendMode(.destinationOut)
-                    }
-                    .compositingGroup()
-                }
-            }
-            .ignoresSafeArea()
+    private var mode: Vortex.Mode {
+        if lift { .surging } else if waking { .waking } else { .reaching }
+    }
 
+    var body: some View {
+        // Only the dark is masked; the controls have already left when the hole opens,
+        // and glass stays out of the mask's compositing.
+        GeometryReader { geo in
+            let reach = hypot(geo.size.width, geo.size.height) * 1.3
+            let middle = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+            ZStack {
+                // The app's ink.
+                Color.ink
+                // The arrival's light: one band entering off one edge and leaving off the other.
+                LinearGradient(colors: [.clear, Self.light.opacity(0.5), .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: geo.size.width * 0.3, height: geo.size.height * 2)
+                    .rotationEffect(.degrees(16))
+                    .offset(x: lift ? geo.size.width : -geo.size.width)
+                    .blendMode(.plusLighter)
+                    .animation(.easeInOut(duration: 1.0), value: lift)
+                    .opacity(lift ? 1 : 0)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+            // A widening hole with a soft edge: the game shows through from the middle out.
+            .mask {
+                ZStack {
+                    Rectangle()
+                    // The soft edge is drawn once and only scaled, so no blur is redone each frame over the video.
+                    Circle()
+                        .fill(RadialGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.8),
+                                                    .init(color: .clear, location: 1)],
+                                             center: .center, startRadius: 0, endRadius: reach / 2))
+                        .frame(width: reach, height: reach)
+                        .scaleEffect(open ? 1 : 0.001)
+                        .blendMode(.destinationOut)
+                }
+                .compositingGroup()
+            }
+            // The way through to the console, above the mask and not in it. It draws in a
+            // breath as the light crosses, then its rim rides out on the edge of the opening.
+            let across = Vortex.width(in: geo.size)
+            Vortex(mode: mode)
+                .frame(width: across, height: across)
+                .scaleEffect(open ? reach / across : lift ? 0.94 : 1)
+                .opacity(open ? 0 : 1)
+                .position(middle)
+                .allowsHitTesting(false)
+
+            // Inside the ring and no wider than its clear middle, so no name runs over the streams.
             VStack(spacing: 0) {
                 Text(console.name)
                     .screenTitle()
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.6)
+                    .truncationMode(.middle)
                     .scaleEffect(lift ? 1.12 : 1)
                     .blur(radius: open ? 12 : 0)
                     .opacity(open ? 0 : 1)
                 Group {
-                        Text(step)
-                            .font(.title3.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .contentTransition(.opacity)
-                            .padding(.top, 4)
-                        ProgressView()
-                            .controlSize(.small)
-                            .padding(.top, 24)
-                        Button("Cancel", action: cancel)
-                            .buttonStyle(.glass)
-                            .controlSize(.large)
-                            .keyboardShortcut(.cancelAction)
-                            .disabled(arriving)
-                            .padding(.top, 28)
-                    }
+                    Text(step)
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .contentTransition(.opacity)
+                        .animation(.smooth(duration: 0.3), value: step)
+                        .accessibilityAddTraits(.updatesFrequently)
+                        .padding(.top, 6)
+                    Button("Cancel", action: cancel)
+                        .buttonStyle(.glass)
+                        .controlSize(.large)
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(arriving)
+                        .padding(.top, 28)
+                }
                 .opacity(lift ? 0 : 1)
                 .offset(y: lift ? 10 : 0)
             }
-            .padding(Layout.gutter)
+            .frame(width: Vortex.room(in: geo.size))
+            .position(middle)
         }
+        .ignoresSafeArea()
         .allowsHitTesting(!arriving)
         .onChange(of: arriving, initial: true) { _, arriving in
             if arriving { Task { await arrive() } }
@@ -1015,6 +1035,165 @@ private struct ConnectingView: View {
         arrived()
     }
 }
+
+/// The connecting screen's one moving thing: a ring of light streams turning about the middle of
+/// the window on plain dark, in the app's blues, with the console's name inside it. While the
+/// console wakes the streams are few, dim and scattered, and gather slowly. Once Couchjet is
+/// reaching it they draw into a bright, fast ring. Reduce Motion holds the ring still.
+private struct Vortex: View {
+    var mode: Mode
+
+    enum Mode {
+        /// The console is still being woken.
+        case waking
+        /// A connection is on its way to it.
+        case reaching
+        /// The picture is in: one last flare before the screen opens through the ring.
+        case surging
+
+        /// How lit the ring gets, and about how many seconds it takes to get there.
+        var target: Double {
+            switch self {
+            case .waking: 0.4
+            case .reaching: 1
+            case .surging: 1.35
+            }
+        }
+        var seconds: Double { self == .waking ? 3.5 : 0.7 }
+    }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appearsActive) private var appearsActive
+    @State private var flow = Flow()
+
+    /// The ring's middle line, as a part of the square the vortex is drawn in.
+    private static let ringRadius = 0.4
+    /// The square takes this much of the window's short side, within these bounds.
+    private static let fill = 0.8
+    private static let narrowest: CGFloat = 340
+    private static let widest: CGFloat = 600
+
+    /// The side of the square the vortex is drawn in.
+    static func width(in size: CGSize) -> CGFloat {
+        min(max(min(size.width, size.height) * fill, narrowest), widest)
+    }
+
+    /// How wide the words inside the ring may be: the chord of its clear middle (which the most
+    /// scattered streams leave about three quarters of the ring's radius wide) at the height the
+    /// name's line sits above the center.
+    static func room(in size: CGSize) -> CGFloat {
+        let clear = width(in: size) * ringRadius * 0.76
+        let rise: CGFloat = 64
+        return 2 * (clear * clear - rise * rise).squareRoot()
+    }
+
+    var body: some View {
+        let still = reduceMotion || !appearsActive
+        // 60 frames a second is plenty for light this soft, on any display.
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: still)) { timeline in
+            let (turn, energy) = flow.advance(to: timeline.date, mode: mode, still: still)
+            Canvas { context, size in
+                let strokes = Self.strokes(in: size, turn: turn, energy: energy)
+                // Light adds up where streams cross, the way the app's glossy folds crest to white.
+                context.blendMode = .plusLighter
+                // Drawn twice: once out of focus for the glow each stream throws, once sharp.
+                context.drawLayer { glow in
+                    glow.addFilter(.blur(radius: size.width / 40))
+                    for stroke in strokes { glow.stroke(stroke.path, with: stroke.shading, style: stroke.style) }
+                }
+                for stroke in strokes { context.stroke(stroke.path, with: stroke.shading, style: stroke.style) }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// What never changes about one stream.
+    private struct Stream {
+        /// How far off the ring's middle line it runs (-1...1, most near 0), and how fast it laps.
+        let stray, speed: Double
+        /// Where on the ring it starts, how long it is at full light, and its own slow swell.
+        let start, length, swellRate, swellStart: Double
+        let color: Color
+        let glow, weight: Double
+
+        static let all = (0..<84).map { index in
+            let (a, b, c, d) = (hash(index, 1), hash(index, 2), hash(index, 3), hash(index, 4))
+            // Deep blue to ice, most of them blue.
+            return Stream(stray: (2 * a - 1) * abs(2 * a - 1), speed: 1.0 + 1.3 * b,
+                          start: c * 2 * .pi, length: 0.35 + 1.1 * c, swellRate: 0.6 + d, swellStart: b * 2 * .pi,
+                          color: Color.playStationBlue.mix(with: Color(red: 0.84, green: 0.92, blue: 1), by: d * d),
+                          glow: lerp(0.25, 1, b), weight: 0.8 + 2.4 * d * d)
+        }
+
+        /// A fixed number in 0...1 for each stream and trait, so the ring is the same every launch.
+        private static func hash(_ stream: Int, _ trait: Int) -> Double {
+            let x = sin(Double(stream) * 127.1 + Double(trait) * 311.7) * 43758.5453
+            return x - x.rounded(.down)
+        }
+    }
+
+    /// This frame's streams, ready to stroke.
+    private static func strokes(in size: CGSize, turn: Double, energy: Double)
+        -> [(path: Path, shading: GraphicsContext.Shading, style: StrokeStyle)] {
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let ring = size.width * ringRadius
+        let lit = min(energy, 1)
+        // Most streams run near the ring's middle line and a few stray. Asleep, they scatter wider.
+        let scatter = lerp(0.22, 0.10, lit)
+        let reach = lerp(0.45, 1, lit)
+        let brightness = lerp(0.12, 1, energy)
+        let thickness = size.width / 360
+        return Stream.all.map { stream in
+            let stray = stream.stray * scatter
+            let head = turn * stream.speed * (1 - 1.5 * stray) + stream.start
+            let length = stream.length * reach
+            // Each stream is drawn inward along its length, and rides a slow swell of its own.
+            let middle = 1 + stray + 0.012 * sin(turn * stream.swellRate + stream.swellStart)
+            var path = Path()
+            for step in 0...10 {
+                let back = Double(step) / 10
+                let angle = head - back * length
+                let radius = ring * (middle + 0.07 * back * back)
+                let point = CGPoint(x: center.x + radius * cos(angle), y: center.y + radius * sin(angle))
+                if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            // The gradient turns with the stream: full at the head (and the cap just past it), clear at the tail.
+            let color = stream.color.opacity(stream.glow * brightness)
+            let fade = Gradient(stops: [.init(color: color, location: 0), .init(color: color, location: 0.02),
+                                        .init(color: color.opacity(0), location: 0.03),
+                                        .init(color: color.opacity(0), location: 1 - length / (2 * .pi)),
+                                        .init(color: color, location: 1)])
+            return (path, .conicGradient(fade, center: center, angle: .radians(head)),
+                    StrokeStyle(lineWidth: thickness * stream.weight, lineCap: .round, lineJoin: .round))
+        }
+    }
+
+    /// How far the ring has turned and how lit it is. Both are eased frame to frame, so a change
+    /// of state bends the motion and never jumps it.
+    private final class Flow {
+        private var last: Date?
+        private var turn = 0.0
+        private var energy = 0.0
+
+        func advance(to date: Date, mode: Mode, still: Bool) -> (turn: Double, energy: Double) {
+            // A held ring can't ease into its state, so it shows it at once.
+            if still {
+                energy = mode.target
+                last = nil
+                return (turn, energy)
+            }
+            defer { self.last = date }
+            guard let last else { return (turn, energy) }
+            let step = min(max(date.timeIntervalSince(last), 0), 1.0 / 15)
+            energy += (mode.target - energy) * min(step * 3 / mode.seconds, 1)
+            turn += step * lerp(0.3, 1, energy)
+            return (turn, energy)
+        }
+    }
+}
+
+/// `low` at 0, `high` at 1.
+private func lerp(_ low: Double, _ high: Double, _ t: Double) -> Double { low + (high - low) * t }
 
 extension View {
     /// Picture in Picture: two buttons in place of the bar, and a double-click for full size.
@@ -1303,7 +1482,7 @@ private struct HUD: View {
                             .fixedSize()
                     } icon: {
                         Image(systemName: BatteryGlyph.name(level: level, charging: pad.charging))
-                            .foregroundStyle(level < 0.2 && !pad.charging ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
+                            .foregroundStyle(BatteryGlyph.isLow(level: level, charging: pad.charging) ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
                     }
                     .font(.body.weight(.semibold))
                     .padding(.horizontal, 14)
@@ -1392,6 +1571,11 @@ private struct HUD: View {
 }
 
 enum BatteryGlyph {
+    /// Needs charging or new batteries. Judged on the whole percent shown, so "20%" is never low.
+    static func isLow(level: Float, charging: Bool) -> Bool {
+        !charging && (level * 100).rounded() < 20
+    }
+
     static func name(level: Float, charging: Bool) -> String {
         if charging { return "battery.100percent.bolt" }
         return switch level {

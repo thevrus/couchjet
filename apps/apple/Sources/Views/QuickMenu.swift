@@ -390,7 +390,7 @@ private struct StreamReadout: View {
                 LabeledRow("Controller") {
                     HStack(spacing: 6) {
                         Image(systemName: BatteryGlyph.name(level: level, charging: pad.charging))
-                            .foregroundStyle(level < 0.2 && !pad.charging ? .red : .white)
+                            .foregroundStyle(BatteryGlyph.isLow(level: level, charging: pad.charging) ? .red : .white)
                             .accessibilityHidden(true)
                         Text(level.formatted(.percent.precision(.fractionLength(0)))
                             + (pad.charging ? ", charging" : ""))

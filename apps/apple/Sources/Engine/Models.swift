@@ -438,4 +438,7 @@ extension Color {
             green: Double((hex >> 8) & 0xFF) / 255,
             blue: Double(hex & 0xFF) / 255)
     }
+
+    /// The near-black under everything: the backdrop's floor and the connecting screen.
+    static let ink = Color(hex: 0x030509)
 }
