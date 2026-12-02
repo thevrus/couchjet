@@ -52,6 +52,26 @@ fn a_dependent_chain_is_skipped_until_a_picture_predicts_only_from_delivered_one
     assert!(!g.wants_idr(1_000_000));
 }
 
+/// The decoder never sees skipped pictures, so it derives each POC from the last delivered one;
+/// with a 4-bit LSB that holds only within 8 POCs of it.
+#[test]
+fn after_a_skip_of_more_than_half_the_poc_lsb_range_even_an_intact_reference_is_not_enough() {
+    let mut g = RefGate::new(false);
+    assert_eq!(run(&mut g, 0, &[idr(0), pic(1, &[0])]), [true, true]);
+    // POC 2 is lost; 3..=11 hang on it (9 frames).
+    let chain: Vec<Pic> = (3..=11).map(|p| pic(p, &[p - 1])).collect();
+    assert!(run(&mut g, 100_000, &chain).iter().all(|&a| !a));
+    // 12 predicts only from 1, which the decoder has, but 12 - 1 > 8: still held back.
+    assert!(!j(&mut g, 300_000, Ok(pic(12, &[1])), false));
+    assert!(g.wants_idr(300_000));
+    // Within 8 of the last delivered picture it would have passed.
+    let mut g = RefGate::new(false);
+    run(&mut g, 0, &[idr(0), pic(1, &[0])]);
+    let chain: Vec<Pic> = (3..=8).map(|p| pic(p, &[p - 1])).collect();
+    assert!(run(&mut g, 100_000, &chain).iter().all(|&a| !a));
+    assert!(j(&mut g, 300_000, Ok(pic(9, &[1])), false));
+}
+
 #[test]
 fn a_run_wants_an_idr_from_150_ms_until_an_admitted_frame_or_an_irap() {
     let mut g = RefGate::new(false);

@@ -46,6 +46,9 @@ pub(crate) struct RefGate {
     /// two advance together while POC derivation holds.
     last_index: Option<u16>,
     last_poc: Option<i64>,
+    /// POC of the last picture delivered: the decoder derives each POC from it alone, since it
+    /// never sees the skipped ones.
+    last_delivered: Option<i64>,
     run: Option<Run>,
     v: bool,
 }
@@ -61,6 +64,7 @@ impl RefGate {
             next: 0,
             last_index: None,
             last_poc: None,
+            last_delivered: None,
             run: None,
             v: verbose,
         }
@@ -119,6 +123,15 @@ impl RefGate {
                     self.lost = true;
                     return self.judge_blind(now_us);
                 }
+                // The decoder's own POC derivation runs from the last delivered picture: a skip
+                // of more than half the LSB range would make it misplace this one.
+                let half = i64::from(p.max_poc_lsb / 2);
+                let decoder_poc_ok = self.last_delivered.is_some_and(|d| p.poc - d > -half && p.poc - d <= half);
+                if !decoder_poc_ok {
+                    self.lost = true;
+                    self.skip(now_us, false);
+                    return false;
+                }
                 let refs_here = p.used_st.as_slice().iter().all(|r| self.delivered[..self.len].contains(r));
                 if refs_here && !(p.used_lt() && self.lost) {
                     self.deliver(p.poc);
@@ -159,6 +172,7 @@ impl RefGate {
     }
 
     fn deliver(&mut self, poc: i64) {
+        self.last_delivered = Some(poc);
         self.delivered[self.next] = poc;
         self.next = (self.next + 1) % DELIVERED;
         self.len = (self.len + 1).min(DELIVERED);
