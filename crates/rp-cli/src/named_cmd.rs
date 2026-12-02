@@ -46,6 +46,10 @@ fn add<'a>(all: &mut Consoles, name: &'a str, ip: &str, regist: &str, ps4: bool)
     }
     all.upsert(Entry { name: name.to_string(), ip, regist: regist.to_string(), ps4 });
     all.set_default(name);
+    // A path the line format cannot carry would corrupt the file, so refuse it here.
+    if Consoles::parse(&all.to_text()).as_ref() != Ok(&*all) {
+        return Err(Fail::usage("that regist path cannot be saved (no ` #`, no trailing ` ps4`, no trailing space)"));
+    }
     Ok(name)
 }
 
@@ -113,6 +117,38 @@ mod tests {
         // Binary keys and empty keys give nothing, and the error says no more than that.
         assert_eq!(wake_credential(&[0xFF; 16]), None);
         assert_eq!(wake_credential(&[0; 16]), None);
+    }
+
+    fn tried(path: &str) -> Result<(), Fail> {
+        // Paths do not need to exist for the round-trip check, so build the list directly.
+        let mut all = Consoles::default();
+        all.upsert(Entry { name: "den".into(), ip: "10.0.0.7".parse().unwrap(), regist: path.into(), ps4: false });
+        all.set_default("den");
+        if Consoles::parse(&all.to_text()).as_ref() != Ok(&all) { Err(Fail::usage("x")) } else { Ok(()) }
+    }
+
+    #[test]
+    fn paths_the_line_format_cannot_carry_are_rejected() {
+        assert!(tried("/k/a.regist").is_ok() && tried("/k/my den.regist").is_ok() && tried("/k/a#1").is_ok());
+        for bad in ["/k/a #b", "/k/a ps4", "/k/a ", "/k/a\tps4"] {
+            assert!(tried(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn add_refuses_an_unsavable_path_for_a_real_file() {
+        let dir = std::env::temp_dir().join(format!("rp-cli-add-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("a ps4");
+        std::fs::write(&bad, "x").unwrap();
+        let mut all = Consoles::default();
+        let e = add(&mut all, "den", "10.0.0.7", bad.to_str().unwrap(), false).unwrap_err();
+        assert_eq!(e.code, 2);
+        let good = dir.join("a.regist");
+        std::fs::write(&good, "x").unwrap();
+        assert!(add(&mut all, "den", "10.0.0.7", good.to_str().unwrap(), false).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

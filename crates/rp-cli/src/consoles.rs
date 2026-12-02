@@ -119,7 +119,8 @@ fn strip_comment(line: &str) -> &str {
     }
 }
 
-/// `$XDG_CONFIG_HOME/rp`, else `$HOME/.config/rp` (where pairing writes its keys).
+/// `$XDG_CONFIG_HOME/rp`, else `$HOME/.config/rp`. The Apple app keeps its pairings in
+/// `~/.config/rp` (`Pairing.swift`), and rp-core takes the directory as an argument.
 pub fn config_dir_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     match xdg.filter(|x| !x.is_empty()) {
         Some(x) => Some(PathBuf::from(x).join("rp")),
@@ -141,26 +142,35 @@ pub fn load(dir: &Path) -> Result<Consoles, String> {
     }
 }
 
-/// Writes `consoles.tmp` (mode 0600) next to it, then renames it over `consoles`.
+/// Writes `consoles.tmp` (mode 0600) next to it, then renames it over `consoles`. A leftover
+/// tmp file, or a symlink in its place, is removed first and never written through.
 pub fn save(dir: &Path, c: &Consoles) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
+    create_private_dir(dir)?;
     let tmp = dir.join(TMP);
+    let _ = fs::remove_file(&tmp);
     let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
     let mut f = opts.open(&tmp)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        f.set_permissions(fs::Permissions::from_mode(0o600))?;
-    }
     f.write_all(c.to_text().as_bytes())?;
     f.sync_all()?;
     drop(f);
     fs::rename(&tmp, dir.join(FILE)).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })
+}
+
+/// Mode 0700 for a directory made here. An existing directory keeps its permissions.
+#[cfg(unix)]
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)
 }
 
 #[cfg(test)]
@@ -251,5 +261,36 @@ mod tests {
         save(&dir, &sample()).unwrap();
         assert_eq!(fs::metadata(dir.join(FILE)).unwrap().permissions().mode() & 0o777, 0o600);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_tmp_is_not_written_through() {
+        let dir = temp("symlink");
+        let key = dir.join("den.regist");
+        fs::write(&key, "rp-key not-a-real-key\n").unwrap();
+        std::os::unix::fs::symlink(&key, dir.join(TMP)).unwrap();
+        save(&dir, &sample()).unwrap();
+        assert_eq!(fs::read_to_string(&key).unwrap(), "rp-key not-a-real-key\n");
+        let meta = fs::symlink_metadata(dir.join(FILE)).unwrap();
+        assert!(meta.is_file() && !meta.file_type().is_symlink());
+        assert_eq!(load(&dir).unwrap(), sample());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_config_dir_is_private_and_an_old_one_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let base = temp("dirmode");
+        let fresh = base.join("a").join("rp");
+        save(&fresh, &sample()).unwrap();
+        assert_eq!(fs::metadata(&fresh).unwrap().permissions().mode() & 0o777, 0o700);
+        let old = base.join("old");
+        fs::create_dir(&old).unwrap();
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+        save(&old, &sample()).unwrap();
+        assert_eq!(fs::metadata(&old).unwrap().permissions().mode() & 0o777, 0o755);
+        fs::remove_dir_all(&base).unwrap();
     }
 }

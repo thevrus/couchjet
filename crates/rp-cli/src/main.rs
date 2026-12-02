@@ -171,6 +171,13 @@ mod tests {
     }
 
     #[test]
+    fn old_forms_keep_their_errors() {
+        assert_eq!(run(&["wake", "10.0.0.7"], false).unwrap_err().code, 2);
+        assert_eq!(run(&["wake", "10.0.0.7", "zz"], false).unwrap_err().code, 1);
+        assert_eq!(run(&["rest", "10.0.0.7"], false).unwrap_err().code, 2);
+    }
+
+    #[test]
     fn unknown_commands_are_usage_errors() {
         assert_eq!(run(&["bogus"], false).unwrap_err().code, 2);
         assert_eq!(run(&[], false).unwrap_err().code, 2);
