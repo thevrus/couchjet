@@ -2,7 +2,7 @@
 //! picture the decoder never got, instead of every frame until the next IDR.
 //!
 //! [`RefGate`] reads each assembled access unit's slice header ([`rp_proto::hevc`]) and keeps
-//! the POCs delivered to the decoder in the current coded video sequence. A frame passes when
+//! the POCs delivered to the decoder since the last IRAP. A frame passes when
 //! every short-term picture it predicts from was delivered; otherwise it is skipped, and its POC
 //! never joins the set, so what predicts from it is skipped too. The decoder therefore never
 //! gets a frame with a missing reference, and its own failure path keeps meaning a real decoder

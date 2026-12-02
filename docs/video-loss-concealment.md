@@ -35,9 +35,10 @@ The cut of that capture in `crates/rp-proto/testdata/phase0_cut.h265` drives the
 
 `RefGate` reads the parameter sets from the profile header and, for each assembled access unit,
 the first slice segment header, with POC per H.265 8.3.1. It keeps the POCs it delivered to the
-decoder in the current coded video sequence, in a ring of the last 32.
+decoder since the last IRAP, in a ring of the last 32.
 
-- An IRAP (IDR, BLA, CRA) always passes. One that starts a sequence clears the set.
+- An IRAP (IDR, BLA, CRA) always passes and clears the set: pictures before it are no
+  reference for the trailing pictures after it, even when a CRA keeps the POC running.
 - Any other frame passes only if every short-term picture it predicts from
   (`used_by_curr_pic`) is in the set.
 - A frame that predicts from a long-term picture passes only if no loss happened since the last
@@ -99,3 +100,7 @@ every frame until it arrives. H.264 always works the old way.
   the first slice. A CRA after it would not count as a sequence start. The console sends IDRs,
   not CRAs.
 - Only the first slice segment header of each AU is read. The console sends one slice per frame.
+- Decode order is assumed to equal output (POC) order, with no leading pictures. The console
+  sends neither B-frame reordering nor RASL/RADL pictures. A leading picture (RASL or RADL)
+  has a POC below its IRAP's, so it fails the POC check: tracking turns off and frames are
+  held until the next IRAP. That is the safe side.

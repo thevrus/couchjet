@@ -154,3 +154,16 @@ fn on_the_live_capture_only_the_aus_after_each_drop_are_skipped() {
     }
     assert_eq!(skipped, [121, 240]);
 }
+
+/// A CRA that does not start a coded video sequence keeps the POC running, but pictures before
+/// it are still no reference for the trailing pictures after it (8.3.2): one that names a
+/// pre-CRA POC is held back, though that picture was delivered.
+#[test]
+fn after_a_mid_sequence_cra_a_picture_referencing_a_pre_cra_poc_is_skipped() {
+    let mut g = RefGate::new(false);
+    assert_eq!(run(&mut g, 0, &[idr(0), pic(1, &[0]), pic(2, &[1])]), [true, true, true]);
+    let cra = Pic { nal_type: 21, irap: true, starts_sequence: false, ..pic(3, &[]) };
+    assert_eq!(run(&mut g, 100_000, &[cra, pic(4, &[3]), pic(5, &[4, 2])]), [true, true, false]);
+    // The CRA and what follows from it still pass.
+    assert!(j(&mut g, 200_000, Ok(pic(6, &[4])), false));
+}
