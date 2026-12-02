@@ -87,7 +87,11 @@ const IDR: [u8; 6] = [0, 0, 0, 1, 0x65, 0xaa];
 const P: [u8; 6] = [0, 0, 0, 1, 0x41, 0xbb];
 
 fn media() -> MediaRx {
-    MediaRx::new(MediaConfig { codec: Codec::H264, fps: 60, deadline_us: DEADLINE_US, start_us: 0, verbose: false })
+    MediaRx::new(MediaConfig { codec: Codec::H264, fps: 60, deadline_us: DEADLINE_US, start_us: 0, verbose: false, drop_frame_every: None })
+}
+
+fn media_dropping(n: u32) -> MediaRx {
+    MediaRx::new(MediaConfig { codec: Codec::H264, fps: 60, deadline_us: DEADLINE_US, start_us: 0, verbose: false, drop_frame_every: Some(n) })
 }
 
 fn info() -> StreamInfo {
@@ -286,6 +290,61 @@ fn the_sample_counts_bytes_frames_and_assembly_latency() {
     assert!(!s.stream_end);
     let s = m.sample(600_000, true, link);
     assert_eq!((s.net.frames, s.net.av_bytes, s.idr_requests), (0, 0, 1), "counters since the last sample; requests so far");
+}
+
+fn delivered(io: &mut ScriptIo) -> Vec<u16> {
+    io.take().into_iter().filter_map(|c| if let Call::Frame { index, .. } = c { Some(index) } else { None }).collect()
+}
+
+#[test]
+fn drop_every_3_drops_the_3rd_and_6th_non_idr_frame_with_one_corrupt_ask_each() {
+    let (mut m, mut io) = (media_dropping(3), ScriptIo::default());
+    m.configure(&info(), &mut io);
+    io.take();
+    feed(&mut m, 1_000, &frame(1, 0, &IDR), &mut io);
+    let mut asked = vec![];
+    for i in 2..=8u16 {
+        feed(&mut m, i as u64 * 1_000, &frame(i, 0, &P), &mut io);
+        asked.push(asks(&mut m));
+    }
+    // P frames are 2..=8: the 3rd is frame 4, the 6th is frame 7.
+    assert_eq!(delivered(&mut io), [1, 2, 3, 5, 6, 8]);
+    for (i, a) in asked.iter().enumerate() {
+        let idx = i as u16 + 2;
+        let want = if idx == 4 || idx == 7 { vec![Ask::Corrupt { from: idx, to: idx }] } else { vec![] };
+        assert_eq!(*a, want, "asks after frame {idx}");
+    }
+    let s = m.sample(10_000, false, LinkFacts::default());
+    assert_eq!((s.net.frames, s.net.corrupt), (6, 2));
+}
+
+#[test]
+fn drop_every_never_drops_an_idr_and_an_idr_does_not_advance_the_count() {
+    let (mut m, mut io) = (media_dropping(2), ScriptIo::default());
+    m.configure(&info(), &mut io);
+    io.take();
+    // IDR, P(1st), IDR, IDR, P(2nd: dropped), IDR, P(3rd), P(4th: dropped).
+    let script = [(1, &IDR), (2, &P), (3, &IDR), (4, &IDR), (5, &P), (6, &IDR), (7, &P), (8, &P)];
+    for (i, p) in script {
+        feed(&mut m, i as u64 * 1_000, &frame(i, 0, p), &mut io);
+    }
+    assert_eq!(delivered(&mut io), [1, 2, 3, 4, 6, 7]);
+    assert_eq!(asks(&mut m), vec![Ask::Corrupt { from: 5, to: 5 }, Ask::Corrupt { from: 8, to: 8 }]);
+}
+
+#[test]
+fn drop_every_none_and_zero_drop_nothing() {
+    for mut m in [media(), media_dropping(0)] {
+        let mut io = ScriptIo::default();
+        m.configure(&info(), &mut io);
+        io.take();
+        feed(&mut m, 1_000, &frame(1, 0, &IDR), &mut io);
+        for i in 2..=10u16 {
+            feed(&mut m, i as u64 * 1_000, &frame(i, 0, &P), &mut io);
+        }
+        assert_eq!(delivered(&mut io), (1..=10).collect::<Vec<_>>());
+        assert_eq!(asks(&mut m), vec![]);
+    }
 }
 
 /// A [`StreamIo`] that counts and keeps nothing, so it allocates nothing itself.

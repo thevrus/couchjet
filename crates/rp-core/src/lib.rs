@@ -194,6 +194,11 @@ pub struct Tuning {
     /// Never wake the console: one in rest mode, or not answering, ends the session with
     /// `Unreachable` (`rp rest` must not wake what it is putting to sleep).
     pub no_wake: bool,
+    /// Test knob: drop every Nth assembled non-IDR frame. The frame never reaches the sink;
+    /// the client reports it as corrupt (a `Corrupt` gap report) and does not ask for an IDR.
+    /// For measuring whether the console stops referencing the lost picture. `None` (the
+    /// default) and `Some(0)` drop nothing.
+    pub drop_frame_every: Option<u32>,
 }
 
 /// Network counters over an interval (or in total).

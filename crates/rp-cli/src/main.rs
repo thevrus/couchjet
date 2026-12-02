@@ -24,6 +24,8 @@ const USAGE: &str = "usage:
                                         Add Device screen with the PIN open)
   rp stream <ip> <regist-file> --dump <out> [--seconds N] [--res 720|1080|1440|2160] [--deadline-ms N]
             [--fps 30|60] [--bitrate kbps] [--codec h264|h265|h265hdr]
+            [--drop-frame-every N]    test knob: drop every Nth non-IDR frame (N >= 2), report it
+                                      corrupt, ask for no IDR
                                         stream video to an Annex-B file (default 1080p60 H.265)
   rp play <ip> <regist-file> [--fps 60] [--width 1920 --height 1080] [--bitrate-kbps N]
           [--deadline-ms N] [--codec h264|h265|h265hdr]

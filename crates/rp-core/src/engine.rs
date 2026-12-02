@@ -1009,7 +1009,7 @@ fn stream(
             path_mtu: path_mtu as usize,
             verbose: v,
         },
-        media: MediaConfig { codec, fps, deadline_us, start_us, verbose: v },
+        media: MediaConfig { codec, fps, deadline_us, start_us, verbose: v, drop_frame_every: cx.tuning.drop_frame_every },
         no_video_us: (height > 1080).then_some(NO_VIDEO_US),
         // Only with a lower level to go to, and a login that restarts unattended.
         step_down: !cx.passcode_login && cx.remote.is_none() && resilience::lower(level).is_some(),

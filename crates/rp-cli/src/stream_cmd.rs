@@ -29,6 +29,8 @@ pub(crate) struct Opts {
     pub codec: Codec,
     /// Frame assembly deadline; default two frame intervals (see `parse_opts`).
     pub deadline_us: Option<u64>,
+    /// Test knob (`rp stream` only): drop every Nth non-IDR frame, N >= 2.
+    pub drop_frame_every: Option<u32>,
 }
 
 /// `dump_required`: `rp stream` needs `--dump`; `rp play` rejects it.
@@ -42,6 +44,7 @@ pub(crate) fn parse_opts(rest: &[&str], dump_required: bool) -> Result<Opts, Str
         bitrate_kbps: 30000,
         codec: Codec::H265,
         deadline_us: None,
+        drop_frame_every: None,
     };
     let mut it = rest.iter();
     while let Some(&flag) = it.next() {
@@ -62,6 +65,12 @@ pub(crate) fn parse_opts(rest: &[&str], dump_required: bool) -> Result<Opts, Str
                 }
             }
             "--deadline-ms" => o.deadline_us = Some(num(val()?)? as u64 * 1000),
+            "--drop-frame-every" => {
+                o.drop_frame_every = match num(val()?)? {
+                    n if n >= 2 => Some(n),
+                    n => return Err(format!("--drop-frame-every {n}: use N >= 2")),
+                }
+            }
             "--width" => o.width = num(val()?)?,
             "--height" => o.height = num(val()?)?,
             "--fps" => o.fps = num(val()?)?,
@@ -90,6 +99,9 @@ pub(crate) fn parse_opts(rest: &[&str], dump_required: bool) -> Result<Opts, Str
     if !dump_required && !o.dump.is_empty() {
         return Err("--dump is not supported here".into());
     }
+    if !dump_required && o.drop_frame_every.is_some() {
+        return Err("--drop-frame-every is not supported here (rp stream only)".into());
+    }
     Ok(o)
 }
 
@@ -115,7 +127,7 @@ pub(crate) fn config_with_keys(ip: IpAddr, regist_key: [u8; 16], rp_key: [u8; 16
 pub(crate) fn tuning(o: &Opts, report: rp_core::ReportHook) -> Tuning {
     // `rp stream --dump` is headless; `rp play` plays game audio.
     let no_audio = !o.dump.is_empty();
-    Tuning { deadline_us: o.deadline_us, width: Some(o.width), verbose: true, report: Some(report), no_audio, no_wake: false }
+    Tuning { deadline_us: o.deadline_us, width: Some(o.width), verbose: true, report: Some(report), no_audio, no_wake: false, drop_frame_every: o.drop_frame_every }
 }
 
 /// Forwards state events to the CLI's main loop (stats are printed from the report hook).
@@ -277,4 +289,19 @@ pub fn run(ip: &str, regist_path: &str, rest: &[&str]) -> Result<(), String> {
     r?;
     eprintln!("wrote {}", opts.dump);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_opts;
+
+    #[test]
+    fn drop_frame_every_needs_n_of_2_or_more_and_rp_stream() {
+        let o = parse_opts(&["--dump", "o.h265", "--drop-frame-every", "3"], true).unwrap();
+        assert_eq!(o.drop_frame_every, Some(3));
+        assert_eq!(parse_opts(&["--dump", "o.h265"], true).unwrap().drop_frame_every, None);
+        assert!(parse_opts(&["--dump", "o.h265", "--drop-frame-every", "1"], true).is_err());
+        assert!(parse_opts(&["--dump", "o.h265", "--drop-frame-every", "0"], true).is_err());
+        assert!(parse_opts(&["--drop-frame-every", "3"], false).err().is_some_and(|e| e.contains("not supported")));
+    }
 }

@@ -26,6 +26,8 @@ pub(crate) struct MediaConfig {
     /// When the stream's Takion started (µs, session clock), for the first-frame log line.
     pub(crate) start_us: u64,
     pub(crate) verbose: bool,
+    /// Test knob ([`crate::Tuning::drop_frame_every`]): drop every Nth assembled non-IDR frame.
+    pub(crate) drop_frame_every: Option<u32>,
 }
 
 /// What MediaRx wants sent to the console.
@@ -66,6 +68,10 @@ struct Out {
     net: NetMeter,
     asks: Vec<Ask>,
     v: bool,
+    /// Drop every Nth non-IDR frame (test knob); `None` drops nothing.
+    drop_every: Option<u32>,
+    /// Non-IDR frames assembled so far, counted only while `drop_every` is set.
+    non_idr_seen: u32,
 }
 
 impl MediaRx {
@@ -89,6 +95,8 @@ impl MediaRx {
                 net: NetMeter::new(cfg.fps),
                 asks: Vec::with_capacity(ASKS_CAPACITY),
                 v: cfg.verbose,
+                drop_every: cfg.drop_frame_every.filter(|&n| n > 0),
+                non_idr_seen: 0,
             },
         }
     }
@@ -210,6 +218,17 @@ impl Out {
                     );
                     let p = self.profiles.get(f.adaptive_stream_index as usize);
                     self.got_video = Some(p.map_or((0, 0), |p| (p.width, p.height)));
+                }
+                if let Some(n) = self.drop_every
+                    && f.is_idr == Some(false)
+                {
+                    self.non_idr_seen = self.non_idr_seen.wrapping_add(1);
+                    if self.non_idr_seen.is_multiple_of(n) {
+                        log!(self.v, "drop-frame-every: dropping frame {} (non-IDR #{})", f.frame_index, self.non_idr_seen);
+                        self.net.corrupt_frame();
+                        self.asks.push(Ask::Corrupt { from: f.frame_index, to: f.frame_index });
+                        return;
+                    }
                 }
                 io.frame(&f);
                 let lat = now_us.saturating_sub(f.first_unit_us);
