@@ -848,10 +848,11 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Couchjet;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Couchjet reads your controller's battery level over Bluetooth, so it can show it while you play.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Couchjet looks for PlayStation consoles on your network so you can play them on this iPad.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Couchjet looks for PlayStation consoles on your network so you can play them on this device.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Couchjet uses the microphone only when you turn on voice chat, so friends in your party can hear you.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -868,7 +869,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
-				TARGETED_DEVICE_FAMILY = 2;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -1022,10 +1023,11 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Couchjet;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Couchjet reads your controller's battery level over Bluetooth, so it can show it while you play.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Couchjet looks for PlayStation consoles on your network so you can play them on this iPad.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Couchjet looks for PlayStation consoles on your network so you can play them on this device.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Couchjet uses the microphone only when you turn on voice chat, so friends in your party can hear you.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1042,7 +1044,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
-				TARGETED_DEVICE_FAMILY = 2;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
@@ -1066,7 +1068,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
-				TARGETED_DEVICE_FAMILY = 2;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
@@ -1090,7 +1092,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_STRICT_CONCURRENCY = complete;
 				SWIFT_VERSION = 6.0;
-				TARGETED_DEVICE_FAMILY = 2;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};

@@ -136,8 +136,8 @@ targets:
       base:
         # build-rust.sh puts each platform's archive in its own folder, so the Mac one stays put.
         LIBRARY_SEARCH_PATHS: "$(SRCROOT)/../../target/couchjet/$(CONFIGURATION:lower)$(EFFECTIVE_PLATFORM_NAME)"
-        # iPad only for now; an iPhone layout is a later step.
-        TARGETED_DEVICE_FAMILY: "2"
+        # One universal app: iPhone (1) and iPad (2).
+        TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO
         # The Rust engine is built for Apple silicon simulators only (aarch64-apple-ios-sim).
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
@@ -150,7 +150,8 @@ targets:
         COUCHJET_UPDATE_FEED: ""
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Couchjet looks for PlayStation consoles on your network so you can play them on this iPad.
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Couchjet looks for PlayStation consoles on your network so you can play them on this device.
 
   # The Play widget: a Home Screen / desktop widget with a Play button. It reads nothing from the
   # app. Touching it opens couchjet://play (widgetURL), and the app, in Library.play(fromLink:),
@@ -212,7 +213,7 @@ targets:
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
         SKIP_INSTALL: YES
-        TARGETED_DEVICE_FAMILY: "2"
+        TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO
         # The same personal team and signing as the iPad app.
         CODE_SIGN_STYLE: Automatic
