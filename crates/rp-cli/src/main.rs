@@ -1,24 +1,36 @@
 #[cfg(target_os = "macos")]
 mod app_window;
+mod args;
+mod consoles;
 mod hevc_refs;
+mod named_cmd;
 mod passcode_prompt;
 mod play_cmd;
 mod psn_cmd;
 mod rest_cmd;
+mod status_cmd;
 mod stream_cmd;
 
 use rp_proto::discovery::{self, Console};
 use std::net::IpAddr;
 use std::process::ExitCode;
-use std::time::Duration;
+use args::Fail;
+
+const SKILL: &str = include_str!("SKILL.md");
 
 const USAGE: &str = "usage:
-  rp discover [ip]                      find consoles (broadcast, or unicast to ip)
+  rp discover [ip] [--json]             find consoles (broadcast, or unicast to ip)
+  rp status [name|ip] [--json]          ask one console for its state and running app
+  rp use <name> <ip> <regist-file> [ps4]  save a named console and make it the default
+  rp use <name>                         make a saved console the default
+  rp consoles [--json]                  list the saved consoles
   rp wake <ip> <regist-key-hex> [ps4]   wake a console from rest mode
+  rp wake [name]                        the same for a saved console (default if no name)
   rp rest <ip> <regist-file>            put a console into rest mode (a running game is suspended)
+  rp rest [name]                        the same for a saved console
   rp psn                                sign in to PSN, print your account ID (for regist)
   rp psn login                          sign in to PSN and stay signed in (saved in the Keychain)
-  rp psn consoles                       list the PS5s linked to the signed-in account
+  rp psn consoles [--json]              list the PS5s linked to the signed-in account
   rp psn logout                         remove the saved PSN sign-in
   rp regist <ip> <pin> <psn-account-id-base64>
                                         pair with a console (keep its Link Device /
@@ -40,53 +52,90 @@ const USAGE: &str = "usage:
                                         (your game's picture and sound, no keys; never commit it)
   rp play --psn <console name> [same options]
                                         experimental: the same over the internet, through PSN
-                                        (after `rp psn login`; `rp psn consoles` lists the names)";
+                                        (after `rp psn login`; `rp psn consoles` lists the names)
+  rp --skill                            print a short guide for AI agents (markdown)
+
+rest, stream and play take a saved name, or nothing for the default console, in place of
+<ip> <regist-file>. --json can go anywhere and prints JSON on stdout (errors stay on stderr).
+
+exit codes: 0 ok, 1 error, 2 usage error, 3 console not found or not answering";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let res = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["discover"] => discover(None),
-        ["discover", ip] => ip.parse().map_err(|e| format!("bad ip: {e}")).and_then(|ip| discover(Some(ip))),
-        ["wake", ip, key] => wake(ip, key, Console::Ps5),
-        ["wake", ip, key, "ps4"] => wake(ip, key, Console::Ps4),
-        ["rest", ip, regist_file] => rest_cmd::run(ip, regist_file),
-        ["psn"] => psn_cmd::account_id(),
-        ["psn", "login"] => psn_cmd::login(),
-        ["psn", "consoles"] => psn_cmd::consoles(),
-        ["psn", "logout"] => psn_cmd::logout(),
-        ["regist", ip, pin, account_id] => regist(ip, pin, account_id),
-        ["hevc-refs", rest @ ..] => hevc_refs::run(rest),
-        ["stream", ip, regist_file, rest @ ..] => stream_cmd::run(ip, regist_file, rest),
-        ["play", "--psn", name, rest @ ..] => play_cmd::run_psn(name, rest),
-        ["play", ip, regist_file, rest @ ..] => play_cmd::run(ip, regist_file, rest),
-        _ => Err(USAGE.into()),
-    };
-    match res {
+    let (args, json) = args::strip_json(std::env::args().skip(1).collect());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match run(&args, json) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
-            ExitCode::FAILURE
+            eprintln!("{}", e.msg);
+            ExitCode::from(e.code)
         }
     }
 }
 
-fn discover(target: Option<IpAddr>) -> Result<(), String> {
-    let hosts = discovery::discover(target, Duration::from_secs(2)).map_err(|e| e.to_string())?;
-    if hosts.is_empty() {
-        return Err("no consoles found (same subnet? Remote Play enabled?)".into());
+/// Commands that print JSON under `--json`.
+fn takes_json(args: &[&str]) -> bool {
+    matches!(args, ["discover", ..] | ["status", ..] | ["consoles"] | ["psn", "consoles"])
+}
+
+fn run(args: &[&str], json: bool) -> Result<(), Fail> {
+    if json && !takes_json(args) {
+        return Err(Fail::usage("--json works with discover, status, consoles and psn consoles"));
     }
-    for h in hosts {
-        println!(
-            "{:<15} {:?} {:?}  {}  id={}  fw={}  app={}",
-            h.addr,
-            h.console(),
-            h.state,
-            h.host_name.as_deref().unwrap_or("?"),
-            h.host_id.as_deref().unwrap_or("?"),
-            h.system_version.as_deref().unwrap_or("?"),
-            h.running_app_name.as_deref().unwrap_or("-"),
-        );
+    let s = |r: Result<(), String>| r.map_err(Fail::from);
+    match args {
+        ["--skill"] => {
+            print!("{SKILL}");
+            Ok(())
+        }
+        ["discover"] => status_cmd::discover(None, json),
+        ["discover", ip] => status_cmd::discover(Some(ip.parse().map_err(|e| Fail::usage(format!("bad ip: {e}")))?), json),
+        ["status"] => status_target(None, json),
+        ["status", target] => status_target(Some(target), json),
+        ["consoles"] => named_cmd::list(json),
+        ["use", rest @ ..] => named_cmd::use_console(rest),
+        ["wake", ip, key] if ip.parse::<IpAddr>().is_ok() => s(wake(ip, key, Console::Ps5)),
+        ["wake", ip, key, "ps4"] if ip.parse::<IpAddr>().is_ok() => s(wake(ip, key, Console::Ps4)),
+        ["wake"] => wake_saved(None),
+        ["wake", name] if name.parse::<IpAddr>().is_err() => wake_saved(Some(name)),
+        ["rest", rest @ ..] => {
+            let r = args::resolve(args::split_spec(rest)?, named_cmd::load_all)?;
+            if !r.rest.is_empty() {
+                return Err(Fail::usage(USAGE));
+            }
+            s(rest_cmd::run(&r.ip.to_string(), &r.regist))
+        }
+        ["psn"] => s(psn_cmd::account_id()),
+        ["psn", "login"] => s(psn_cmd::login()),
+        ["psn", "consoles"] => s(psn_cmd::consoles(json)),
+        ["psn", "logout"] => s(psn_cmd::logout()),
+        ["regist", ip, pin, account_id] => s(regist(ip, pin, account_id)),
+        ["hevc-refs", rest @ ..] => s(hevc_refs::run(rest)),
+        ["stream", rest @ ..] => {
+            let r = args::resolve(args::split_spec(rest)?, named_cmd::load_all)?;
+            s(stream_cmd::run(&r.ip.to_string(), &r.regist, r.rest))
+        }
+        ["play", "--psn", name, rest @ ..] => s(play_cmd::run_psn(name, rest)),
+        ["play", rest @ ..] => {
+            let r = args::resolve(args::split_spec(rest)?, named_cmd::load_all)?;
+            s(play_cmd::run(&r.ip.to_string(), &r.regist, r.rest))
+        }
+        _ => Err(Fail::usage(USAGE)),
     }
+}
+
+/// An address is probed as given. A name, or nothing for the default, is looked up first.
+fn status_target(target: Option<&str>, json: bool) -> Result<(), Fail> {
+    let ip = match target.map(str::parse::<IpAddr>) {
+        Some(Ok(ip)) => ip,
+        _ => args::lookup(&named_cmd::load_all()?, target)?.ip,
+    };
+    status_cmd::status(ip, json)
+}
+
+fn wake_saved(name: Option<&str>) -> Result<(), Fail> {
+    let (ip, cred, console) = named_cmd::wake_for(name)?;
+    discovery::wakeup(ip, console, cred).map_err(|e| e.to_string())?;
+    println!("wake sent to {ip}");
     Ok(())
 }
 
@@ -108,4 +157,30 @@ fn regist(ip: &str, pin: &str, account_id: &str) -> Result<(), String> {
     println!("rp-regist-key   {}", rp_core::hex(&p.regist_key));
     println!("rp-key          {}", rp_core::hex(&p.rp_key));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_only_where_it_is_supported() {
+        assert!(takes_json(&["discover"]) && takes_json(&["status", "den"]) && takes_json(&["consoles"]) && takes_json(&["psn", "consoles"]));
+        assert!(!takes_json(&["wake", "den"]) && !takes_json(&["play"]) && !takes_json(&["psn", "login"]));
+        assert_eq!(run(&["wake"], true).unwrap_err().code, 2);
+    }
+
+    #[test]
+    fn unknown_commands_are_usage_errors() {
+        assert_eq!(run(&["bogus"], false).unwrap_err().code, 2);
+        assert_eq!(run(&[], false).unwrap_err().code, 2);
+        assert_eq!(run(&["discover", "not-an-ip"], false).unwrap_err().code, 2);
+    }
+
+    #[test]
+    fn usage_lists_the_exit_codes_and_skill_has_no_addresses() {
+        assert!(USAGE.contains("exit codes: 0 ok, 1 error, 2 usage error, 3 console not found"));
+        assert!(!SKILL.contains(';'));
+        assert!(!SKILL.split(|c: char| !(c.is_ascii_digit() || c == '.')).any(|w| w.parse::<IpAddr>().is_ok()));
+    }
 }

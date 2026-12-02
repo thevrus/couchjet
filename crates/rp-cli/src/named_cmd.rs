@@ -1,0 +1,134 @@
+//! `rp use`, `rp consoles`, and the wake credential for a saved console.
+//! Only paths are handled here. A regist file is opened read-only, only by `wake_for`, and
+//! nothing it holds is ever printed or put in an error.
+
+use crate::args::{Fail, lookup};
+use crate::consoles::{self, Consoles, Entry};
+use rp_core::RegistFile;
+use rp_proto::discovery::Console;
+use serde_json::{Value, json};
+use std::net::IpAddr;
+use std::path::Path;
+
+pub fn load_all() -> Result<Consoles, Fail> {
+    Ok(consoles::load(&consoles::config_dir()?)?)
+}
+
+/// `rp use <name>` switches the default. `rp use <name> <ip> <regist-file> [ps4]` saves the
+/// console, replacing one of the same name, and makes it the default.
+pub fn use_console(args: &[&str]) -> Result<(), Fail> {
+    let dir = consoles::config_dir()?;
+    let mut all = consoles::load(&dir)?;
+    let name = match *args {
+        [name] => {
+            if !all.set_default(name) {
+                return Err(Fail::not_found(format!("no saved console named {name} (`rp consoles` lists them)")));
+            }
+            name
+        }
+        [name, ip, regist] => add(&mut all, name, ip, regist, false)?,
+        [name, ip, regist, "ps4"] => add(&mut all, name, ip, regist, true)?,
+        _ => return Err(Fail::usage("usage: rp use <name> [<ip> <regist-file> [ps4]]")),
+    };
+    consoles::save(&dir, &all).map_err(|e| format!("save consoles: {e}"))?;
+    eprintln!("default console is now {name}");
+    Ok(())
+}
+
+fn add<'a>(all: &mut Consoles, name: &'a str, ip: &str, regist: &str, ps4: bool) -> Result<&'a str, Fail> {
+    consoles::check_name(name).map_err(Fail::usage)?;
+    let ip: IpAddr = ip.parse().map_err(|e| Fail::usage(format!("bad ip: {e}")))?;
+    // The path is stored, never opened here. A relative path would break from another directory.
+    let path = std::path::absolute(regist).map_err(|e| format!("bad regist path: {e}"))?;
+    let regist = path.to_str().filter(|p| !p.contains(['\n', '\r'])).ok_or_else(|| Fail::usage("regist path must be plain text on one line"))?;
+    if !path.is_file() {
+        return Err(Fail::usage(format!("no regist file at {regist}")));
+    }
+    all.upsert(Entry { name: name.to_string(), ip, regist: regist.to_string(), ps4 });
+    all.set_default(name);
+    Ok(name)
+}
+
+pub fn list_json(all: &Consoles) -> Value {
+    Value::Array(
+        all.entries
+            .iter()
+            .map(|e| {
+                json!({
+                    "name": e.name,
+                    "ip": e.ip.to_string(),
+                    "regist": e.regist,
+                    "ps4": e.ps4,
+                    "default": all.default.as_deref() == Some(&e.name),
+                })
+            })
+            .collect(),
+    )
+}
+
+pub fn list(json: bool) -> Result<(), Fail> {
+    let all = load_all()?;
+    if json {
+        println!("{}", list_json(&all));
+        return Ok(());
+    }
+    if all.entries.is_empty() {
+        eprintln!("no saved consoles (`rp use <name> <ip> <regist-file>` saves one)");
+    }
+    for e in &all.entries {
+        let mark = if all.default.as_deref() == Some(&e.name) { "*" } else { " " };
+        println!("{mark} {:<16} {:<15} {}{}", e.name, e.ip, e.regist, if e.ps4 { "  ps4" } else { "" });
+    }
+    Ok(())
+}
+
+/// The wake credential, the way the app derives it (`wake_credential` in rp-core's engine):
+/// the regist key's bytes up to the first NUL, read as ASCII hex.
+pub fn wake_credential(regist_key: &[u8; 16]) -> Option<u64> {
+    let len = regist_key.iter().position(|&b| b == 0).unwrap_or(16);
+    u64::from_str_radix(std::str::from_utf8(&regist_key[..len]).ok()?, 16).ok()
+}
+
+/// Address, credential and console type for waking a saved console.
+pub fn wake_for(name: Option<&str>) -> Result<(IpAddr, u64, Console), Fail> {
+    let all = load_all()?;
+    let e = lookup(&all, name)?;
+    // `RegistFile::load` reads only, and its errors name the path or the bad field, never a key.
+    let regist = RegistFile::load(Path::new(&e.regist))?;
+    let cred = wake_credential(&regist.regist_key)
+        .ok_or_else(|| Fail::from("this regist file has no wake credential (its registration key is not hex text), so pass the key: rp wake <ip> <regist-key-hex>".to_string()))?;
+    Ok((e.ip, cred, if e.ps4 { Console::Ps4 } else { Console::Ps5 }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credential_is_hex_text_up_to_the_nul() {
+        let mut k = [0u8; 16];
+        k[..8].copy_from_slice(b"1234abcd");
+        assert_eq!(wake_credential(&k), Some(0x1234abcd));
+        assert_eq!(wake_credential(&[b'f'; 16]), Some(u64::MAX));
+        // Binary keys and empty keys give nothing, and the error says no more than that.
+        assert_eq!(wake_credential(&[0xFF; 16]), None);
+        assert_eq!(wake_credential(&[0; 16]), None);
+    }
+
+    #[test]
+    fn consoles_json_shape_has_no_key_fields() {
+        let mut all = Consoles::default();
+        all.upsert(Entry { name: "den".into(), ip: "10.0.0.7".parse().unwrap(), regist: "/k/den.regist".into(), ps4: false });
+        all.upsert(Entry { name: "attic".into(), ip: "10.0.0.8".parse().unwrap(), regist: "/k/attic.regist".into(), ps4: true });
+        all.set_default("attic");
+        let v = list_json(&all);
+        assert_eq!(
+            v,
+            json!([
+                {"name": "den", "ip": "10.0.0.7", "regist": "/k/den.regist", "ps4": false, "default": false},
+                {"name": "attic", "ip": "10.0.0.8", "regist": "/k/attic.regist", "ps4": true, "default": true},
+            ])
+        );
+        assert_eq!(list_json(&Consoles::default()), json!([]));
+    }
+}

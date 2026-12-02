@@ -18,11 +18,17 @@ pub fn login() -> Result<(), String> {
     Ok(())
 }
 
-pub fn consoles() -> Result<(), String> {
+/// `--json` prints only each console's name and whether Remote Play is on, never its PSN id.
+pub fn consoles(json: bool) -> Result<(), String> {
     let list = Account::keychain().consoles().map_err(|e| match e {
         rp_psn::Error::NotSignedIn | rp_psn::Error::SignInExpired => format!("{e}\nRun `rp psn login`."),
         e => e.to_string(),
     })?;
+    if json {
+        let items: Vec<_> = list.iter().map(|c| serde_json::json!({ "name": c.name, "remote_play": c.remote_play })).collect();
+        println!("{}", serde_json::Value::Array(items));
+        return Ok(());
+    }
     if list.is_empty() {
         println!("No PS5 is linked to this account.");
     }

@@ -1760,6 +1760,7 @@ dependencies = [
  "rp-media",
  "rp-proto",
  "rp-psn",
+ "serde_json",
 ]
 
 [[package]]
