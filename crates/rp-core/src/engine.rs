@@ -15,7 +15,7 @@ use crate::stream::media_rx::MediaConfig;
 use crate::stream::media_rx::NetMeter;
 #[cfg(test)]
 use crate::stream::STATS_US;
-use crate::stream::{End, Ended, Halt, Input, Step, Stream, StreamConfig};
+use crate::stream::{recording, End, Ended, Halt, Input, Step, Stream, StreamConfig};
 use probe::{Outcome, Probe};
 use resilience::Level;
 use rp_proto::senkusha::SenkushaResult;
@@ -360,6 +360,8 @@ struct Ctx<'a> {
     probe: Probe,
     /// Set when the console is reached through PSN instead of the LAN.
     remote: Option<remote::State>,
+    /// Streams recorded so far (`Tuning::record`).
+    recorded: u32,
     v: bool,
 }
 
@@ -392,6 +394,7 @@ pub(crate) fn run(
                 passcode_login: false,
                 probe: Probe::Pending,
                 remote: link.map(remote::State::new),
+                recorded: 0,
                 v: tuning.verbose,
             };
             let r = session(&mut cx);
@@ -1020,6 +1023,19 @@ fn stream(
         Ok(s) => s,
         Err(end) => return end.into_result(),
     };
+    if let Some(path) = &cx.tuning.record {
+        cx.recorded += 1;
+        let path = recording_path(path, cx.recorded);
+        // Asked for explicitly, so a failure is said whatever the verbose flag; the stream goes on.
+        let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        match recording::Writer::create(&path, recording::RING_BYTES, unix_ms) {
+            Ok(w) => {
+                s.record(w);
+                log!(v, "recording to {}", path.display());
+            }
+            Err(e) => eprintln!("recording: {}: {e}", path.display()),
+        }
+    }
     cx.meter.stream_started();
     let lan = cx.remote.is_none();
     let path = PathFacts { probe_rtt_ms: probe.map(|r| r.rtt_us as f32 / 1000.0), mtu: path_mtu, through_vpn: vpn.is_some(), link: Link::Unknown };
@@ -1049,6 +1065,19 @@ fn stream(
     // Dropping `io` would flush too; this makes the order before `run`'s next push explicit.
     io.flush();
     ended.end.into_result()
+}
+
+/// The `n`-th stream's recording: `path` itself for the first, `<stem>-<n>.<ext>` after.
+fn recording_path(path: &std::path::Path, n: u32) -> std::path::PathBuf {
+    if n <= 1 {
+        return path.to_path_buf();
+    }
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = match path.extension() {
+        Some(ext) => format!("{stem}-{n}.{}", ext.to_string_lossy()),
+        None => format!("{stem}-{n}"),
+    };
+    path.with_file_name(name)
 }
 
 /// Where the driver learns that the world outside wants the stream to end.

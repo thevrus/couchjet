@@ -547,3 +547,153 @@ fn the_stream_reads_no_clock() {
         assert!(!src.contains(concat!("Instant", "::now")) && !src.contains(concat!("SystemTime", "::now")), "{name}");
     }
 }
+
+mod recorded {
+    use super::*;
+    use crate::stream::fake_console::{AUDIO_UNIT, CLIENT_KEY, HK};
+    use recording::{Reader, Record, Writer};
+    use rp_proto::ecdh::Ecdh;
+    use rp_proto::gkcrypt::{gen_gmac_key, gen_key_iv, INDEX_LOCAL, INDEX_REMOTE};
+    use rp_proto::rpcrypt::RpCrypt;
+    use rp_proto::target::Target;
+
+    /// The session's rpcrypt inputs in this test: bytes no recording could hold by chance.
+    const NONCE: [u8; 16] = [0x3c, 0x91, 0x0e, 0xd7, 0x5a, 0x22, 0xf8, 0x61, 0xb4, 0x09, 0x7d, 0xe3, 0x48, 0xa6, 0x1f, 0xc2];
+    const MORNING: [u8; 16] = [0xd5, 0x6e, 0x13, 0xa8, 0x77, 0x0c, 0xb9, 0x42, 0xe1, 0x5f, 0x2b, 0x96, 0x04, 0xcd, 0x8a, 0x31];
+    /// FakeConsole's private ECDH key.
+    const CONSOLE_KEY: [u8; 32] = [9; 32];
+
+    /// One video unit: padding word 0, then an H.265 IDR slice start. Not zeros, so a recording
+    /// that kept its ciphertext would differ.
+    const VIDEO_UNIT: [u8; 24] = [
+        0, 0, 0, 0, 0, 1, 0x26, 0x01, 0xaf, 0x11, 0x5c, 0xe3, 0x70, 0x9d, 0x42, 0xb8, 0x16, 0xf1, 0x2a, 0x6c, 0xd4, 0x83, 0x57, 0x0e,
+    ];
+
+    /// A scripted session recorded through the tap: handshake, a video frame, audio, the
+    /// decoder asking for an IDR, a stop. Returns the file's bytes and every datagram the console sent.
+    fn record_a_session(path: &std::path::Path) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let mut cfg = stream_config(1080);
+        cfg.link.rpcrypt = RpCrypt::init_auth(Target::Ps5_1, &NONCE, &MORNING).unwrap();
+        let mut s = Stream::new(cfg).unwrap();
+        s.record(Writer::create(path, recording::RING_BYTES, 0).unwrap());
+        let mut r = Run { s, io: ScriptIo::default(), console: FakeConsole::new() };
+        r.s.start(0, &mut r.io);
+        let mut wire = vec![];
+        for (t, step) in [(1_000, 0), (2_000, 1), (3_000, 2), (UP, 3)] {
+            // The console reads what the client sent before it answers (it learns the tag from INIT).
+            r.log();
+            let d = match step {
+                0 => r.console.init_ack(),
+                1 => r.console.cookie_ack(),
+                2 => r.console.bang(false),
+                _ => r.console.streaminfo(),
+            };
+            wire.push(d.clone());
+            woke(r.feed(t, d));
+        }
+        let d = r.console.video(1, &VIDEO_UNIT);
+        wire.push(d.clone());
+        woke(r.feed(UP + 500, d));
+        r.io.needs_idr = true;
+        for i in 0..20u16 {
+            let t = UP + 1_000 + i as u64 * 20_000;
+            let d = r.console.audio(i);
+            wire.push(d.clone());
+            woke(r.feed(t, d));
+            woke(r.tick(t + 1, false));
+        }
+        r.halt(UP + 500_000, Halt::Stop);
+        (std::fs::read(path).unwrap(), wire)
+    }
+
+    fn contains(hay: &[u8], needle: &[u8]) -> bool {
+        hay.windows(needle.len()).any(|w| w == needle)
+    }
+
+    /// Section 8.1: a recording holds decrypted messages and step inputs, never key material.
+    /// No 8-byte window of any secret this session used is in the file, and no datagram the
+    /// console sent (raw, MAC'd or encrypted) is either.
+    #[test]
+    fn a_recording_holds_no_key_material_and_no_raw_datagrams() {
+        let path = std::env::temp_dir().join(format!("rp-core-{}-keys.rprec", std::process::id()));
+        let (file, wire) = record_a_session(&path);
+        let _ = std::fs::remove_file(&path);
+        let client_pub = Ecdh::from_private_bytes(&CLIENT_KEY).unwrap().public_key().to_vec();
+        let shared = Ecdh::from_private_bytes(&CONSOLE_KEY).unwrap().derive_secret(&client_pub).unwrap();
+        // Both directions' stream keys as GkCrypt derives them, and their first GMAC key.
+        let (local_key, local_iv) = gen_key_iv(INDEX_LOCAL, &HK, &shared);
+        let (remote_key, remote_iv) = gen_key_iv(INDEX_REMOTE, &HK, &shared);
+        let (local_mac, remote_mac) = (gen_gmac_key(0, &local_key, &local_iv), gen_gmac_key(0, &remote_key, &remote_iv));
+        let secrets: [(&str, &[u8]); 12] = [
+            ("client key base", &local_key),
+            ("client IV", &local_iv),
+            ("client MAC key", &local_mac),
+            ("console key base", &remote_key),
+            ("console IV", &remote_iv),
+            ("console MAC key", &remote_mac),
+            ("handshake key", &HK),
+            ("client ECDH private key", &CLIENT_KEY),
+            ("console ECDH private key", &CONSOLE_KEY),
+            ("ECDH shared secret", &shared),
+            ("rpcrypt nonce", &NONCE),
+            ("rpcrypt morning", &MORNING),
+        ];
+        for (name, key) in secrets {
+            for w in key.windows(8) {
+                assert!(!contains(&file, w), "the recording holds part of the {name}");
+            }
+        }
+        for d in &wire {
+            assert!(!contains(&file, &d[..d.len().min(24)]), "the recording holds a raw datagram");
+            if d.len() >= 0x14 + 16 {
+                assert!(!contains(&file, &d[0x14..0x14 + 16]), "the recording holds an encrypted payload");
+            }
+        }
+        // Not vacuous: the session's media is in the file.
+        let mut r = Reader::new(&file[..]).unwrap();
+        let mut kinds = vec![];
+        while let Some((_, rec)) = r.next_record().unwrap() {
+            kinds.push(match rec {
+                Record::Start(_) => "start",
+                Record::Info(_) => "info",
+                Record::Connected => "connected",
+                Record::Av { header, data } if header.is_video => {
+                    assert_eq!(data, VIDEO_UNIT, "the decrypted video unit, not its ciphertext");
+                    "video"
+                }
+                Record::Av { data, .. } => {
+                    assert_eq!(data, [0; AUDIO_UNIT], "the decrypted audio, not its ciphertext");
+                    "av"
+                }
+                Record::NeedsIdr(_) => "needs_idr",
+                Record::Ask(_) => "ask",
+                Record::End(_) => "end",
+            });
+        }
+        assert_eq!(&kinds[..4], ["start", "info", "connected", "ask"], "{kinds:?}");
+        assert_eq!(kinds.iter().filter(|k| **k == "av").count(), 20);
+        assert_eq!(kinds.iter().filter(|k| **k == "video").count(), 1);
+        assert!(kinds.contains(&"needs_idr") && kinds.last() == Some(&"end"), "{kinds:?}");
+    }
+
+    /// The live tap and the replay agree: the same asks and the same audio, from the file alone.
+    #[test]
+    fn a_recorded_session_replays_to_what_it_did_live() {
+        let path = std::env::temp_dir().join(format!("rp-core-{}-replay.rprec", std::process::id()));
+        let (file, _) = record_a_session(&path);
+        let _ = std::fs::remove_file(&path);
+        let mut io = ScriptIo::default();
+        let out = recording::replay(&mut Reader::new(&file[..]).unwrap(), &mut io).unwrap();
+        out.check().unwrap();
+        assert_eq!(out.av, 21);
+        assert!(out.idr_asks >= 2, "the connect-time IDR and a paced one: {out:?}");
+        assert_eq!(io.calls.iter().filter(|c| matches!(c, Call::Audio(_))).count(), 20);
+    }
+
+    /// ADR-2 for the recorder too: the caller passes the wall clock in.
+    #[test]
+    fn the_recorder_reads_no_clock() {
+        let src = include_str!("recording.rs");
+        assert!(!src.contains(concat!("Instant", "::now")) && !src.contains(concat!("SystemTime", "::now")));
+    }
+}

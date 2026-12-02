@@ -13,7 +13,7 @@ use rp_proto::takion::FeedbackTx;
 /// `mic`, and the input handle it gives out in `connected`). Called through
 /// `&mut impl StreamIo`, so every call is monomorphized: no virtual call, copy or allocation is
 /// added on the AV path.
-pub(crate) trait StreamIo {
+pub trait StreamIo {
     // Out, per packet or per frame. No implementation may allocate, lock or log here.
 
     /// One datagram to the console. A failed send is the adapter's to count, not an error.
@@ -52,13 +52,13 @@ pub(crate) trait StreamIo {
 
 /// What [`StreamIo::configure`] sets up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Configure<'a> {
+pub enum Configure<'a> {
     Video { codec: Codec, header: &'a [u8] },
     Audio { header: &'a [u8; AUDIO_HEADER_SIZE] },
 }
 
 /// The controller thread's way onto the stream: it shares only the local crypto.
-pub(crate) struct InputTx {
+pub struct InputTx {
     pub(crate) feedback: FeedbackTx<GkCrypt>,
     pub(crate) version: StateVersion,
 }
@@ -66,27 +66,27 @@ pub(crate) struct InputTx {
 /// One stream's network facts, handed to the session meter every 0.5 s and once at the
 /// teardown. Network facts only: the live adapter merges in the sink side.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct NetSample {
-    pub(crate) now_us: u64,
+pub struct NetSample {
+    pub now_us: u64,
     /// The stream's last sample, taken by the teardown: it only folds the last counts in.
-    pub(crate) stream_end: bool,
+    pub stream_end: bool,
     /// Since the previous sample.
-    pub(crate) net: Counters,
+    pub net: Counters,
     /// The latest heartbeat round trip this stream measured.
-    pub(crate) rtt_us: Option<u64>,
+    pub rtt_us: Option<u64>,
     /// This stream so far.
-    pub(crate) idr_requests: u64,
-    pub(crate) asm_skipped: u64,
+    pub idr_requests: u64,
+    pub asm_skipped: u64,
     /// Data messages Takion sent but could not file for resend (see `Takion::untracked`).
-    pub(crate) untracked: u64,
+    pub untracked: u64,
     /// Loss % and jitter ms when the netcheck window closed in this sample.
-    pub(crate) netcheck: Option<(f32, f32)>,
+    pub netcheck: Option<(f32, f32)>,
 }
 
 /// The part of a [`NetSample`] the link measures.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct LinkFacts {
-    pub(crate) rtt_us: Option<u64>,
-    pub(crate) idr_requests: u64,
-    pub(crate) untracked: u64,
+pub struct LinkFacts {
+    pub rtt_us: Option<u64>,
+    pub idr_requests: u64,
+    pub untracked: u64,
 }

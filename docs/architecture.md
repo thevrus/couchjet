@@ -87,6 +87,7 @@ Rules for the hot path:
 
 ### ADR-6 Latency is a tested property
 - **Decision:** a `rp-bench` harness replays a recorded session through rx → FEC → decode → present. CI gates on deterministic per-stage counters (allocations, copies, queue depth, frames dropped) so it doesn't flake on shared runners. Wall-clock p50/p99 numbers come from a dedicated machine, and a regression of more than 10% blocks a release.
+- **Status (stream PR 6, 2026-12):** the first stage is in. `rp-bench count` replays a Recording (`rp play --record`, decrypted media only, never keys) through `MediaRx` (rx → FEC → assembly, IDR and corrupt asks) and CI gates it on a seeded synthetic recording against golden counters, with a zero-allocation check on `av` and `poll`. Not yet: decode and present (`rp-bench decode`), queue depth, and the wall-clock numbers on a dedicated machine. See `docs/stream-design.md` §8 and §17.
 
 ## 4. Platform matrix
 

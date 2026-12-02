@@ -19,30 +19,30 @@ use rp_proto::takion::{CongestionControl, CongestionPacket};
 /// the queue is drained after every call, so it never grows past this in practice.
 const ASKS_CAPACITY: usize = 16;
 
-pub(crate) struct MediaConfig {
-    pub(crate) codec: Codec,
-    pub(crate) fps: u32,
+pub struct MediaConfig {
+    pub codec: Codec,
+    pub fps: u32,
     /// The assembler gives up on an incomplete frame this long after its first unit.
-    pub(crate) deadline_us: u64,
+    pub deadline_us: u64,
     /// When the stream's Takion started (µs, session clock), for the first-frame log line.
-    pub(crate) start_us: u64,
-    pub(crate) verbose: bool,
+    pub start_us: u64,
+    pub verbose: bool,
     /// Test knob ([`crate::Tuning::drop_frame_every`]): drop every Nth assembled non-IDR frame.
-    pub(crate) drop_frame_every: Option<u32>,
+    pub drop_frame_every: Option<u32>,
     /// [`crate::Tuning::idr_wait_on_loss`]: after a loss, wait for an IDR (the old way) even
     /// for H.265, instead of skipping only the frames that reference a lost picture.
-    pub(crate) idr_wait_on_loss: bool,
+    pub idr_wait_on_loss: bool,
 }
 
 /// What MediaRx wants sent to the console.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Ask {
+pub enum Ask {
     /// Frames `from..=to` never arrived whole.
     Corrupt { from: u16, to: u16 },
     Idr,
 }
 
-pub(crate) struct MediaRx {
+pub struct MediaRx {
     asm: FrameAssembler,
     /// Loss tracking for congestion control: video units and audio, not haptics.
     loss: PacketStats,
@@ -81,7 +81,7 @@ struct Out {
 }
 
 impl MediaRx {
-    pub(crate) fn new(cfg: MediaConfig) -> Self {
+    pub fn new(cfg: MediaConfig) -> Self {
         let conceal = cfg.codec.is_h265() && !cfg.idr_wait_on_loss;
         Self {
             asm: FrameAssembler::new(FrameAssemblerConfig {
@@ -116,7 +116,7 @@ impl MediaRx {
 
     /// STREAMINFO: profiles and the audio header. Configures the decoder for profile 0 now,
     /// before the first frame, so its session is ready when the IDR arrives.
-    pub(crate) fn configure(&mut self, info: &StreamInfo, io: &mut impl StreamIo) {
+    pub fn configure(&mut self, info: &StreamInfo, io: &mut impl StreamIo) {
         for (i, p) in info.video_profiles.iter().enumerate() {
             log!(self.out.v, "STREAMINFO profile {i}: {}x{} header {} B", p.width, p.height, p.header.len());
         }
@@ -129,7 +129,7 @@ impl MediaRx {
 
     /// The stream handshake finished: asks for an IDR now instead of waiting ~1.5 s for the
     /// first, and starts IDR pacing.
-    pub(crate) fn connected(&mut self, now_us: u64) {
+    pub fn connected(&mut self, now_us: u64) {
         self.connected = true;
         if self.pacer.connected(now_us) {
             self.out.asks.push(Ask::Idr);
@@ -137,7 +137,7 @@ impl MediaRx {
     }
 
     /// One decrypted AV packet: a video unit, audio or haptics.
-    pub(crate) fn av(&mut self, now_us: u64, h: &AvHeader, data: &[u8], io: &mut impl StreamIo) {
+    pub fn av(&mut self, now_us: u64, h: &AvHeader, data: &[u8], io: &mut impl StreamIo) {
         self.out.net.av_bytes(data.len() as u64);
         // Any packet ends a rumble once haptics frames stop.
         let mut rumble = self.rumble.tick(now_us);
@@ -165,7 +165,7 @@ impl MediaRx {
     }
 
     /// The assembly deadline, then IDR pacing against `needs_idr` once connected.
-    pub(crate) fn poll(&mut self, now_us: u64, needs_idr: bool, io: &mut impl StreamIo) {
+    pub fn poll(&mut self, now_us: u64, needs_idr: bool, io: &mut impl StreamIo) {
         let out = &mut self.out;
         self.asm.poll(now_us, &mut |ev| out.on_frame_event(now_us, ev, io));
         // The concealment's fallback goes through the same pacer as the decoder's requests.
@@ -179,12 +179,12 @@ impl MediaRx {
     }
 
     /// The assembler's deadline, when a frame is in progress.
-    pub(crate) fn next_deadline(&self) -> Option<u64> {
+    pub fn next_deadline(&self) -> Option<u64> {
         self.asm.next_deadline()
     }
 
     /// What MediaRx wants sent to the console, in the order it decided.
-    pub(crate) fn asks(&mut self) -> std::vec::Drain<'_, Ask> {
+    pub fn asks(&mut self) -> std::vec::Drain<'_, Ask> {
         self.out.asks.drain(..)
     }
 
@@ -198,13 +198,13 @@ impl MediaRx {
 
     /// The stream's network facts at `now_us`: its media counters and the assembler's skips,
     /// with what the link measured.
-    pub(crate) fn sample(&mut self, now_us: u64, stream_end: bool, link: LinkFacts) -> NetSample {
+    pub fn sample(&mut self, now_us: u64, stream_end: bool, link: LinkFacts) -> NetSample {
         let skipped = self.asm.stats.frames_skipped_waiting_idr;
         self.out.net.sample(now_us, stream_end, skipped, link)
     }
 
     /// Size of the first frame's profile, once video arrived.
-    pub(crate) fn first_video(&self) -> Option<(u32, u32)> {
+    pub fn first_video(&self) -> Option<(u32, u32)> {
         self.out.got_video
     }
 }

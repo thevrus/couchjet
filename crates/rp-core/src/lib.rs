@@ -28,7 +28,9 @@ mod passcode;
 mod pipeline;
 mod qos;
 mod regist_file;
-mod stream;
+/// The stream's media half, its seam and its recordings, for `rp-bench`. Not a stable API.
+#[doc(hidden)]
+pub mod stream;
 pub mod rudp_channel;
 
 use events::EventQueue;
@@ -204,6 +206,10 @@ pub struct Tuning {
     /// reference a lost picture and asks for an IDR only when that goes on for 150 ms
     /// (docs/video-loss-concealment.md). H.264 always waits for an IDR.
     pub idr_wait_on_loss: bool,
+    /// Record each stream's decrypted media for `rp-bench` (see `stream::recording`): the first
+    /// stream to this path, the n-th to `<stem>-<n>.<ext>` beside it. Holds the game's video
+    /// and audio, never key material. None (the default): nothing is recorded.
+    pub record: Option<std::path::PathBuf>,
 }
 
 /// Network counters over an interval (or in total).

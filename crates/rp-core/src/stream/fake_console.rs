@@ -222,4 +222,23 @@ impl FakeConsole {
         packet_mac(Some(crypt), &mut b, k).unwrap();
         b
     }
+
+    /// A one-unit video frame (Takion v12, no FEC) whose decrypted unit is `unit` (its 2-byte
+    /// padding word first), encrypted and MAC'd with the console's keys. Call after [`Self::bang`].
+    pub(crate) fn video(&mut self, frame_index: u16, unit: &[u8]) -> Vec<u8> {
+        const DATA: usize = 0x15;
+        let k = self.advance();
+        let crypt = self.crypt.as_mut().expect("the console's keys: after bang()");
+        let mut b = vec![0u8; DATA];
+        b[0] = rp_proto::packet::PACKET_TYPE_VIDEO;
+        b[1..3].copy_from_slice(&frame_index.to_be_bytes());
+        b[3..5].copy_from_slice(&frame_index.to_be_bytes());
+        // Unit 0 of 1, no FEC.
+        b[5..9].copy_from_slice(&0u32.to_be_bytes());
+        b[0xe..0x12].copy_from_slice(&(k as u32).to_be_bytes());
+        b.extend_from_slice(unit);
+        crypt.encrypt(k + CRYPT_BLOCK_SIZE as u64, &mut b[DATA..]);
+        packet_mac(Some(crypt), &mut b, k).unwrap();
+        b
+    }
 }

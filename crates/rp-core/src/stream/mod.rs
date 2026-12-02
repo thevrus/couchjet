@@ -4,10 +4,11 @@
 //! ([`link::Link`]), its media half ([`media_rx::MediaRx`]), the deadlines ([`Watchdog`]), the
 //! loss watch, and the one seam to the world ([`io::StreamIo`]). No IO and no clock.
 
-pub(crate) mod io;
+pub mod io;
 pub(crate) mod link;
 mod loss_watch;
-pub(crate) mod media_rx;
+pub mod media_rx;
+pub mod recording;
 pub(crate) mod ref_gate;
 #[cfg(test)]
 mod fake_console;
@@ -17,6 +18,7 @@ use io::{InputTx, NetSample, StreamIo};
 use link::{Link, LinkConfig, LinkEvent};
 use loss_watch::LossWatch;
 use media_rx::{Ask, MediaConfig, MediaRx};
+use recording::Tap;
 use rp_proto::controller::StateVersion;
 use rp_proto::mic::MicPacket;
 use rp_proto::stream::{Codec as ProtoCodec, StreamError};
@@ -152,12 +154,17 @@ struct Upper {
     first_profile: Option<(u32, u32)>,
     /// When the handshake finished, until `io.connected` is told after the datagram's work.
     connected_at: Option<u64>,
+    /// The recorder, only when one was asked for: off, it costs a branch per AV packet.
+    tap: Option<Tap>,
+    /// For the recorder's first record.
+    rec_media: recording::Media,
 }
 
 impl Stream {
     /// Fails only when Takion will not construct ([`End::Setup`]).
     pub(crate) fn new(cfg: StreamConfig) -> Result<Self, End> {
         let codec = cfg.media.codec;
+        let rec_media = recording::Media::of(&cfg.media);
         Ok(Self {
             link: Link::new(cfg.link)?,
             up: Upper {
@@ -171,6 +178,8 @@ impl Stream {
                 streaming: false,
                 first_profile: None,
                 connected_at: None,
+                tap: None,
+                rec_media,
             },
             next_stats: 0,
             mic: Vec::with_capacity(MIC_CAPACITY),
@@ -181,9 +190,19 @@ impl Stream {
         })
     }
 
+    /// Records this stream into `w` from [`Self::start`] to its teardown, which finishes the
+    /// file. Call before `start`.
+    pub(crate) fn record(&mut self, w: recording::Writer) {
+        debug_assert!(!self.started, "record after start");
+        self.up.tap = Some(Tap::new(w, self.up.rec_media));
+    }
+
     /// Sends INIT; the deadlines and the sample timer start now.
     pub(crate) fn start(&mut self, now_us: u64, io: &mut impl StreamIo) {
         self.started = true;
+        if let Some(tap) = &mut self.up.tap {
+            tap.start(now_us);
+        }
         self.link.connect(now_us, io);
         self.up.watchdog = Watchdog::new(now_us, HANDSHAKE_TIMEOUT_US, LINK_SILENT_US);
         self.next_stats = now_us + STATS_US;
@@ -252,6 +271,9 @@ impl Stream {
         // The assembly deadline, and once connected an IDR at most every 250 ms while the
         // decoder side wants one.
         let needs_idr = io.needs_idr();
+        if let Some(tap) = &mut self.up.tap {
+            tap.needs_idr(now_us, needs_idr);
+        }
         self.up.media.poll(now_us, needs_idr, io);
         let media = &mut self.up.media;
         if let Some(loss) = self.link.congestion(io, |cc| media.congestion(now_us, cc))
@@ -271,7 +293,12 @@ impl Stream {
             io.sample(&s);
             self.next_stats += STATS_US;
         }
-        self.link.queue(self.up.media.asks());
+        let tap = &mut self.up.tap;
+        self.link.queue(self.up.media.asks().inspect(|&a| {
+            if let Some(tap) = tap {
+                tap.ask(now_us, a);
+            }
+        }));
         self.work(now_us, io)?;
         Ok(self.wake(now_us))
     }
@@ -311,7 +338,11 @@ impl Stream {
     }
 
     fn sample(&mut self, now_us: u64, stream_end: bool) -> NetSample {
-        self.up.media.sample(now_us, stream_end, self.link.facts())
+        let s = self.up.media.sample(now_us, stream_end, self.link.facts());
+        if let Some(tap) = &mut self.up.tap {
+            tap.sampled(&s);
+        }
+        s
     }
 
     fn tripped(&self, trip: Trip) -> End {
@@ -330,6 +361,14 @@ impl Stream {
         self.link.close();
         let s = self.sample(now_us, true);
         io.sample(&s);
+        if let Some(tap) = self.up.tap.take() {
+            // Asked for by the person running the stream, so said whatever the verbose flag.
+            match tap.finish(now_us) {
+                Ok(t) if t.recorder_dropped > 0 => eprintln!("recording: {} records dropped (ring full)", t.recorder_dropped),
+                Ok(_) => {}
+                Err(e) => eprintln!("recording: {e}"),
+            }
+        }
         Ended { end, disconnect_sent }
     }
 }
@@ -345,13 +384,19 @@ impl Upper {
     fn on_link(&mut self, t: u64, ev: LinkEvent<'_>, io: &mut impl StreamIo, asks: &mut Vec<Ask>) {
         match ev {
             LinkEvent::StreamInfo(si) => {
+                if let Some(tap) = &mut self.tap {
+                    tap.info(t, si);
+                }
                 self.first_profile = si.video_profiles.first().map(|p| (p.width, p.height));
                 self.media.configure(si, io);
             }
             LinkEvent::Connected => self.connected(t, io, asks),
             LinkEvent::Av { header, data } => {
+                if let Some(tap) = &mut self.tap {
+                    tap.av(t, header, data);
+                }
                 self.media.av(t, header, data, io);
-                asks.extend(self.media.asks());
+                self.asks(t, asks);
             }
             LinkEvent::Rumble(r) => io.event(SessionEvent::Rumble(r)),
             LinkEvent::Triggers(e) => io.event(SessionEvent::Triggers(e)),
@@ -368,11 +413,22 @@ impl Upper {
         }
         self.connected_at = Some(t);
         // MediaRx asks for an IDR now instead of waiting ~1.5 s for the first.
+        if let Some(tap) = &mut self.tap {
+            tap.connected(t);
+        }
         self.media.connected(t);
-        asks.extend(self.media.asks());
+        self.asks(t, asks);
         if self.no_video_us.is_none() && !self.streaming {
             let (w, h) = self.first_profile.unwrap_or(self.asked);
             self.announce(w, h, io);
+        }
+    }
+
+    /// MediaRx's asks into `asks`, through the recorder when there is one.
+    fn asks(&mut self, t: u64, asks: &mut Vec<Ask>) {
+        match &mut self.tap {
+            None => asks.extend(self.media.asks()),
+            Some(tap) => asks.extend(self.media.asks().inspect(|&a| tap.ask(t, a))),
         }
     }
 

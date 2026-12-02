@@ -34,8 +34,10 @@ const USAGE: &str = "usage:
   rp hevc-refs <file.h265>              per access unit of an Annex-B HEVC dump: POC, slice count, the
                                         pictures its RPS references, and the ones the dump lacks
   rp play <ip> <regist-file> [--fps 60] [--width 1920 --height 1080] [--bitrate-kbps N]
-          [--deadline-ms N] [--codec h264|h265|h265hdr]
-                                        live video in a window (macOS; Cmd+F full screen, Cmd+Q quit)
+          [--deadline-ms N] [--codec h264|h265|h265hdr] [--record <file.rprec>]
+                                        live video in a window (macOS; Cmd+F full screen, Cmd+Q quit);
+                                        --record keeps each stream's decrypted media for rp-bench
+                                        (your game's picture and sound, no keys; never commit it)
   rp play --psn <console name> [same options]
                                         experimental: the same over the internet, through PSN
                                         (after `rp psn login`; `rp psn consoles` lists the names)";

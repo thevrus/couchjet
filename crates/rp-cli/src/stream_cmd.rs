@@ -33,6 +33,9 @@ pub(crate) struct Opts {
     pub drop_frame_every: Option<u32>,
     /// After a lost H.265 frame, wait for an IDR as before instead of concealing the loss.
     pub idr_wait_on_loss: bool,
+    /// `--record <file>`: each stream's decrypted media for `rp-bench`. The user's content:
+    /// keep it local (`*.rprec` is ignored by git).
+    pub record: Option<std::path::PathBuf>,
 }
 
 /// `dump_required`: `rp stream` needs `--dump`; `rp play` rejects it.
@@ -48,6 +51,7 @@ pub(crate) fn parse_opts(rest: &[&str], dump_required: bool) -> Result<Opts, Str
         deadline_us: None,
         drop_frame_every: None,
         idr_wait_on_loss: false,
+        record: None,
     };
     let mut it = rest.iter();
     while let Some(&flag) = it.next() {
@@ -67,6 +71,7 @@ pub(crate) fn parse_opts(rest: &[&str], dump_required: bool) -> Result<Opts, Str
                     v => return Err(format!("--res {v}: use 360|540|720|1080|1440|2160")),
                 }
             }
+            "--record" => o.record = Some(record_path(val()?)?),
             "--deadline-ms" => o.deadline_us = Some(num(val()?)? as u64 * 1000),
             "--drop-frame-every" => {
                 o.drop_frame_every = match num(val()?)? {
@@ -109,6 +114,17 @@ pub(crate) fn parse_opts(rest: &[&str], dump_required: bool) -> Result<Opts, Str
     Ok(o)
 }
 
+/// `--record`'s file: only a `.rprec` path, so the flag can never name a pairing file or any
+/// other file by mistake (rp-core also refuses to overwrite an existing file).
+fn record_path(v: &str) -> Result<std::path::PathBuf, String> {
+    let p = std::path::PathBuf::from(v);
+    if p.extension().is_some_and(|e| e == "rprec") {
+        Ok(p)
+    } else {
+        Err(format!("--record {v}: the file must end in .rprec"))
+    }
+}
+
 pub(crate) fn config(ip: IpAddr, regist: &RegistFile, o: &Opts) -> SessionConfig {
     config_with_keys(ip, regist.regist_key, regist.rp_key, o)
 }
@@ -131,7 +147,7 @@ pub(crate) fn config_with_keys(ip: IpAddr, regist_key: [u8; 16], rp_key: [u8; 16
 pub(crate) fn tuning(o: &Opts, report: rp_core::ReportHook) -> Tuning {
     // `rp stream --dump` is headless; `rp play` plays game audio.
     let no_audio = !o.dump.is_empty();
-    Tuning { deadline_us: o.deadline_us, width: Some(o.width), verbose: true, report: Some(report), no_audio, no_wake: false, drop_frame_every: o.drop_frame_every, idr_wait_on_loss: o.idr_wait_on_loss }
+    Tuning { deadline_us: o.deadline_us, width: Some(o.width), verbose: true, report: Some(report), no_audio, no_wake: false, drop_frame_every: o.drop_frame_every, idr_wait_on_loss: o.idr_wait_on_loss, record: o.record.clone() }
 }
 
 /// Forwards state events to the CLI's main loop (stats are printed from the report hook).
@@ -309,5 +325,16 @@ mod tests {
         assert!(parse_opts(&["--idr-wait-on-loss"], false).unwrap().idr_wait_on_loss);
         assert!(!parse_opts(&[], false).unwrap().idr_wait_on_loss);
         assert!(parse_opts(&["--drop-frame-every", "3"], false).err().is_some_and(|e| e.contains("not supported")));
+    }
+    /// `--record` takes only a `.rprec` path: never a pairing file or anything else by mistake.
+    #[test]
+    fn record_takes_only_an_rprec_path() {
+        let o = parse_opts(&["--record", "recordings/run.rprec"], false).unwrap();
+        assert_eq!(o.record.as_deref(), Some(std::path::Path::new("recordings/run.rprec")));
+        for bad in ["pairing/regist.json", "run", "run.rprec.bak", "notes.txt"] {
+            let e = parse_opts(&["--record", bad], false).err().unwrap_or_default();
+            assert!(e.contains(".rprec"), "{bad}: {e}");
+        }
+        assert!(parse_opts(&["--record"], false).is_err(), "a path is required");
     }
 }
