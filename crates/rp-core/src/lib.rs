@@ -8,6 +8,15 @@
 //! - `rp-input`: controller feedback packets ([`rp_proto::controller::FeedbackSender`]).
 //! - `rp-events`: the only thread that calls [`EventSink::on_event`].
 
+/// `eprintln!` when `$on` (the session's verbose flag). Never per packet.
+macro_rules! log {
+    ($on:expr, $($a:tt)*) => {
+        if $on {
+            eprintln!($($a)*)
+        }
+    };
+}
+
 mod engine;
 mod events;
 mod idr;
@@ -532,6 +541,50 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.stop()
+    }
+}
+
+/// Counting allocator for the zero-allocation tests (this crate's unit-test binary only).
+#[cfg(test)]
+pub(crate) mod alloc_count {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    struct Counting;
+
+    thread_local! {
+        static ON: Cell<bool> = const { Cell::new(false) };
+        static COUNT: Cell<u64> = const { Cell::new(0) };
+    }
+
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            if ON.with(|o| o.get()) {
+                COUNT.with(|c| c.set(c.get() + 1));
+            }
+            unsafe { System.alloc(l) }
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            unsafe { System.dealloc(p, l) }
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+            if ON.with(|o| o.get()) {
+                COUNT.with(|c| c.set(c.get() + 1));
+            }
+            unsafe { System.realloc(p, l, n) }
+        }
+    }
+
+    #[global_allocator]
+    static A: Counting = Counting;
+
+    /// Allocations made on this thread while `f` runs.
+    pub(crate) fn counted(f: impl FnOnce()) -> u64 {
+        COUNT.with(|c| c.set(0));
+        ON.with(|o| o.set(true));
+        f();
+        ON.with(|o| o.set(false));
+        COUNT.with(|c| c.get())
     }
 }
 

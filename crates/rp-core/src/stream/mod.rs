@@ -1,5 +1,10 @@
-//! One stream attempt, from the Takion INIT to the DISCONNECT: why it ends ([`End`]) and the
-//! deadlines that end it ([`Watchdog`]). The loop that drives it is still `engine::stream`.
+//! One stream attempt, from the Takion INIT to the DISCONNECT: why it ends ([`End`]), the
+//! deadlines that end it ([`Watchdog`]), its media half ([`media_rx::MediaRx`]) and the seam
+//! that half reaches the world through ([`io::StreamIo`]). The loop that drives it is still
+//! `engine::stream`.
+
+pub(crate) mod io;
+pub(crate) mod media_rx;
 
 use rp_proto::stream::StreamError;
 use rp_proto::takion::{TakionError, TakionState};

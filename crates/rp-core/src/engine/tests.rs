@@ -568,46 +568,6 @@ fn send_errors_keep_the_count_and_the_latest_errno() {
     assert_eq!((e.count.load(Ordering::Relaxed), e.last_errno()), (3, None));
 }
 
-/// One audio or haptics packet: a single 120-byte unit, no FEC.
-fn pkt(frame_index: u16, haptics: bool, amp: i16) -> (AvHeader, Vec<u8>) {
-    let h = AvHeader {
-        frame_index,
-        units_in_frame_total: 1,
-        units_in_frame_fec: (120 << 8) | 1,
-        codec: rp_proto::av::AUDIO_CODEC,
-        is_haptics: haptics,
-        ..Default::default()
-    };
-    let d = (0..30).flat_map(|_| [amp.to_le_bytes(), amp.to_le_bytes()].concat()).collect();
-    (h, d)
-}
-
-#[test]
-fn audio_and_haptics_indexes_do_not_interfere() {
-    let mut a = AvAudio::new(HapticsOut::off());
-    let mut stats = PacketStats::new();
-    let mut sink = rp_audio::NullAudioSink::new();
-    let mut rumbles = vec![];
-    // Audio far ahead of haptics, then haptics far ahead of audio: both streams get through.
-    for i in 0..6u16 {
-        let (h, d) = pkt(5000 + i, false, 0);
-        rumbles.extend(a.push(i as u64 * 10_000, &h, &d, &mut stats, &mut sink));
-        let (h, d) = pkt(10 + i, true, 8000);
-        rumbles.extend(a.push(i as u64 * 10_000 + 5_000, &h, &d, &mut stats, &mut sink));
-    }
-    for i in 6..9u16 {
-        let (h, d) = pkt(300 + i, true, 8000);
-        rumbles.extend(a.push(i as u64 * 10_000, &h, &d, &mut stats, &mut sink));
-        let (h, d) = pkt(5000 + i, false, 0);
-        rumbles.extend(a.push(i as u64 * 10_000 + 5_000, &h, &d, &mut stats, &mut sink));
-    }
-    // Unconfigured, the null sink counts pushes as push_dropped: that still proves delivery.
-    let st = sink.stats();
-    assert_eq!(st.frames_in + st.push_dropped, 9, "every audio frame reached the sink");
-    assert_eq!(rumbles.len(), 3, "9 haptics frames make 3 rumbles: {rumbles:?}");
-    assert!(rumbles.iter().all(|r| r.left == 62 && r.right == 62), "{rumbles:?}");
-}
-
 // Ctrl login against a fake console on a local TCP socket.
 
 use rp_proto::ctrl::msg;

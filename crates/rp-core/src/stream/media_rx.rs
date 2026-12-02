@@ -1,0 +1,311 @@
+//! The media half of a stream: decrypted AV in, frames, audio, haptics and asks out.
+//!
+//! [`MediaRx`] owns the frame assembler and FEC, the two audio receivers, haptics-to-rumble,
+//! profile switching, IDR pacing, and the stream's network counters ([`NetMeter`]). It
+//! reaches the outside world only through [`StreamIo`], and what it wants sent to the
+//! console leaves as [`Ask`]s for the caller to send.
+
+use super::io::{Configure, NetSample, StreamIo};
+use crate::idr::IdrPacer;
+use crate::{netcheck, Counters, SessionEvent};
+use rp_proto::av::{AvHeader, PacketStats};
+use rp_proto::feedback::HapticsRumble;
+use rp_proto::frame::{AudioReceiver, FrameAssembler, FrameAssemblerConfig, FrameEvent};
+use rp_proto::stream::{Codec, StreamInfo, VideoProfile};
+
+/// Room for the asks one call can raise (a gap report and an IDR request per frame boundary);
+/// the queue is drained after every call, so it never grows past this in practice.
+const ASKS_CAPACITY: usize = 16;
+
+pub(crate) struct MediaConfig {
+    pub(crate) codec: Codec,
+    pub(crate) fps: u32,
+    /// The assembler gives up on an incomplete frame this long after its first unit.
+    pub(crate) deadline_us: u64,
+    /// When the stream's Takion started (µs, session clock), for the first-frame log line.
+    pub(crate) start_us: u64,
+    pub(crate) verbose: bool,
+}
+
+/// What MediaRx wants sent to the console.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ask {
+    /// Frames `from..=to` never arrived whole.
+    Corrupt { from: u16, to: u16 },
+    Idr,
+}
+
+pub(crate) struct MediaRx {
+    asm: FrameAssembler,
+    /// Loss tracking for congestion control: video units and audio, not haptics.
+    loss: PacketStats,
+    /// Audio and haptics each get their own [`AudioReceiver`]: their frame indexes are
+    /// independent sequences, and one shared window would drop frames of the other.
+    audio: AudioReceiver,
+    haptics: AudioReceiver,
+    /// Haptics stays out of the loss accounting.
+    haptics_stats: PacketStats,
+    /// DualSense haptics audio turned into rumble: with DualSense on, the PS5's only rumble path.
+    rumble: HapticsRumble,
+    pacer: IdrPacer,
+    connected: bool,
+    /// STREAMINFO arrived: video units can be assembled.
+    header_ready: bool,
+    out: Out,
+}
+
+/// Frame sink state, split from the assembler so both can be borrowed at once.
+struct Out {
+    codec: Codec,
+    start_us: u64,
+    profiles: Vec<VideoProfile>,
+    cur_profile: Option<u8>,
+    /// Size of the first frame's profile, once video arrived.
+    got_video: Option<(u32, u32)>,
+    net: NetMeter,
+    asks: Vec<Ask>,
+    v: bool,
+}
+
+impl MediaRx {
+    pub(crate) fn new(cfg: MediaConfig) -> Self {
+        Self {
+            asm: FrameAssembler::new(FrameAssemblerConfig { codec: Some(cfg.codec), deadline_us: cfg.deadline_us, ..Default::default() }),
+            loss: PacketStats::new(),
+            audio: AudioReceiver::new(),
+            haptics: AudioReceiver::new(),
+            haptics_stats: PacketStats::new(),
+            rumble: HapticsRumble::new(),
+            pacer: IdrPacer::default(),
+            connected: false,
+            header_ready: false,
+            out: Out {
+                codec: cfg.codec,
+                start_us: cfg.start_us,
+                profiles: vec![],
+                cur_profile: None,
+                got_video: None,
+                net: NetMeter::new(cfg.fps),
+                asks: Vec::with_capacity(ASKS_CAPACITY),
+                v: cfg.verbose,
+            },
+        }
+    }
+
+    /// STREAMINFO: profiles and the audio header. Configures the decoder for profile 0 now,
+    /// before the first frame, so its session is ready when the IDR arrives.
+    pub(crate) fn configure(&mut self, info: &StreamInfo, io: &mut impl StreamIo) {
+        for (i, p) in info.video_profiles.iter().enumerate() {
+            log!(self.out.v, "STREAMINFO profile {i}: {}x{} header {} B", p.width, p.height, p.header.len());
+        }
+        self.out.profiles = info.video_profiles.clone();
+        self.out.cur_profile = None;
+        self.out.switch_profile(0, io);
+        self.header_ready = true;
+        io.configure(Configure::Audio { header: &info.audio_header });
+    }
+
+    /// The stream handshake finished: asks for an IDR now instead of waiting ~1.5 s for the
+    /// first, and starts IDR pacing.
+    pub(crate) fn connected(&mut self, now_us: u64) {
+        self.connected = true;
+        if self.pacer.connected(now_us) {
+            self.out.asks.push(Ask::Idr);
+        }
+    }
+
+    /// One decrypted AV packet: a video unit, audio or haptics.
+    pub(crate) fn av(&mut self, now_us: u64, h: &AvHeader, data: &[u8], io: &mut impl StreamIo) {
+        self.out.net.av_bytes(data.len() as u64);
+        // Any packet ends a rumble once haptics frames stop.
+        let mut rumble = self.rumble.tick(now_us);
+        if h.is_video {
+            // Assembled below.
+        } else if h.is_haptics {
+            let r = &mut self.rumble;
+            // Frames the actuators take never become rumble; a rumble already running ends by `tick`.
+            let _ = self.haptics.push(h, data, &mut self.haptics_stats, &mut |f| {
+                if !io.haptics(f.data) {
+                    rumble = r.push(now_us, f.data).or(rumble);
+                }
+            });
+        } else {
+            let _ = self.audio.push(h, data, &mut self.loss, &mut |f| io.audio(f.frame_index, f.data));
+        }
+        if let Some(r) = rumble {
+            io.event(SessionEvent::Rumble(r));
+        }
+        if !h.is_video || !self.header_ready {
+            return;
+        }
+        let out = &mut self.out;
+        self.asm.push(now_us, h, data, &mut self.loss, &mut |ev| out.on_frame_event(now_us, ev, io));
+    }
+
+    /// The assembly deadline, then IDR pacing against `needs_idr` once connected.
+    pub(crate) fn poll(&mut self, now_us: u64, needs_idr: bool, io: &mut impl StreamIo) {
+        let out = &mut self.out;
+        self.asm.poll(now_us, &mut |ev| out.on_frame_event(now_us, ev, io));
+        if self.connected && self.pacer.poll(now_us, needs_idr) {
+            self.out.asks.push(Ask::Idr);
+        }
+    }
+
+    /// The assembler's deadline, when a frame is in progress.
+    pub(crate) fn next_deadline(&self) -> Option<u64> {
+        self.asm.next_deadline()
+    }
+
+    /// What MediaRx wants sent to the console, in the order it decided.
+    pub(crate) fn asks(&mut self) -> std::vec::Drain<'_, Ask> {
+        self.out.asks.drain(..)
+    }
+
+    /// Loss tracking, read by the congestion report.
+    pub(crate) fn loss(&mut self) -> &mut PacketStats {
+        &mut self.loss
+    }
+
+    /// The stream's network counters. The caller feeds them what it learns outside the media
+    /// path: congestion counts, IDR requests sent, heartbeats and their acks.
+    pub(crate) fn net(&mut self) -> &mut NetMeter {
+        &mut self.out.net
+    }
+
+    /// The stream's network facts at `now_us`, with the assembler's skips and the caller's
+    /// count of untracked sends.
+    pub(crate) fn sample(&mut self, now_us: u64, stream_end: bool, untracked: u64) -> NetSample {
+        let skipped = self.asm.stats.frames_skipped_waiting_idr;
+        self.out.net.sample(now_us, stream_end, skipped, untracked)
+    }
+
+    /// Size of the first frame's profile, once video arrived.
+    pub(crate) fn first_video(&self) -> Option<(u32, u32)> {
+        self.out.got_video
+    }
+}
+
+impl Out {
+    fn switch_profile(&mut self, idx: u8, io: &mut impl StreamIo) {
+        if self.cur_profile == Some(idx) {
+            return;
+        }
+        if let Some(p) = self.profiles.get(idx as usize) {
+            log!(self.v, "video profile {idx} {}x{}", p.width, p.height);
+            io.configure(Configure::Video { codec: self.codec, header: &p.header });
+        }
+        self.cur_profile = Some(idx);
+    }
+
+    fn on_frame_event(&mut self, now_us: u64, ev: FrameEvent<'_>, io: &mut impl StreamIo) {
+        match ev {
+            FrameEvent::Frame(f) => {
+                // As videoreceiver.c: the profile's codec header on every profile switch.
+                self.switch_profile(f.adaptive_stream_index, io);
+                if self.got_video.is_none() {
+                    log!(
+                        self.v,
+                        "first frame assembled at {} ms after takion start (idr {:?}, {} B)",
+                        now_us.saturating_sub(self.start_us) / 1000,
+                        f.is_idr,
+                        f.data.len()
+                    );
+                    let p = self.profiles.get(f.adaptive_stream_index as usize);
+                    self.got_video = Some(p.map_or((0, 0), |p| (p.width, p.height)));
+                }
+                io.frame(&f);
+                let lat = now_us.saturating_sub(f.first_unit_us);
+                self.net.frame(now_us, f.recovered_by_fec as u64, lat);
+            }
+            FrameEvent::CorruptFrame { from, to } => {
+                self.net.corrupt_frame();
+                self.asks.push(Ask::Corrupt { from, to });
+            }
+            FrameEvent::RequestIdr => self.asks.push(Ask::Idr),
+        }
+    }
+}
+
+/// One stream's network counters. Fed from the rx thread per packet and per frame; hands over
+/// a [`NetSample`] and nothing else.
+pub(crate) struct NetMeter {
+    /// Since the last sample.
+    net: Counters,
+    /// Packets lost and received this stream, for the netcheck window.
+    lost: u64,
+    received: u64,
+    idr_requests: u64,
+    rtt_us: Option<u64>,
+    /// The heartbeat waiting for its ack: seq, and when it went out (µs, session clock).
+    hb_sent: Option<(u32, u64)>,
+    /// The connection verdict's measurement.
+    check: netcheck::Window,
+}
+
+impl NetMeter {
+    pub(crate) fn new(fps: u32) -> Self {
+        Self { net: Counters::default(), lost: 0, received: 0, idr_requests: 0, rtt_us: None, hb_sent: None, check: netcheck::Window::new(fps) }
+    }
+
+    /// A complete frame from the assembler at `now_us`: FEC-recovered units, first unit to complete.
+    pub(crate) fn frame(&mut self, now_us: u64, fec: u64, latency_us: u64) {
+        self.check.frame(now_us);
+        self.net.frames += 1;
+        self.net.fec += fec;
+        self.net.latency_sum_us += latency_us;
+    }
+
+    pub(crate) fn corrupt_frame(&mut self) {
+        self.net.corrupt += 1;
+    }
+
+    pub(crate) fn av_bytes(&mut self, n: u64) {
+        self.net.av_bytes += n;
+    }
+
+    /// Packets lost and received, as reported to congestion control.
+    pub(crate) fn packets(&mut self, lost: u64, received: u64) {
+        self.net.lost += lost;
+        self.net.received += received;
+        self.lost += lost;
+        self.received += received;
+    }
+
+    pub(crate) fn idr_requested(&mut self) {
+        self.idr_requests += 1;
+    }
+
+    /// A heartbeat went out as `seq` at `now_us`; its ack gives the round trip.
+    pub(crate) fn heartbeat_sent(&mut self, seq: u32, now_us: u64) {
+        self.hb_sent = Some((seq, now_us));
+    }
+
+    /// The console acknowledged data message `seq` at `now_us`.
+    pub(crate) fn acked(&mut self, seq: u32, now_us: u64) {
+        if let Some((hb, sent)) = self.hb_sent
+            && hb == seq
+        {
+            self.rtt_us = Some(now_us.saturating_sub(sent));
+            self.hb_sent = None;
+        }
+    }
+
+    /// The sample at `now_us`, with this stream's assembler skips and untracked sends. The
+    /// netcheck window is polled on the 0.5 s samples only, not at the teardown.
+    pub(crate) fn sample(&mut self, now_us: u64, stream_end: bool, asm_skipped: u64, untracked: u64) -> NetSample {
+        let netcheck = if stream_end { None } else { self.check.poll(now_us, self.lost, self.received) };
+        NetSample {
+            now_us,
+            stream_end,
+            net: std::mem::take(&mut self.net),
+            rtt_us: self.rtt_us,
+            idr_requests: self.idr_requests,
+            asm_skipped,
+            untracked,
+            netcheck,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
