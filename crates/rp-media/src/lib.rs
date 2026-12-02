@@ -507,18 +507,24 @@ mod tests {
         let a = SinkStats {
             frames_decoded: 10,
             decode_us_sum: 10_000,
+            frames_on_glass: 8,
+            frames_glass_unreported: 1,
             ..Default::default()
         };
         let b = SinkStats {
             frames_decoded: 30,
             decode_us_sum: 50_000,
             gpu_copies: 5,
+            frames_on_glass: 28,
+            frames_glass_unreported: 2,
             pixel_format: u32::from_be_bytes(*b"420v"),
             ..Default::default()
         };
         assert_eq!(a.avg_decode_us(), 1000);
         assert_eq!(b.since(&a).gpu_copies, 5);
         assert_eq!(b.since(&a).avg_decode_us(), 2000);
+        assert_eq!(b.since(&a).frames_on_glass, 20);
+        assert_eq!(b.since(&a).frames_glass_unreported, 1);
         assert_eq!(SinkStats::default().avg_decode_us(), 0);
         assert_eq!(b.pixel_format_fourcc(), ['4', '2', '0', 'v']);
     }

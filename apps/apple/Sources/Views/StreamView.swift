@@ -93,6 +93,12 @@ struct StreamView: View {
         #endif
     }
 
+    /// The bar is over the game.
+    private var hudShown: Bool {
+        session.phase == .streaming && !arrivalPending && !quickMenuOpen && chromeVisible
+            && switchingTo == nil && !inPiP && library.console(consoleID) != nil
+    }
+
     /// Keys and the mouse are playing the game and the pointer is hidden (Mac).
     private var pointerHeld: Bool {
         #if os(macOS)
@@ -242,7 +248,7 @@ struct StreamView: View {
                           })
         }
         .overlay(alignment: .top) {
-            if session.phase == .streaming, !arrivalPending, !quickMenuOpen, chromeVisible, switchingTo == nil, !inPiP, let console {
+            if hudShown, let console {
                 HUD(stats: session.stats, netCheck: session.netCheck, consoleName: console.name, turningOff: session.isTurningOff,
                     notice: session.turnOffError, showDetails: $detailsOpen,
                     picture: session.format?.summary ?? "–",
@@ -261,6 +267,8 @@ struct StreamView: View {
                       expand: togglePiP, minimize: minimizePiP, end: { dismiss() })
         .animation(.smooth(duration: 0.35), value: session.phase)
         .animation(.smooth(duration: 0.3), value: chromeVisible)
+        // Its glass over the picture costs a frame in full screen: the log says when it's up.
+        .onChange(of: hudShown) { _, shown in streamLog.info("hud: \(shown ? "shown" : "hidden", privacy: .public)") }
         // Opened from a key or the PS button many times a session: a short fade, no travel.
         .animation(Motion.toggle, value: quickMenuOpen)
         .onChange(of: inPiP) { _, small in if small { quickMenuOpen = false } }
