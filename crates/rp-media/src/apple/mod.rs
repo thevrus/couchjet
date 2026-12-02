@@ -89,6 +89,7 @@ mod framegen;
 pub mod pip;
 mod hud;
 mod ledger;
+mod policy;
 mod present;
 mod still;
 #[cfg(target_os = "macos")]
@@ -501,7 +502,8 @@ impl VideoSink for VtMetalSink {
                 }
                 self.need_idr();
                 if let Some(flight) = &self.shared.flight {
-                    flight.unstick(); // new stream: the layer gets a fresh try
+                    // New stream: the layer gets a fresh try.
+                    flight.step(self.shared.us(Instant::now()), policy::Event::Configure);
                 }
                 // Build the decoder now, while the caller still waits for the first IDR, so
                 // the first `submit` does not pay for it. A failure is not reported here:
@@ -543,8 +545,9 @@ impl VideoSink for VtMetalSink {
     fn stats(&self) -> SinkStats {
         let mut stats = self.shared.counters.snapshot();
         if let Some(flight) = &self.shared.flight {
-            stats.layer_probes = flight.probes.load(Relaxed);
-            stats.layer_recoveries = flight.recoveries.load(Relaxed);
+            let policy = flight.snapshot();
+            stats.layer_probes = policy.probes;
+            stats.layer_recoveries = policy.recoveries;
         }
         stats
     }
@@ -559,7 +562,8 @@ impl VideoSink for VtMetalSink {
         // Showing can block this thread (up to 1 s in `nextDrawable`); call it off the main
         // thread.
         if on && let Some(flight) = &shared.flight {
-            flight.unstick(); // visible again: the layer gets a fresh try
+            // Visible again: the layer gets a fresh try.
+            flight.step(shared.us(Instant::now()), policy::Event::Visible);
         }
         let kept = {
             let mut hidden = lock(&shared.hidden);

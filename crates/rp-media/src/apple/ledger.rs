@@ -1,6 +1,6 @@
 //! The drawable ledger: the pure count of Metal drawables in flight, and the rules for a layer
-//! that stops handing them out. `present::Flight` is its adapter: it keeps the ledger under its
-//! mutex and the stuck state in an atomic, calls `nextDrawable`, sleeps and spawns the probe.
+//! that stops handing them out. `policy::PresentPolicy` owns the ledger and the stuck state that
+//! these verdicts set; `present::Flight` calls `nextDrawable`, sleeps and spawns the probe.
 //! Nothing here reads a clock, takes a lock or touches the layer.
 
 use std::time::Duration;
@@ -24,23 +24,6 @@ const PRESENT_STALE_US: u64 = 100_000;
 const DRAWABLE_SLOW: Duration = Duration::from_millis(20);
 const STUCK_PROBE: Duration = Duration::from_millis(250);
 
-/// The stuck state of a layer that hands out drawables: no `nextDrawable` call before this time
-/// (µs since the sink's epoch). [`SLOW`] closes it until something re-opens it to [`OPEN`].
-pub(super) const OPEN: u64 = 0;
-/// Closed by a slow call: no timed re-open, only a drawable reported shown, the recovery probe
-/// or a fresh start.
-pub(super) const SLOW: u64 = u64::MAX;
-
-/// The layer is not to be asked for a drawable at `now_us`, with the stuck state `until_us`.
-pub(super) fn stuck(until_us: u64, now_us: u64) -> bool {
-    now_us < until_us
-}
-
-/// The stuck state `until_us` was set by a slow call: only the recovery probe re-opens it.
-pub(super) fn slow(until_us: u64) -> bool {
-    until_us == SLOW
-}
-
 /// What one `nextDrawable` call says about the layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Asked {
@@ -48,7 +31,7 @@ pub(super) enum Asked {
     Fine,
     /// Took longer than [`DRAWABLE_SLOW`], with a drawable or not. A call that blocked once may
     /// block for a second the next time, on a thread that must not wait: close the layer
-    /// ([`SLOW`]) and make sure the recovery probe runs.
+    /// until something re-opens it and make sure the recovery probe runs.
     Slow,
     /// Refused at once (no size yet, for instance): cheap to ask again `retry_in` from now.
     Refused { retry_in: Duration },
@@ -147,10 +130,7 @@ impl DrawableLedger {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Asked, Claim, DRAWABLE_SLOW, DrawableLedger, OPEN, PRESENT_STALE_US, SLOW, STUCK_PROBE,
-        slow, stuck,
-    };
+    use super::{Asked, Claim, DRAWABLE_SLOW, DrawableLedger, PRESENT_STALE_US, STUCK_PROBE};
     use std::time::Duration;
 
     /// The bool the presenter acts on: a claim was granted.
@@ -261,15 +241,6 @@ mod tests {
         l.shown(5);
         assert!(claim(&mut l, 5, 0));
         assert!(!claim(&mut l, 5, 0), "one claim, not three");
-    }
-
-    #[test]
-    fn a_timed_stop_ends_at_its_time_and_a_slow_one_never_does() {
-        assert!(!stuck(OPEN, 0) && !stuck(OPEN, u64::MAX));
-        assert!(stuck(250_000, 249_999));
-        assert!(!stuck(250_000, 250_000), "time for one probe");
-        assert!(stuck(SLOW, 0) && stuck(SLOW, u64::MAX - 1));
-        assert!(slow(SLOW) && !slow(OPEN) && !slow(250_000));
     }
 
     #[test]

@@ -29,8 +29,6 @@ field-leak rp_ffi::Slot::stop
 field-leak rp_media::apple::Session::vt
 # kept: example-only mode toggle
 field-leak rp_media::apple::VtMetalSink::synchronous
-field-leak rp_media::apple::present::Flight::pending
-field-leak rp_media::apple::present::Flight::wake
 # kept: take_outgoing is the sans-IO output drain
 field-leak rp_proto::ctrl::Ctrl::out
 field-leak rp_proto::ctrl::Ctrl::remote_port

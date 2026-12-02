@@ -37,7 +37,8 @@ use objc2_quartz_core::{
     CATransaction,
 };
 
-use super::ledger::{self, Asked, Claim, DrawableLedger};
+use super::ledger::DrawableLedger;
+use super::policy::{Decision, Event, FrameId, Kind, PresentPolicy, Snapshot, Step, Us};
 use super::{Counters, Frame, FrameTimes, Shared, lock};
 use crate::skip::Skip;
 use crate::color::YuvToRgb;
@@ -329,18 +330,14 @@ pub(super) struct Presenter {
 pub(super) struct Flight {
     /// The layer, for taking drawables without the presenter lock.
     layer: Retained<CAMetalLayer>,
-    /// Not [`ledger::OPEN`] while the layer is not handing out drawables: no `nextDrawable` call
-    /// before this time (µs since the sink's epoch). Cleared when a drawable is reported shown.
-    stuck_until_us: AtomicU64,
+    /// When frames draw, wait or are given up: the drawable ledger and the layer's stuck state.
+    policy: Mutex<PresentPolicy>,
+    /// The next [`FrameId`].
+    next_id: AtomicU64,
     /// A recovery probe thread is running.
     probing: AtomicBool,
     /// The sink is gone: the probe must end.
     closed: AtomicBool,
-    /// `nextDrawable` calls made by recovery probes ([`SinkStats::layer_probes`]).
-    pub(super) probes: AtomicU64,
-    /// Probes that got a drawable and re-opened the layer ([`SinkStats::layer_recoveries`]).
-    pub(super) recoveries: AtomicU64,
-    ledger: Mutex<DrawableLedger>,
     /// Decode-complete time of the frame in each recent drawable, by `drawableID % 8`.
     decoded_at: [AtomicU64; 8],
     /// When the drawable of each recent slot was claimed (µs since the epoch, at least 1; 0
@@ -442,15 +439,13 @@ impl Presenter {
 
         let flight = Arc::new(Flight {
             layer: layer.clone(),
-            ledger: Mutex::new(DrawableLedger::new(max_drawables)),
+            policy: Mutex::new(PresentPolicy::new(max_drawables)),
+            next_id: AtomicU64::new(0),
             decoded_at: Default::default(),
             claimed_at: Default::default(),
             shown_host: AtomicU64::new(0),
-            stuck_until_us: AtomicU64::new(ledger::OPEN),
             probing: AtomicBool::new(false),
             closed: AtomicBool::new(false),
-            probes: AtomicU64::new(0),
-            recoveries: AtomicU64::new(0),
         });
         // SAFETY: a class method that takes a valid device.
         let upscale = unsafe { MTLFXSpatialScalerDescriptor::supportsDevice(&device) };
@@ -831,69 +826,24 @@ impl Flight {
         f64::from_bits(self.shown_host.load(Relaxed))
     }
 
-    /// Claims a drawable (see [`DrawableLedger::claim`]), waiting up to `wait` for one to be
-    /// shown.
-    fn claim_soon(&self, shared: &Shared, wait: Duration, extra: u32) -> bool {
-        let deadline = Instant::now() + wait;
-        loop {
-            let now = Instant::now();
-            // A statement of its own: the lock is released before the sleep.
-            let claim = lock(&self.ledger).claim(shared.us(now), extra, now >= deadline);
-            match claim {
-                Claim::Draw => return true,
-                Claim::Drop => return false,
-                Claim::Wait => std::thread::sleep(DRAWABLE_POLL),
-            }
-        }
+    /// Feeds `event`, which happened at `now` (µs since the sink's epoch), to the policy.
+    pub(super) fn step(&self, now: Us, event: Event) -> Step {
+        lock(&self.policy).step(now, event)
     }
 
-    /// A drawable reached the screen (or was skipped): its claim is given back.
-    fn shown(&self, now_us: u64) {
-        self.stuck_until_us.store(ledger::OPEN, Relaxed); // drawables are moving again
-        lock(&self.ledger).shown(now_us);
+    pub(super) fn snapshot(&self) -> Snapshot {
+        lock(&self.policy).snapshot()
     }
 
-    /// Gives back the claim of a frame that was not presented after all.
-    fn release(&self) {
-        lock(&self.ledger).release();
-    }
-
-    /// Closes the layer after a slow `nextDrawable`: no more calls from the callbacks until a
-    /// drawable is reported shown, the recovery probe gets one, or the sink is told to start
-    /// over ([`Flight::unstick`]).
-    fn mark_slow(&self) {
-        self.stuck_until_us.store(ledger::SLOW, Relaxed);
-    }
-
-    fn slow_stuck(&self) -> bool {
-        ledger::slow(self.stuck_until_us.load(Relaxed))
-    }
-
-    /// Outcome of one recovery probe. True when probing is over: the probe got a drawable (the
-    /// layer is open again) or something else already re-opened it.
-    fn probe_result(&self, got_drawable: bool) -> bool {
-        self.probes.fetch_add(1, Relaxed);
-        if got_drawable
-            && self
-                .stuck_until_us
-                .compare_exchange(ledger::SLOW, ledger::OPEN, Relaxed, Relaxed)
-                .is_ok()
-        {
-            self.recoveries.fetch_add(1, Relaxed);
-        }
-        !self.slow_stuck()
-    }
-
-    /// Re-opens the layer: the sink was reconfigured or told to present again.
-    pub(super) fn unstick(&self) {
-        self.stuck_until_us.store(ledger::OPEN, Relaxed);
+    fn next_id(&self) -> FrameId {
+        FrameId(self.next_id.fetch_add(1, Relaxed))
     }
 
     /// Starts the recovery probe for a slow-stuck layer, unless one is running. While the layer
     /// is stuck nothing is presented, so no presented handler may ever come to re-open it; this
     /// thread asks for a drawable every [`RECOVERY_PROBE`] instead, away from the decoder's
-    /// callback thread, and releases what it gets unpresented.
-    fn spawn_probe(flight: Arc<Flight>) {
+    /// callback thread, and releases what it gets unpresented. `epoch`: the sink's.
+    fn spawn_probe(flight: Arc<Flight>, epoch: Instant) {
         if flight.probing.swap(true, Relaxed) {
             return;
         }
@@ -904,11 +854,15 @@ impl Flight {
                 loop {
                     loop {
                         std::thread::sleep(RECOVERY_PROBE);
-                        if probe.closed.load(Relaxed) || !probe.slow_stuck() {
+                        if probe.closed.load(Relaxed) || !probe.snapshot().slow {
                             break;
                         }
                         let got = autoreleasepool(|_| probe.layer.nextDrawable().is_some());
-                        if probe.probe_result(got) {
+                        let now = Instant::now().saturating_duration_since(epoch);
+                        if !probe
+                            .step(now.as_micros() as u64, Event::Probed { got })
+                            .probe
+                        {
                             break;
                         }
                     }
@@ -918,7 +872,7 @@ impl Flight {
                     // With Relaxed ordering this can still miss it; the per-frame call in
                     // `next_drawable` is what guarantees a probe. Keep both.
                     if probe.closed.load(Relaxed)
-                        || !probe.slow_stuck()
+                        || !probe.snapshot().slow
                         || probe.probing.swap(true, Relaxed)
                     {
                         break;
@@ -930,54 +884,40 @@ impl Flight {
         }
     }
 
-    fn stuck(&self, now_us: u64) -> bool {
-        ledger::stuck(self.stuck_until_us.load(Relaxed), now_us)
+    /// Makes sure the recovery probe runs when the policy asks for it.
+    fn probe_if(step: Step, shared: &Shared) {
+        if step.probe
+            && let Some(flight) = &shared.flight
+        {
+            Flight::spawn_probe(Arc::clone(flight), shared.epoch);
+        }
     }
 
-    /// Takes the layer's next drawable for a frame that holds a claim. Called without the
-    /// presenter lock, so a slow call holds up nobody else. While the layer is stuck (see
-    /// [`Asked`]) it is not asked again: after a slow call only once a drawable is reported
-    /// shown or the probe gets one, after an immediate refusal once its retry time has passed.
-    /// `nextDrawable` can block for a second.
+    /// Takes the layer's next drawable for frame `id`, which holds a claim. Called without the
+    /// presenter lock, so a slow call holds up nobody else. `nextDrawable` can block for a
+    /// second. `None`: the policy gave the frame up, and it is counted.
     fn next_drawable(
         &self,
         shared: &Shared,
+        id: FrameId,
         queued: Instant,
-    ) -> std::result::Result<Retained<ProtocolObject<dyn CAMetalDrawable>>, Skip> {
+    ) -> Option<Retained<ProtocolObject<dyn CAMetalDrawable>>> {
         let asked = Instant::now();
-        let drawable = if self.stuck(shared.us(asked)) {
-            // A probe that exited just as a slow call re-stuck the layer, or one that failed to
-            // start, would leave nobody to re-open it: every stuck frame makes sure one runs
-            // (one atomic swap when it already does).
-            if self.slow_stuck()
-                && let Some(flight) = &shared.flight
-            {
-                Flight::spawn_probe(Arc::clone(flight));
-            }
-            Err(Skip::LayerStuck)
-        } else {
-            let drawable = self.layer.nextDrawable();
-            match Asked::of(asked.elapsed(), drawable.is_some()) {
-                Asked::Fine => {}
-                Asked::Slow => {
-                    self.mark_slow();
-                    if let Some(flight) = &shared.flight {
-                        Flight::spawn_probe(Arc::clone(flight));
-                    }
-                }
-                Asked::Refused { retry_in } => {
-                    let retry_at = shared.us(Instant::now() + retry_in);
-                    self.stuck_until_us.store(retry_at, Relaxed);
-                }
-            }
-            drawable.ok_or(Skip::LayerRefused)
-        };
+        let drawable = self.layer.nextDrawable();
+        // Rounded up: `took_us` is over the slow limit exactly when the call was.
+        let took_us = asked.elapsed().as_nanos().div_ceil(1_000) as u64;
+        let got = drawable.is_some();
+        let step = self.step(shared.us(Instant::now()), Event::Asked { id, took_us, got });
+        Flight::probe_if(step, shared);
         // The whole wait of this frame: from the decode callback to here.
         shared
             .counters
             .max_drawable_wait_us
             .fetch_max(queued.elapsed().as_micros() as u64, Relaxed);
-        drawable
+        if let Decision::Skip(why) = step.decision {
+            shared.counters.skips.add(why);
+        }
+        drawable.filter(|_| step.decision == Decision::Draw)
     }
 
     /// Ends the recovery probe (teardown).
@@ -993,10 +933,11 @@ pub(super) fn on_frame(shared: &Shared, frame: Frame) {
 }
 
 /// [`on_frame`] for a caller that chooses how long the frame may wait for a drawable and how
-/// many it may claim beyond the usual limit (see [`DrawableLedger::claim`]). False when the frame was
-/// dropped for want of a drawable. `real`: a decoded frame of the stream, not one made by frame
+/// many it may claim beyond the usual limit (see [`DrawableLedger::claim`]). False when the
+/// frame was not drawn. `real`: a decoded frame of the stream, not one made by frame
 /// generation; a generated frame that is given up counts as [`Skip::GeneratedLate`], never as a
-/// drop.
+/// drop. The policy decides; this thread executes: it polls every [`DRAWABLE_POLL`] while the
+/// frame waits.
 pub(super) fn on_frame_within(
     shared: &Shared,
     frame: Frame,
@@ -1007,38 +948,65 @@ pub(super) fn on_frame_within(
     let Some(flight) = &shared.flight else {
         return true;
     };
-    if flight.claim_soon(shared, wait, extra) {
-        return draw_claimed(shared, flight, &frame, real);
+    let id = flight.next_id();
+    let kind = if real { Kind::Real } else { Kind::Generated };
+    let hold_us = u32::try_from(wait.as_micros()).unwrap_or(u32::MAX);
+    let frame_event = Event::Frame {
+        id,
+        kind,
+        hold_us,
+        extra,
+    };
+    let mut step = flight.step(shared.us(Instant::now()), frame_event);
+    while step.decision == Decision::Wait {
+        std::thread::sleep(DRAWABLE_POLL);
+        step = flight.step(shared.us(Instant::now()), Event::Poll { id });
     }
-    let waited = frame.queued.elapsed().as_micros() as u64;
-    shared
-        .counters
-        .max_drawable_wait_us
-        .fetch_max(waited, Relaxed);
-    shared.counters.skips.add(if real { Skip::PoolFull } else { Skip::GeneratedLate });
-    false
+    match step.decision {
+        Decision::Draw => draw_claimed(shared, flight, &frame, id),
+        Decision::Skip(why) => {
+            Flight::probe_if(step, shared);
+            let waited = frame.queued.elapsed().as_micros() as u64;
+            shared
+                .counters
+                .max_drawable_wait_us
+                .fetch_max(waited, Relaxed);
+            shared.counters.skips.add(why);
+            false
+        }
+        // Frame and Poll answer only Draw, Wait or Skip.
+        Decision::Idle | Decision::Wait => false,
+    }
 }
 
-/// Draws a frame that holds a drawable claim, and gives the claim back if nothing was presented.
-/// The drawable is taken first and the presenter lock only for the draw itself.
-fn draw_claimed(shared: &Shared, flight: &Flight, frame: &Frame, real: bool) -> bool {
+/// Draws frame `id`, which holds a drawable claim; the policy gives the claim back if nothing
+/// was presented. The drawable is taken first and the presenter lock only for the draw itself.
+fn draw_claimed(shared: &Shared, flight: &Flight, frame: &Frame, id: FrameId) -> bool {
     let claimed_us = shared.us(Instant::now());
     // Callback threads have no autorelease pool of their own, and the drawable must be released
     // promptly: CAMetalLayer only recycles a drawable once it is deallocated.
-    let drawn = autoreleasepool(|_| {
-        let drawable = flight.next_drawable(shared, frame.queued)?;
-        let presenter = shared.presenter.as_ref().ok_or(Skip::NoPipeline)?;
-        let mut presenter = lock_briefly(presenter).ok_or(Skip::PresenterBusy)?;
-        presenter.render(&drawable, &frame.image, frame.times, claimed_us, shared)
+    let rendered = autoreleasepool(|_| {
+        let drawable = flight.next_drawable(shared, id, frame.queued)?;
+        Some((|| {
+            let presenter = shared.presenter.as_ref().ok_or(Skip::NoPipeline)?;
+            let mut presenter = lock_briefly(presenter).ok_or(Skip::PresenterBusy)?;
+            presenter.render(&drawable, &frame.image, frame.times, claimed_us, shared)
+        })())
     });
-    if let Err(reason) = drawn {
-        flight.release();
-        shared
-            .counters
-            .skips
-            .add(if real { reason } else { Skip::GeneratedLate });
+    let Some(rendered) = rendered else {
+        return false; // given up and counted by `next_drawable`
+    };
+    let event = match rendered {
+        Ok(()) => Event::Drawn { id },
+        Err(why) => Event::Refused { id, why },
+    };
+    match flight.step(shared.us(Instant::now()), event).decision {
+        Decision::Skip(why) => {
+            shared.counters.skips.add(why);
+            false
+        }
+        _ => true,
     }
-    drawn.is_ok()
 }
 
 /// Locks `m` without ever waiting long: a callback that draws gives its frame up instead.
@@ -1096,7 +1064,7 @@ fn presented_handler(flight: &Arc<Flight>, shared: &Shared) -> PresentedBlock {
             } else {
                 counters.glass_unreported.fetch_add(1, Relaxed);
             }
-            flight.shown(now_us);
+            flight.step(now_us, Event::Shown);
         }));
     })
 }
@@ -1435,16 +1403,36 @@ mod tests {
     fn flight(drawables: usize) -> Flight {
         Flight {
             layer: CAMetalLayer::new(),
-            ledger: Mutex::new(DrawableLedger::new(drawables)),
+            policy: Mutex::new(PresentPolicy::new(drawables)),
+            next_id: AtomicU64::new(0),
             decoded_at: Default::default(),
             claimed_at: Default::default(),
             shown_host: AtomicU64::new(0),
-            stuck_until_us: AtomicU64::new(0),
             probing: AtomicBool::new(false),
             closed: AtomicBool::new(false),
-            probes: AtomicU64::new(0),
-            recoveries: AtomicU64::new(0),
         }
+    }
+
+    /// Closes the layer the way a frame does: its `nextDrawable` call is slow.
+    fn mark_slow(f: &Flight) {
+        let id = f.next_id();
+        let frame = Event::Frame {
+            id,
+            kind: Kind::Real,
+            hold_us: 4_000,
+            extra: 0,
+        };
+        assert_eq!(f.step(0, frame).decision, Decision::Draw);
+        let asked = f.step(
+            0,
+            Event::Asked {
+                id,
+                took_us: 30_000,
+                got: true,
+            },
+        );
+        assert!(asked.probe, "a slow call asks for the probe");
+        f.step(0, Event::Drawn { id });
     }
 
     #[test]
@@ -1464,62 +1452,61 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_stuck_layer_reopens_through_the_probe_without_any_handler() {
-        let f = flight(3);
-        f.mark_slow();
-        assert!(
-            f.stuck(0) && f.stuck(u64::MAX - 1),
-            "no timed re-open after a slow call"
-        );
-        assert!(
-            !f.probe_result(false),
-            "probe got nothing: still stuck, probe again"
-        );
-        assert!(f.stuck(1_000_000));
-        assert!(f.probe_result(true), "probe got a drawable");
-        assert!(!f.stuck(1_000_001));
-        assert_eq!((f.probes.load(Relaxed), f.recoveries.load(Relaxed)), (2, 1));
-        // A probe that finishes after something else re-opened the layer changes nothing.
-        f.mark_slow();
-        f.unstick();
-        assert!(f.probe_result(false));
-        assert!(!f.stuck(0));
-        assert!(f.probe_result(true), "a late success after another re-open");
-        assert_eq!(
-            f.recoveries.load(Relaxed),
-            1,
-            "is not counted as a recovery"
-        );
-    }
-
-    #[test]
     fn the_probe_keeps_trying_while_stuck_and_exits_once_the_layer_reopens() {
         // A layer with no device hands out nothing, so the probe never succeeds on its own.
         let f = Arc::new(flight(3));
-        f.mark_slow();
-        Flight::spawn_probe(Arc::clone(&f));
+        mark_slow(&f);
+        Flight::spawn_probe(Arc::clone(&f), Instant::now());
         std::thread::sleep(RECOVERY_PROBE * 3 / 2);
         assert!(
             f.probing.load(Relaxed),
             "still stuck: the probe keeps running"
         );
-        assert!(f.slow_stuck());
-        f.unstick();
+        assert!(f.snapshot().slow);
+        assert!(f.snapshot().probes >= 1);
+        f.step(0, Event::Visible);
         std::thread::sleep(RECOVERY_PROBE * 3 / 2);
         assert!(!f.probing.load(Relaxed), "re-opened: the probe has exited");
+        assert_eq!(
+            f.snapshot().recoveries,
+            0,
+            "re-opened by Visible, not by the probe"
+        );
         assert_eq!(Arc::strong_count(&f), 1, "and released the flight");
     }
 
+    /// The policy's lock, uncontended: one frame's events (Frame, Asked, Drawn, Shown), each
+    /// taking the mutex once as the adapter does. Run it by name:
+    /// `cargo test -p rp-media --release policy_lock_cost -- --ignored --nocapture`.
     #[test]
-    fn a_stuck_layer_is_left_alone_until_a_drawable_shows_or_the_probe_is_due() {
+    #[ignore = "a benchmark: run it by name on an idle machine"]
+    fn policy_lock_cost() {
         let f = flight(3);
-        assert!(!f.stuck(10));
-        f.stuck_until_us.store(250_000, Relaxed);
-        assert!(f.stuck(10) && f.stuck(249_999));
-        assert!(!f.stuck(250_000), "time for one probe");
-        f.stuck_until_us.store(900_000, Relaxed);
-        f.shown(300_000);
-        assert!(!f.stuck(300_001), "a shown drawable clears it");
+        let frames: u64 = 1_000_000;
+        let start = Instant::now();
+        for _ in 0..frames {
+            let id = f.next_id();
+            let frame = Event::Frame {
+                id,
+                kind: Kind::Real,
+                hold_us: 4_000,
+                extra: 0,
+            };
+            let now = start.elapsed().as_micros() as u64;
+            assert_eq!(f.step(now, frame).decision, Decision::Draw);
+            f.step(
+                now,
+                Event::Asked {
+                    id,
+                    took_us: 50,
+                    got: true,
+                },
+            );
+            f.step(now, Event::Drawn { id });
+            f.step(now, Event::Shown);
+        }
+        let per_event = start.elapsed().as_nanos() as f64 / (frames * 4) as f64;
+        println!("policy step under its mutex: {per_event:.1} ns per event, 4 events per frame");
     }
 
     #[test]
