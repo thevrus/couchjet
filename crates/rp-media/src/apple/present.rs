@@ -1066,9 +1066,9 @@ fn presented_handler(flight: &Arc<Flight>, shared: &Shared) -> PresentedBlock {
                 // Claim to this callback, not to `presentedTime`: the callback is what frees the
                 // ledger slot, so its latency is what starves the next claim.
                 if claimed_us != 0 {
-                    counters
-                        .max_claim_to_shown_us
-                        .fetch_max(now_us.saturating_sub(claimed_us), Relaxed);
+                    let took_us = now_us.saturating_sub(claimed_us);
+                    counters.max_claim_to_shown_us.fetch_max(took_us, Relaxed);
+                    counters.claim_to_shown.record(took_us);
                 }
                 // Map it onto our clock through "now" on both; it may lie slightly in the future.
                 let ago_us = ((CACurrentMediaTime() - shown_at) * 1e6) as i64;

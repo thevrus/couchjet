@@ -721,6 +721,8 @@ struct Counters {
     skips: crate::skip::SkipCounters,
     /// [`SinkStats::max_claim_to_shown_us`].
     max_claim_to_shown_us: AtomicU64,
+    /// The same time for every frame shown: [`SinkStats::claim_shown_p50_us`] and `p90`.
+    claim_to_shown: crate::latency::LatencyHistogram,
     dropped_superseded: AtomicU64,
     /// Decoded frames frame generation forgets when it hands presenting back (a frame or two
     /// each time). Reported as superseded, but kept apart from `dropped_superseded` because
@@ -778,6 +780,8 @@ impl Counters {
             dropped_no_drawable,
             skips,
             max_claim_to_shown_us: self.max_claim_to_shown_us.load(Relaxed),
+            claim_shown_p50_us: self.claim_to_shown.percentile_us(50),
+            claim_shown_p90_us: self.claim_to_shown.percentile_us(90),
             dropped_superseded,
             skipped_hidden: self.skipped_hidden.load(Relaxed),
             display_ticks: self.display_ticks.load(Relaxed),

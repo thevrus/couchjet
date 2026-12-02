@@ -25,6 +25,7 @@ use std::time::Instant;
 pub mod annexb;
 pub mod color;
 pub mod dedup;
+pub mod latency;
 pub mod motion;
 pub mod pace;
 pub mod skip;
@@ -302,6 +303,11 @@ pub struct SinkStats {
     /// reporting it shown, in microseconds (Apple; 0 elsewhere). A running maximum like
     /// `max_drawable_wait_us`: `since` keeps the current value.
     pub max_claim_to_shown_us: u64,
+    /// Median and 90th percentile of the same time over every presented frame since the sink
+    /// started, in microseconds, to about 1 ms (Apple; 0 elsewhere). Cumulative: `since`
+    /// keeps the current values.
+    pub claim_shown_p50_us: u64,
+    pub claim_shown_p90_us: u64,
     /// Tries by the stuck-layer recovery probe to get a drawable. After a `nextDrawable` call
     /// slower than 20 ms the layer is closed and a probe asks again every 500 ms; non-zero means
     /// the layer stalled at least once (zero does not rule out a stall that cleared within 500 ms).
@@ -375,7 +381,8 @@ impl SinkStats {
     }
 
     /// Counters and sums accumulated since `earlier` (for per-interval reporting). `last_*`,
-    /// `max_*` and the format fields keep their current values.
+    /// `max_*`, the `claim_shown_p*` percentiles and the format fields keep their current
+    /// values.
     pub fn since(&self, earlier: &SinkStats) -> SinkStats {
         SinkStats {
             frames_submitted: self

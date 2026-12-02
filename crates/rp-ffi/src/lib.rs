@@ -672,10 +672,10 @@ fn diagnostics(r: &core::Report) -> Vec<String> {
             if r.last { " last" } else { "" },
         ),
         format!(
-            "video dec={} shown={} dropped={} no_drawable={} superseded={} hidden={} errors={} probes={} recov={} {} claim_shown_max_us={}",
+            "video dec={} shown={} dropped={} no_drawable={} superseded={} hidden={} errors={} probes={} recov={} {} claim_shown_max_us={} claim_shown_p50_us={} claim_shown_p90_us={}",
             v.frames_decoded, v.frames_presented, v.frames_dropped, v.dropped_no_drawable,
             v.dropped_superseded, v.skipped_hidden, v.decode_errors, v.layer_probes, v.layer_recoveries,
-            v.skips.log_fields(), v.max_claim_to_shown_us,
+            v.skips.log_fields(), v.max_claim_to_shown_us, v.claim_shown_p50_us, v.claim_shown_p90_us,
         ),
         r.audio.to_string(),
     ]
@@ -1027,7 +1027,7 @@ mod tests {
         assert!(lines[0].starts_with("engine frames=60 "), "{}", lines[0]);
         assert!(lines[1].starts_with("video dec=0 "), "{}", lines[1]);
         assert!(
-            lines[1].ends_with(" skip_commands=0 claim_shown_max_us=0"),
+            lines[1].ends_with(" skip_commands=0 claim_shown_max_us=0 claim_shown_p50_us=0 claim_shown_p90_us=0"),
             "{}",
             lines[1]
         );
