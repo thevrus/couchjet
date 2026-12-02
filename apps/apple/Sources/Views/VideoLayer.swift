@@ -157,7 +157,9 @@ struct VideoLayerView: PlatformViewWrapper {
             // The picture is 16:9: size the drawable to the fitted rect, the layer letterboxes.
             let fitted = min(bounds.width, bounds.height * 16 / 9)
             guard fitted >= 1 else { return }
-            metal.drawableSize = CGSize(width: (fitted * scale).rounded(), height: (fitted * 9 / 16 * scale).rounded())
+            // Only on a real change: layout runs far more often than the size changes.
+            let size = CGSize(width: (fitted * scale).rounded(), height: (fitted * 9 / 16 * scale).rounded())
+            if metal.drawableSize != size { metal.drawableSize = size }
         }
     }
 

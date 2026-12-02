@@ -30,6 +30,11 @@ struct StreamView: View {
     /// Until this uptime, a Space switch away from the game undoes itself: the Dock switches
     /// Spaces about 0.2 s after Couchjet handles the click.
     @State private var holdSpaceUntil: TimeInterval = 0
+    #if os(macOS)
+    /// What the engine was last told, and the wait before telling it the window shows again.
+    @State private var videoShown = true
+    @State private var showAfterSettle: Task<Void, Never>?
+    #endif
     @State private var window: PlatformWindow?
     @State private var wentFullScreen = false
     @State private var attempt = 0
@@ -709,6 +714,23 @@ struct StreamView: View {
         #if os(macOS)
         guard let window else { return }
         let visible = window.occlusionState.contains(.visible) && !window.isMiniaturized && scenePhase != .background
+        showAfterSettle?.cancel()
+        showAfterSettle = nil
+        // Back from hidden (a Space switch, full screen, the Dock): the window reports visible
+        // while its animation still runs. Hiding is told at once; showing once the move settles.
+        guard visible, !videoShown else {
+            videoShown = visible
+            session.setVideoVisible(visible, console: consoleID, library: library)
+            return
+        }
+        showAfterSettle = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            showAfterSettle = nil
+            videoShown = true
+            session.setVideoVisible(true, console: consoleID, library: library)
+        }
+        return
         #else
         // The cover fills the iPad's window; only leaving the app hides it.
         guard window != nil else { return }
