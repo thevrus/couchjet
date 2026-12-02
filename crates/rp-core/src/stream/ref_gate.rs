@@ -31,8 +31,9 @@ struct Run {
 pub(crate) struct RefGate {
     /// Boxed: the parameter-set slots are ~20 KB, allocated once here.
     refs: Box<HevcRefs>,
-    /// POC tracking cannot be trusted: before the first IRAP, or after an access unit whose
-    /// header did not parse, until the next IRAP that parses. Frames are then judged the old
+    /// POC tracking cannot be trusted: before the first IRAP, after an access unit whose header
+    /// did not parse, after a POC that does not follow the frame-index step, or after a profile
+    /// switch, until the next IRAP that parses. Frames are then judged the old
     /// way: all pass until a loss, then none but IRAPs.
     blind: bool,
     /// A loss happened since the last IRAP (reported by the assembler, or seen as a missing
