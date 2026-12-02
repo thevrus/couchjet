@@ -442,7 +442,7 @@ fn a_hole_nothing_references_again_is_a_poc_hole_clean_at_once() {
 }
 
 #[test]
-fn long_term_pictures_are_never_clean_and_taint_what_uses_them() {
+fn long_term_pictures_and_what_uses_them_are_unknown_never_clean() {
     let lt_slice = slice(1, |w| {
         w.flag(true).ue(0).ue(1).u(4, 3).flag(true).u(2, 1);
         w.ue(1).ue(1);
