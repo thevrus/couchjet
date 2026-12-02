@@ -183,8 +183,8 @@ impl FecDecoder {
         // Syndromes in place: S_r = P_r ^ sum_{surviving j} C[r][j] * D_j.
         for &r in &self.parity_rows {
             let i = r - k;
-            for j in 0..k {
-                if !self.erased[j] {
+            for (j, &erased) in self.erased.iter().enumerate().take(k) {
+                if !erased {
                     let (src, dst) = two_units(frame_buf, j, r, stride, unit_size);
                     mul_add_region(dst, src, cauchy_entry(m, i, j));
                 }
