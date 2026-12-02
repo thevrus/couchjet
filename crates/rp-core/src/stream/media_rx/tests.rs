@@ -1,7 +1,27 @@
 //! MediaRx through its interface: decrypted AV in, `StreamIo` calls and asks out.
 
 use super::*;
+use crate::stream::io::InputTx;
 use rp_proto::feedback::Rumble;
+use rp_proto::mic::MicPacket;
+
+/// MediaRx calls none of these: they are Stream's.
+macro_rules! not_media {
+    () => {
+        fn sample(&mut self, _: &NetSample) {
+            unreachable!("Stream takes the samples");
+        }
+        fn connected(&mut self, _: u64, _: InputTx) {
+            unreachable!("Stream announces the connect");
+        }
+        fn closing(&mut self) {
+            unreachable!("Stream runs the teardown");
+        }
+        fn mic(&mut self, _: &mut Vec<MicPacket>) -> bool {
+            unreachable!("Stream polls the mic");
+        }
+    };
+}
 
 /// What a [`StreamIo`] call carried, owned so a test can compare it.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +78,7 @@ impl StreamIo for ScriptIo {
     fn event(&mut self, ev: SessionEvent) {
         self.calls.push(Call::Event(ev));
     }
+    not_media!();
 }
 
 const DEADLINE_US: u64 = 33_000;
@@ -168,7 +189,7 @@ fn a_gap_asks_for_a_corrupt_report_then_an_idr_and_skips_until_one_comes() {
     assert_eq!(asks(&mut m), vec![Ask::Corrupt { from: 4, to: 4 }], "the skipped P frame, once the next one starts");
     let frames: Vec<_> = io.take().into_iter().filter_map(|c| if let Call::Frame { index, .. } = c { Some(index) } else { None }).collect();
     assert_eq!(frames, [1, 5], "the P frame after the gap is not decodable");
-    let s = m.sample(4_000, false, 0);
+    let s = m.sample(4_000, false, LinkFacts::default());
     assert_eq!((s.net.frames, s.net.corrupt, s.asm_skipped), (2, 2, 1));
 }
 
@@ -254,15 +275,16 @@ fn the_sample_counts_bytes_frames_and_assembly_latency() {
     feed(&mut m, 1_000, &a, &mut io);
     feed(&mut m, 1_400, &b, &mut io);
     feed(&mut m, 2_000, &pkt(1, false, 0), &mut io);
-    m.net().packets(2, 98);
-    m.net().idr_requested();
-    let s = m.sample(500_000, false, 7);
+    m.out.net.packets(2, 98);
+    // Since PR 5 the link counts IDR requests and untracked sends; the sample carries them.
+    let link = LinkFacts { rtt_us: None, idr_requests: 1, untracked: 7 };
+    let s = m.sample(500_000, false, link);
     assert_eq!(s.net.frames, 1);
     assert_eq!(s.net.latency_sum_us, 400, "first unit to complete");
     assert_eq!(s.net.av_bytes, (a.1.len() + b.1.len() + 120) as u64);
     assert_eq!((s.net.lost, s.net.received, s.idr_requests, s.untracked), (2, 98, 1, 7));
     assert!(!s.stream_end);
-    let s = m.sample(600_000, true, 7);
+    let s = m.sample(600_000, true, link);
     assert_eq!((s.net.frames, s.net.av_bytes, s.idr_requests), (0, 0, 1), "counters since the last sample; requests so far");
 }
 
@@ -286,6 +308,7 @@ impl StreamIo for CountIo {
     fn event(&mut self, _: SessionEvent) {
         self.events += 1;
     }
+    not_media!();
 }
 
 /// After warm-up, `av`, `poll` and draining `asks` allocate nothing: whole frames, a gap with

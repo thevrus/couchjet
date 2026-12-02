@@ -1,0 +1,549 @@
+use super::*;
+
+mod watchdog {
+    use super::*;
+
+    const HS: u64 = 10_000_000;
+    const SILENT: u64 = 3_000_000;
+    const NO_VIDEO: u64 = 3_000_000;
+
+    #[test]
+    fn handshake_deadline_trips_only_before_connect() {
+        let mut w = Watchdog::new(100, HS, SILENT);
+        assert_eq!(w.next_deadline(), Some(100 + HS));
+        assert_eq!(w.check(100 + HS - 1), None);
+        assert_eq!(w.check(100 + HS), Some(Trip::HandshakeTimeout));
+        w.connected(200, None);
+        assert_eq!(w.check(100 + HS), None);
+        assert_eq!(w.next_deadline(), None);
+    }
+
+    #[test]
+    fn no_video_trips_at_its_deadline_unless_video_came() {
+        let mut w = Watchdog::new(0, HS, SILENT);
+        w.connected(1_000, Some(NO_VIDEO));
+        assert_eq!(w.next_deadline(), Some(1_000 + NO_VIDEO));
+        assert_eq!(w.check(1_000 + NO_VIDEO - 1), None);
+        assert_eq!(w.check(1_000 + NO_VIDEO), Some(Trip::NoVideo));
+        w.video();
+        assert_eq!(w.check(1_000 + NO_VIDEO), None);
+        assert_eq!(w.next_deadline(), None);
+    }
+
+    #[test]
+    fn up_to_1080p_there_is_no_video_deadline() {
+        let mut w = Watchdog::new(0, HS, SILENT);
+        w.connected(1_000, None);
+        assert_eq!(w.check(u64::MAX), None);
+    }
+
+    #[test]
+    fn silence_trips_only_when_connected_and_strictly_past_the_limit() {
+        let mut w = Watchdog::new(0, HS, SILENT);
+        assert_eq!(w.idle(SILENT + 1), None, "not connected yet");
+        w.datagram(500);
+        w.connected(500, None);
+        assert_eq!(w.idle(500 + SILENT), None);
+        assert_eq!(w.idle(500 + SILENT + 1), Some(Trip::LinkSilent { quiet_us: SILENT + 1 }));
+        w.datagram(500 + SILENT);
+        assert_eq!(w.idle(500 + SILENT + 1), None);
+    }
+
+    /// A thread suspended past the limit with datagrams queued: `check` never judges silence,
+    /// and the datagram read after the wake comes before any `idle` call.
+    #[test]
+    fn a_long_gap_is_not_silence_until_a_wait_times_out() {
+        let mut w = Watchdog::new(0, HS, SILENT);
+        w.datagram(10);
+        w.connected(10, None);
+        let woke = 60_000_000;
+        assert_eq!(w.check(woke), None);
+        w.datagram(woke);
+        assert_eq!(w.idle(woke + 1_000), None);
+    }
+
+    /// The handshake deadline comes before no video, and silence is judged apart from both.
+    #[test]
+    fn precedence_handshake_before_no_video_and_silence_is_separate() {
+        let mut w = Watchdog::new(0, HS, SILENT);
+        assert_eq!(w.check(HS), Some(Trip::HandshakeTimeout));
+        w.datagram(0);
+        w.connected(0, Some(NO_VIDEO));
+        // Quiet since connect and no frame: `check` reports no video, `idle` reports silence.
+        let t = NO_VIDEO + 1;
+        assert_eq!(w.check(t), Some(Trip::NoVideo));
+        assert_eq!(w.idle(t), Some(Trip::LinkSilent { quiet_us: t }));
+    }
+}
+
+// Stream through `step`, against `FakeConsole`, with scripted inputs and a recording `StreamIo`.
+
+use super::fake_console::{config, FakeConsole, MTU};
+use rp_proto::mic::MicPacketizer;
+
+/// One `StreamIo` call, in order. Transmits are kept raw and named by the console when read.
+#[derive(Debug)]
+enum Call {
+    Tx(Vec<u8>),
+    Frame,
+    Audio(u16),
+    Configure,
+    Event(String),
+    Sample { end: bool, idr_requests: u64 },
+    Connected(u64),
+    Closing,
+    Mic,
+}
+
+/// Records every call; scripts `needs_idr` and the mic.
+#[derive(Default)]
+struct ScriptIo {
+    calls: Vec<Call>,
+    needs_idr: bool,
+    /// Frames the app pushed since the last poll, and whether the mic is open.
+    mic_frames: usize,
+    mic_open: bool,
+    packetizer: Option<MicPacketizer>,
+}
+
+impl StreamIo for ScriptIo {
+    fn transmit(&mut self, datagram: &[u8]) {
+        self.calls.push(Call::Tx(datagram.to_vec()));
+    }
+    fn frame(&mut self, _: &rp_proto::frame::Frame<'_>) {
+        self.calls.push(Call::Frame);
+    }
+    fn audio(&mut self, frame_index: u16, _: &[u8]) {
+        self.calls.push(Call::Audio(frame_index));
+    }
+    fn configure(&mut self, _: io::Configure<'_>) {
+        self.calls.push(Call::Configure);
+    }
+    fn event(&mut self, ev: SessionEvent) {
+        self.calls.push(Call::Event(match ev {
+            SessionEvent::Streaming { width, height, .. } => format!("Streaming {width}x{height}"),
+            e => format!("{e:?}"),
+        }));
+    }
+    fn sample(&mut self, s: &NetSample) {
+        self.calls.push(Call::Sample { end: s.stream_end, idr_requests: s.idr_requests });
+    }
+    fn connected(&mut self, now_us: u64, _: InputTx) {
+        self.calls.push(Call::Connected(now_us));
+    }
+    fn closing(&mut self) {
+        self.calls.push(Call::Closing);
+    }
+    fn needs_idr(&self) -> bool {
+        self.needs_idr
+    }
+    fn mic(&mut self, out: &mut Vec<MicPacket>) -> bool {
+        self.calls.push(Call::Mic);
+        let p = self.packetizer.get_or_insert_with(|| MicPacketizer::new(true));
+        for _ in 0..std::mem::take(&mut self.mic_frames) {
+            out.extend(p.push(&[0x11; 40]));
+        }
+        self.mic_open
+    }
+}
+
+const SILENT: u64 = LINK_SILENT_US;
+/// When the scripted handshake finishes.
+const UP: u64 = 4_000;
+
+fn stream_config(height: u32) -> StreamConfig {
+    StreamConfig {
+        link: config(MTU),
+        media: MediaConfig { codec: ProtoCodec::H265, fps: 60, deadline_us: 33_000, start_us: 0, verbose: false },
+        // As the engine sets it: a no-video deadline above 1080p.
+        no_video_us: (height > 1080).then_some(3 * SECOND_US),
+        step_down: false,
+        asked: (height * 16 / 9, height),
+        input_version: StateVersion::V12,
+    }
+}
+
+/// A started stream, the console it talks to, and what reached `io`.
+struct Run {
+    s: Stream,
+    io: ScriptIo,
+    console: FakeConsole,
+}
+
+impl Run {
+    fn new(height: u32) -> Self {
+        Self::with(stream_config(height))
+    }
+
+    fn with(cfg: StreamConfig) -> Self {
+        let mut r = Self { s: Stream::new(cfg).unwrap(), io: ScriptIo::default(), console: FakeConsole::new() };
+        r.s.start(0, &mut r.io);
+        assert_eq!(r.log(), ["INIT"]);
+        r
+    }
+
+    /// Through STREAMINFO (at [`UP`]), with the log cleared.
+    fn connected(height: u32) -> Self {
+        let mut r = Self::new(height);
+        r.through_bang();
+        let d = r.console.streaminfo_of(height * 16 / 9, height);
+        woke(r.feed(UP, d));
+        assert!(r.s.link.is_connected());
+        r.log();
+        r
+    }
+
+    /// Takion up, BIG out, BANG in; the log cleared.
+    fn through_bang(&mut self) {
+        let d = self.console.init_ack();
+        woke(self.feed(1_000, d));
+        let d = self.console.cookie_ack();
+        woke(self.feed(2_000, d));
+        let d = self.console.bang(false);
+        woke(self.feed(3_000, d));
+        self.log();
+    }
+
+    fn step(&mut self, now_us: u64, input: Input<'_>) -> Step {
+        self.s.step(now_us, input, &mut self.io)
+    }
+
+    fn feed(&mut self, now_us: u64, mut d: Vec<u8>) -> Step {
+        self.step(now_us, Input::Datagram(&mut d))
+    }
+
+    fn tick(&mut self, now_us: u64, idle: bool) -> Step {
+        self.step(now_us, Input::Tick { idle })
+    }
+
+    fn halt(&mut self, now_us: u64, h: Halt) -> Ended {
+        ended(self.step(now_us, Input::Halt(h)))
+    }
+
+    /// The calls since the last read, by name; datagrams as the console reads them.
+    fn log(&mut self) -> Vec<String> {
+        let mut out = vec![];
+        for c in std::mem::take(&mut self.io.calls) {
+            out.extend(match c {
+                Call::Tx(d) => self.console.name(&d),
+                Call::Frame => Some("frame".into()),
+                Call::Audio(i) => Some(format!("audio {i}")),
+                Call::Configure => Some("configure".into()),
+                Call::Event(e) => Some(e),
+                Call::Sample { end, idr_requests } => Some(format!("sample end={end} idr={idr_requests}")),
+                Call::Connected(t) => Some(format!("connected at {t}")),
+                Call::Closing => Some("closing".into()),
+                Call::Mic => Some("mic".into()),
+            });
+        }
+        out
+    }
+
+    fn sent(&mut self, name: &str) -> bool {
+        self.log().iter().any(|c| c == name)
+    }
+}
+
+fn ended(s: Step) -> Ended {
+    match s {
+        Step::Ended(e) => e,
+        Step::Wake(w) => panic!("still running, wake at {w}"),
+    }
+}
+
+fn woke(s: Step) -> u64 {
+    match s {
+        Step::Wake(w) => w,
+        Step::Ended(e) => panic!("ended: {e:?}"),
+    }
+}
+
+/// The handshake through `step`: STREAMINFO configures the decoder, `Streaming` goes out at
+/// connect up to 1080p, then the connect-time IDR, and `io.connected` gets the input handle
+/// after the datagram's work, with the connect time.
+#[test]
+fn the_handshake_through_step() {
+    let mut r = Run::new(1080);
+    let d = r.console.init_ack();
+    woke(r.feed(1_000, d));
+    assert_eq!(r.log(), ["COOKIE"]);
+    let d = r.console.cookie_ack();
+    woke(r.feed(2_000, d));
+    assert_eq!(r.log(), ["Big"]);
+    let d = r.console.bang(false);
+    woke(r.feed(3_000, d));
+    assert_eq!(r.log(), ["DATA_ACK"]);
+    let d = r.console.streaminfo();
+    woke(r.feed(UP, d));
+    assert_eq!(
+        r.log(),
+        [
+            "DATA_ACK",
+            "configure",
+            "configure",
+            "StreamInfoAck",
+            "ControllerConnection",
+            "StreamInfo",
+            "Streaming 1920x1080",
+            "IdrRequest",
+            "connected at 4000"
+        ]
+    );
+    r.halt(UP + 1, Halt::Stop);
+}
+
+/// Section 7's precedence, row by row: which `End` a step gives when several exits are due at
+/// once. Ctrl ended first; then the handshake deadline; no video, while the link is not silent;
+/// stop; picture change; silence, on the next idle Tick only.
+#[test]
+fn exit_precedence() {
+    // Before connect, at the handshake deadline.
+    let late = HANDSHAKE_TIMEOUT_US;
+    let mut r = Run::new(1080);
+    assert_eq!(r.halt(late, Halt::CtrlEnded).end, End::CtrlEnded { connected: false });
+    for h in [Halt::Stop, Halt::NewPicture] {
+        let mut r = Run::new(1080);
+        let end = r.halt(late, h.clone()).end;
+        assert!(matches!(end, End::HandshakeTimeout(_)), "{h:?} at the handshake deadline: {end:?}");
+    }
+
+    // Above 1080p, no frame by the deadline, a datagram 2.9 s after connect: no video beats
+    // stop and picture change; ctrl ended beats no video.
+    let due = UP + 3 * SECOND_US;
+    for (h, end) in [(Halt::CtrlEnded, End::CtrlEnded { connected: true }), (Halt::Stop, End::NoVideo), (Halt::NewPicture, End::NoVideo)] {
+        let mut r = Run::connected(1440);
+        let d = r.console.ack(0);
+        woke(r.feed(UP + 2_900_000, d));
+        assert_eq!(r.halt(due, h.clone()).end, end, "{h:?} with no video, link alive");
+    }
+    let mut r = Run::connected(1440);
+    let d = r.console.ack(0);
+    woke(r.feed(UP + 2_900_000, d));
+    assert_eq!(ended(r.tick(due, false)).end, End::NoVideo, "a Tick ends on no video while the link is alive");
+
+    // Silent past the limit, and no video too: ctrl ended, stop and picture change beat
+    // silence; silence beats no video.
+    let quiet = UP + SILENT + 1;
+    for (h, end) in [
+        (Halt::CtrlEnded, End::CtrlEnded { connected: true }),
+        (Halt::Stop, End::Stopped { connected: true }),
+        (Halt::NewPicture, End::NewPicture),
+    ] {
+        let mut r = Run::connected(1440);
+        assert_eq!(r.halt(quiet, h.clone()).end, end, "{h:?} on a silent link");
+    }
+    let mut r = Run::connected(1440);
+    woke(r.tick(quiet, false));
+    assert_eq!(ended(r.tick(quiet, true)).end, End::LinkSilent { quiet_us: SILENT + 1 });
+}
+
+/// Section 13, change 1: silence is judged on the next idle Tick, after that pass's halts. A
+/// stop that comes during the last silent wait ends as stopped (`Ok` for the person), not as a
+/// lost link. A Tick that was not idle never judges silence, however long the gap.
+#[test]
+fn a_stop_after_a_silent_wait_ends_as_stopped_not_lost() {
+    let quiet = UP + SILENT + 1;
+    let mut r = Run::connected(1080);
+    // The wait timed out; the driver sees the stop before it Ticks with `idle`.
+    assert_eq!(r.halt(quiet, Halt::Stop), Ended { end: End::Stopped { connected: true }, disconnect_sent: true });
+
+    let mut r = Run::connected(1080);
+    let woke_at = UP + 60 * SECOND_US;
+    woke(r.tick(woke_at, false));
+    let d = r.console.ack(0);
+    woke(r.feed(woke_at + 1, d));
+    woke(r.tick(woke_at + 2, true));
+    assert_eq!(ended(r.tick(woke_at + 1 + SILENT + 1, true)).end, End::LinkSilent { quiet_us: SILENT + 1 });
+}
+
+/// Section 13, change 1, second half: silence beats no video. Above 1080p, a console that goes
+/// quiet at connect trips both 3 s limits; it must end as a lost link, not as a restart at
+/// 1080p.
+#[test]
+fn silence_beats_no_video() {
+    let mut r = Run::connected(1440);
+    let quiet = UP + SILENT + 1;
+    woke(r.tick(quiet, false));
+    assert_eq!(ended(r.tick(quiet, true)).end, End::LinkSilent { quiet_us: SILENT + 1 });
+}
+
+/// Section 13, change 2: an IDR ask the pacer raises on a Tick goes out in that Tick, not with
+/// the next datagram's work.
+#[test]
+fn a_paced_idr_ask_goes_out_in_the_same_tick() {
+    let mut r = Run::connected(1080);
+    r.io.needs_idr = true;
+    // The connect-time IDR went out at UP; the pacer allows the next 250 ms later.
+    woke(r.tick(UP + 100_000, false));
+    assert!(!r.sent("IdrRequest"));
+    assert_eq!(r.s.link.facts().idr_requests, 1);
+    // Counted by the link as it sends; a Takion resend of the first one is not counted.
+    woke(r.tick(UP + 250_000, false));
+    assert_eq!(r.s.link.facts().idr_requests, 2, "sent within the Tick that raised it");
+    assert!(r.sent("IdrRequest"));
+    r.halt(UP + 300_000, Halt::Stop);
+    let log = r.log();
+    assert_eq!(log.last().map(String::as_str), Some("sample end=true idr=2"), "Link counted both: {log:?}");
+}
+
+/// Section 13, change 3: the teardown closes Takion itself, so the driver's 50 ms linger after
+/// a DISCONNECT comes after the close.
+#[test]
+fn takion_is_closed_before_the_linger() {
+    let mut r = Run::connected(1080);
+    let e = r.halt(UP + 1, Halt::Stop);
+    assert!(e.disconnect_sent);
+    assert_eq!(r.s.link.state(), TakionState::Closed, "closed by the step that ended the stream");
+}
+
+/// Every `End` a script can reach through `step`: its value, whether a DISCONNECT went out, and
+/// the teardown in order: `closing` first, then the DISCONNECT when owed, then the last
+/// sample. Nothing reaches `io` after that, and a later step returns the same end.
+#[test]
+fn every_reachable_end_tears_down_in_order() {
+    type Script = fn(&mut Run) -> Step;
+    let quiet = UP + SILENT + 1;
+    let rows: Vec<(&str, bool, Script, End, bool)> = vec![
+        ("stop", true, |r| r.step(UP + 1, Input::Halt(Halt::Stop)), End::Stopped { connected: true }, true),
+        ("stop", false, |r| r.step(3_001, Input::Halt(Halt::Stop)), End::Stopped { connected: false }, false),
+        ("picture", true, |r| r.step(UP + 1, Input::Halt(Halt::NewPicture)), End::NewPicture, true),
+        ("ctrl", true, |r| r.step(UP + 1, Input::Halt(Halt::CtrlEnded)), End::CtrlEnded { connected: true }, true),
+        ("ctrl", false, |r| r.step(3_001, Input::Halt(Halt::CtrlEnded)), End::CtrlEnded { connected: false }, false),
+        (
+            "recv",
+            true,
+            |r| r.step(UP + 1, Input::Halt(Halt::RecvFailed("refused".into()))),
+            End::RecvFailed { msg: "refused".into(), connected: true },
+            false,
+        ),
+        (
+            "recv",
+            false,
+            |r| r.step(3_001, Input::Halt(Halt::RecvFailed("refused".into()))),
+            End::RecvFailed { msg: "refused".into(), connected: false },
+            false,
+        ),
+        ("shell", true, |r| r.step(UP + 1, Input::Halt(Halt::Shell("bad timeout".into()))), End::Shell("bad timeout".into()), true),
+        ("shell", false, |r| r.step(3_001, Input::Halt(Halt::Shell("bad timeout".into()))), End::Shell("bad timeout".into()), false),
+        ("silence", true, |r| r.tick(UP + SILENT + 1, true), End::LinkSilent { quiet_us: SILENT + 1 }, true),
+        ("no video", true, |r| r.tick(UP + 2 * SECOND_US, false), End::NoVideo, true),
+        (
+            "console",
+            true,
+            |r| {
+                let d = r.console.disconnect();
+                r.feed(UP + 1, d)
+            },
+            End::ConsoleClosed { reason: "Client Disconnecting".into(), connected: true },
+            false,
+        ),
+        ("handshake deadline", false, |r| r.tick(HANDSHAKE_TIMEOUT_US, false), End::HandshakeTimeout(TakionState::Connected), false),
+    ];
+    for (what, connected, script, end, disconnect) in rows {
+        let row = format!("{what} connected={connected}");
+        let mut r = if !connected {
+            let mut r = Run::new(1080);
+            r.through_bang();
+            r
+        } else if what == "no video" {
+            // A 1 s no-video deadline is not what the engine sets, but trips the same way.
+            let mut r = Run::with(StreamConfig { no_video_us: Some(SECOND_US), ..stream_config(1440) });
+            r.through_bang();
+            let d = r.console.streaminfo_of(2560, 1440);
+            woke(r.feed(UP, d));
+            r.log();
+            r
+        } else {
+            Run::connected(1080)
+        };
+        let e = ended(script(&mut r));
+        assert_eq!(e, Ended { end, disconnect_sent: disconnect }, "{row}");
+        let log = r.log();
+        let closing = log.iter().position(|c| c == "closing").unwrap_or_else(|| panic!("{row}: {log:?}"));
+        let idr = u64::from(connected);
+        let mut want = vec!["closing".to_string()];
+        if disconnect {
+            want.push("Disconnect".into());
+        }
+        want.push(format!("sample end=true idr={idr}"));
+        assert_eq!(log[closing..], want, "{row}: {log:?}");
+        assert!(!log[..closing].contains(&"Disconnect".to_string()), "{row}: {log:?}");
+        assert_eq!(r.s.link.state(), TakionState::Closed, "{row}");
+        assert_eq!(r.tick(quiet + 10 * SECOND_US, true), Step::Ended(e), "{row}: the end is stored");
+        assert_eq!(r.log(), Vec::<String>::new(), "{row}: nothing after the teardown");
+    }
+
+    // A bad BANG ends the stream before connect: rejected, no DISCONNECT.
+    let mut r = Run::new(1080);
+    let d = r.console.init_ack();
+    woke(r.feed(1_000, d));
+    let d = r.console.cookie_ack();
+    woke(r.feed(2_000, d));
+    let d = r.console.bang(true);
+    assert_eq!(ended(r.feed(3_000, d)), Ended { end: End::Handshake(StreamError::BadSignature), disconnect_sent: false });
+
+    // Takion will not construct: the stream never starts.
+    let cfg = StreamConfig { link: LinkConfig { takion_version: 0, ..config(MTU) }, ..stream_config(1080) };
+    assert!(matches!(Stream::new(cfg), Err(End::Setup(m)) if m.starts_with("takion: ")));
+}
+
+/// Audio that arrives after Takion connects but before the keys exist is held by Takion and
+/// released when BANG installs them, inside the step of the BANG datagram.
+#[test]
+fn postponed_av_is_released_by_the_keys_in_the_bang_step() {
+    let mut r = Run::new(1080);
+    let d = r.console.init_ack();
+    woke(r.feed(1_000, d));
+    let d = r.console.cookie_ack();
+    woke(r.feed(2_000, d));
+    r.log();
+    // The console has its keys once it sends BANG; its audio overtakes the BANG.
+    let bang = r.console.bang(false);
+    let a1 = r.console.audio(1);
+    let a2 = r.console.audio(2);
+    woke(r.feed(2_500, a1));
+    woke(r.feed(2_600, a2));
+    assert_eq!(r.log(), Vec::<String>::new(), "postponed: no keys yet");
+    woke(r.feed(3_000, bang));
+    assert_eq!(r.log(), ["DATA_ACK", "audio 1", "audio 2"], "released by set_crypt, in order, in the BANG's step");
+    r.halt(3_001, Halt::Stop);
+}
+
+/// The mic is polled only once connected; what it yields is sealed and sent in that Tick, and
+/// while it is open the stream wakes within 5 ms.
+#[test]
+fn the_mic_is_sent_once_connected_and_polled_every_5_ms_while_open() {
+    let mut r = Run::new(1080);
+    r.io.mic_open = true;
+    r.io.mic_frames = 2;
+    r.through_bang();
+    woke(r.tick(3_500, false));
+    assert!(!r.sent("mic"), "not before connect");
+    let d = r.console.streaminfo();
+    woke(r.feed(UP, d));
+    r.log();
+    let t = UP + 1_000;
+    let wake = woke(r.tick(t, false));
+    let log = r.log();
+    let mic = log.iter().position(|c| c == "mic").expect("polled");
+    assert_eq!(log[mic + 1..].iter().filter(|c| c.starts_with("packet")).count(), 2, "{log:?}");
+    assert!(wake <= t + MIC_POLL_US, "wake {wake}");
+    r.io.mic_open = false;
+    let wake = woke(r.tick(t + 1, false));
+    assert!(wake > t + 1 + MIC_POLL_US, "closed: no 5 ms poll ({wake})");
+    r.halt(t + 2, Halt::Stop);
+}
+
+/// ADR-2: nothing under `stream/` reads the clock.
+#[test]
+fn the_stream_reads_no_clock() {
+    for (name, src) in [
+        ("mod.rs", include_str!("mod.rs")),
+        ("io.rs", include_str!("io.rs")),
+        ("link.rs", include_str!("link.rs")),
+        ("media_rx.rs", include_str!("media_rx.rs")),
+        ("loss_watch.rs", include_str!("loss_watch.rs")),
+    ] {
+        assert!(!src.contains(concat!("Instant", "::now")) && !src.contains(concat!("SystemTime", "::now")), "{name}");
+    }
+}

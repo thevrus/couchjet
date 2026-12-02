@@ -1,14 +1,40 @@
-//! One stream attempt, from the Takion INIT to the DISCONNECT: why it ends ([`End`]), the
-//! deadlines that end it ([`Watchdog`]), its transport half ([`link::Link`]), its media half
-//! ([`media_rx::MediaRx`]) and the seam both reach the world through ([`io::StreamIo`]). The
-//! loop that drives them is still `engine::stream`.
+//! One stream attempt, from the Takion INIT to the DISCONNECT. [`Stream::step`] is the whole
+//! interface: the driver feeds it ticks, datagrams and halts with the time, and it answers
+//! with the next wake time or how the stream [`End`]ed. Inside: its transport half
+//! ([`link::Link`]), its media half ([`media_rx::MediaRx`]), the deadlines ([`Watchdog`]), the
+//! loss watch, and the one seam to the world ([`io::StreamIo`]). No IO and no clock.
 
 pub(crate) mod io;
 pub(crate) mod link;
+mod loss_watch;
 pub(crate) mod media_rx;
+#[cfg(test)]
+mod fake_console;
 
-use rp_proto::stream::StreamError;
+use crate::{Codec, SessionEvent};
+use io::{InputTx, NetSample, StreamIo};
+use link::{Link, LinkConfig, LinkEvent};
+use loss_watch::LossWatch;
+use media_rx::{Ask, MediaConfig, MediaRx};
+use rp_proto::controller::StateVersion;
+use rp_proto::mic::MicPacket;
+use rp_proto::stream::{Codec as ProtoCodec, StreamError};
 use rp_proto::takion::{TakionError, TakionState};
+
+const SECOND_US: u64 = 1_000_000;
+/// Takion connect + BIG -> BANG -> STREAMINFO must finish within this.
+const HANDSHAKE_TIMEOUT_US: u64 = 10 * SECOND_US;
+/// Connected but nothing received this long (video, audio and heartbeat acks all stopped): the
+/// link is gone. A Wi-Fi blip leaves the ctrl TCP connection up, so this is what notices it.
+const LINK_SILENT_US: u64 = 3 * SECOND_US;
+/// How often the stream's network facts go out.
+pub(crate) const STATS_US: u64 = SECOND_US / 2;
+/// The wake when no timer is due.
+const IDLE_WAKE_US: u64 = 100_000;
+/// While the mic is open it is polled at least this often.
+const MIC_POLL_US: u64 = 5_000;
+/// Room for the mic packets of one poll (the app's queue holds a few frames).
+const MIC_CAPACITY: usize = 16;
 
 /// Why a stream ended, typed. `engine` maps it to its `Fail` in one place (`End::into_result`).
 /// `connected`: the stream handshake had finished.
@@ -28,7 +54,7 @@ pub(crate) enum End {
     BigBuild(StreamError),
     Send { what: &'static str, err: TakionError },
     RecvFailed { msg: String, connected: bool },
-    /// A failure of the loop's own IO outside Takion (today: setting the read timeout).
+    /// A failure of the driver's own IO outside Takion (today: setting the read timeout).
     Shell(String),
     /// Takion would not construct.
     Setup(String),
@@ -42,9 +68,327 @@ impl End {
     }
 }
 
+/// What a stream is set up with. No IO and no randomness: keys, tag and MTU arrive here.
+pub(crate) struct StreamConfig {
+    pub(crate) link: LinkConfig,
+    pub(crate) media: MediaConfig,
+    /// How long the first frame may take once connected: `Some` above 1080p. Up to 1080p,
+    /// `Streaming` is announced at connect; above, with the first frame.
+    pub(crate) no_video_us: Option<u64>,
+    /// A loss watch runs once connected.
+    pub(crate) step_down: bool,
+    /// The size asked for, announced at connect when STREAMINFO carried no profile.
+    pub(crate) asked: (u32, u32),
+    /// The controller thread's state layout.
+    pub(crate) input_version: StateVersion,
+}
+
+/// One input to [`Stream::step`].
+pub(crate) enum Input<'a> {
+    /// Run whatever is due. `idle`: the wait before this Tick ended with nothing received.
+    Tick { idle: bool },
+    /// One datagram from the stream socket. Decrypted in place.
+    Datagram(&'a mut [u8]),
+    /// The world outside asks the stream to end.
+    Halt(Halt),
+}
+
+/// Why the outside world ends the stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Halt {
+    Stop,
+    NewPicture,
+    CtrlEnded,
+    RecvFailed(String),
+    Shell(String),
+}
+
+/// What a step left the stream as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Call again with a Tick at this time, or sooner with a Datagram.
+    Wake(u64),
+    /// Terminal. The teardown has already run through `io`.
+    Ended(Ended),
+}
+
+/// How a stream ended, after its teardown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Ended {
+    pub(crate) end: End,
+    /// A DISCONNECT was owed and attempted: the driver lingers before the next connect.
+    pub(crate) disconnect_sent: bool,
+}
+
+pub(crate) struct Stream {
+    link: Link,
+    up: Upper,
+    /// The next 0.5 s sample.
+    next_stats: u64,
+    /// Mic packets of one poll, reused.
+    mic: Vec<MicPacket>,
+    /// The last mic poll found it open.
+    mic_open: bool,
+    input_version: StateVersion,
+    started: bool,
+    ended: Option<Ended>,
+}
+
+/// What the link's events reach: MediaRx, the deadlines, the loss watch and the `Streaming`
+/// announcement.
+struct Upper {
+    media: MediaRx,
+    watchdog: Watchdog,
+    /// Loss watch from the stream connecting.
+    watch: Option<LossWatch>,
+    step_down: bool,
+    no_video_us: Option<u64>,
+    asked: (u32, u32),
+    codec: ProtoCodec,
+    /// `Streaming` went out for this stream.
+    streaming: bool,
+    /// Size of STREAMINFO's first profile, announced at connect up to 1080p.
+    first_profile: Option<(u32, u32)>,
+    /// When the handshake finished, until `io.connected` is told after the datagram's work.
+    connected_at: Option<u64>,
+}
+
+impl Stream {
+    /// Fails only when Takion will not construct ([`End::Setup`]).
+    pub(crate) fn new(cfg: StreamConfig) -> Result<Self, End> {
+        let codec = cfg.media.codec;
+        Ok(Self {
+            link: Link::new(cfg.link)?,
+            up: Upper {
+                media: MediaRx::new(cfg.media),
+                watchdog: Watchdog::new(0, HANDSHAKE_TIMEOUT_US, LINK_SILENT_US),
+                watch: None,
+                step_down: cfg.step_down,
+                no_video_us: cfg.no_video_us,
+                asked: cfg.asked,
+                codec,
+                streaming: false,
+                first_profile: None,
+                connected_at: None,
+            },
+            next_stats: 0,
+            mic: Vec::with_capacity(MIC_CAPACITY),
+            mic_open: false,
+            input_version: cfg.input_version,
+            started: false,
+            ended: None,
+        })
+    }
+
+    /// Sends INIT; the deadlines and the sample timer start now.
+    pub(crate) fn start(&mut self, now_us: u64, io: &mut impl StreamIo) {
+        self.started = true;
+        self.link.connect(now_us, io);
+        self.up.watchdog = Watchdog::new(now_us, HANDSHAKE_TIMEOUT_US, LINK_SILENT_US);
+        self.next_stats = now_us + STATS_US;
+    }
+
+    /// One input at `now_us`. Every end goes through the one teardown, once; a step after the
+    /// end returns the same [`Ended`] and touches nothing.
+    pub(crate) fn step(&mut self, now_us: u64, input: Input<'_>, io: &mut impl StreamIo) -> Step {
+        debug_assert!(self.started, "step before start");
+        if let Some(e) = &self.ended {
+            return Step::Ended(e.clone());
+        }
+        let r = match input {
+            Input::Tick { idle } => self.tick(now_us, idle, io),
+            Input::Datagram(buf) => self.datagram(now_us, buf, io),
+            Input::Halt(h) => Err(self.halt(now_us, h)),
+        };
+        match r {
+            Ok(wake) => Step::Wake(wake),
+            Err(end) => {
+                let e = self.close(now_us, end, io);
+                self.ended = Some(e.clone());
+                Step::Ended(e)
+            }
+        }
+    }
+
+    /// The precedence of simultaneous exits: ctrl ended, the handshake deadline, no video
+    /// while the link is not silent, stop, picture change; silence on the next idle Tick.
+    fn halt(&mut self, now_us: u64, h: Halt) -> End {
+        let connected = self.link.is_connected();
+        match h {
+            Halt::CtrlEnded => End::CtrlEnded { connected },
+            Halt::Stop => self.deadlines(now_us).err().unwrap_or(End::Stopped { connected }),
+            Halt::NewPicture => self.deadlines(now_us).err().unwrap_or(End::NewPicture),
+            Halt::RecvFailed(msg) => End::RecvFailed { msg, connected },
+            Halt::Shell(msg) => End::Shell(msg),
+        }
+    }
+
+    /// The handshake and no-video deadlines. Silence beats no video: both are 3 s, and a dead
+    /// link must end as lost, not as a restart at 1080p, so no video counts only while the
+    /// link is not silent.
+    fn deadlines(&mut self, now_us: u64) -> Result<(), End> {
+        let w = &mut self.up.watchdog;
+        if self.up.media.first_video().is_some() {
+            w.video();
+        }
+        match w.check(now_us) {
+            Some(Trip::NoVideo) if w.silent(now_us) => Ok(()),
+            Some(trip) => Err(self.tripped(trip)),
+            None => Ok(()),
+        }
+    }
+
+    /// The top half of a pass: deadlines, silence, then the timers. Asks raised here go out
+    /// before it returns.
+    fn tick(&mut self, now_us: u64, idle: bool, io: &mut impl StreamIo) -> Result<u64, End> {
+        self.deadlines(now_us)?;
+        // Judged only after a wait that timed out, so a thread that was suspended with
+        // datagrams queued reads them first.
+        if idle && let Some(trip) = self.up.watchdog.idle(now_us) {
+            return Err(self.tripped(trip));
+        }
+        self.link.poll(now_us, io)?;
+        // The assembly deadline, and once connected an IDR at most every 250 ms while the
+        // decoder side wants one.
+        let needs_idr = io.needs_idr();
+        self.up.media.poll(now_us, needs_idr, io);
+        let media = &mut self.up.media;
+        if let Some(loss) = self.link.congestion(io, |cc| media.congestion(now_us, cc))
+            && self.up.watch.as_mut().is_some_and(|w| w.feed(now_us, loss.lost, loss.received))
+        {
+            return Err(End::StepDown);
+        }
+        self.link.heartbeat(now_us, io)?;
+        if self.link.is_connected() {
+            self.mic_open = io.mic(&mut self.mic);
+            for p in self.mic.drain(..) {
+                self.link.mic(p, io);
+            }
+        }
+        if now_us >= self.next_stats {
+            let s = self.sample(now_us, false);
+            io.sample(&s);
+            self.next_stats += STATS_US;
+        }
+        self.link.queue(self.up.media.asks());
+        self.work(now_us, io)?;
+        Ok(self.wake(now_us))
+    }
+
+    /// The bottom half: the datagram, then the work it produced (`set_crypt` can add more).
+    fn datagram(&mut self, now_us: u64, buf: &mut [u8], io: &mut impl StreamIo) -> Result<u64, End> {
+        self.up.watchdog.datagram(now_us);
+        let up = &mut self.up;
+        self.link.datagram(now_us, buf, io, &mut |ev, io, asks| up.on_link(now_us, ev, io, asks));
+        self.work(now_us, io)?;
+        if let Some(t) = self.up.connected_at.take() {
+            io.connected(t, InputTx { feedback: self.link.feedback_tx(), version: self.input_version });
+        }
+        // Above 1080p: Streaming goes out with the first frame, so a silent fallback never
+        // shows the refused size.
+        if let Some((w, h)) = self.up.media.first_video()
+            && !self.up.streaming
+        {
+            self.up.announce(w, h, io);
+        }
+        Ok(self.wake(now_us))
+    }
+
+    fn work(&mut self, now_us: u64, io: &mut impl StreamIo) -> Result<(), End> {
+        let up = &mut self.up;
+        self.link.work(now_us, io, &mut |ev, io, asks| up.on_link(now_us, ev, io, asks))
+    }
+
+    /// The earliest timer; at most [`MIC_POLL_US`] away while the mic is open.
+    fn wake(&self, now_us: u64) -> u64 {
+        let wake = [self.link.next_wake(), self.up.media.next_deadline(), self.up.watchdog.next_deadline(), Some(self.next_stats)]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(now_us + IDLE_WAKE_US);
+        if self.link.is_connected() && self.mic_open { wake.min(now_us + MIC_POLL_US) } else { wake }
+    }
+
+    fn sample(&mut self, now_us: u64, stream_end: bool) -> NetSample {
+        self.up.media.sample(now_us, stream_end, self.link.facts())
+    }
+
+    fn tripped(&self, trip: Trip) -> End {
+        match trip {
+            Trip::HandshakeTimeout => End::HandshakeTimeout(self.link.state()),
+            Trip::NoVideo => End::NoVideo,
+            Trip::LinkSilent { quiet_us } => End::LinkSilent { quiet_us },
+        }
+    }
+
+    /// The teardown, on every end: stop input, a best-effort DISCONNECT when one is owed, close
+    /// Takion, the stream's last counts. The linger after a DISCONNECT is the driver's.
+    fn close(&mut self, now_us: u64, end: End, io: &mut impl StreamIo) -> Ended {
+        io.closing();
+        let disconnect_sent = self.link.disconnect(now_us, &end, io);
+        self.link.close();
+        let s = self.sample(now_us, true);
+        io.sample(&s);
+        Ended { end, disconnect_sent }
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        debug_assert!(self.ended.is_some() || !self.started || std::thread::panicking(), "a started stream dropped without its teardown");
+    }
+}
+
+impl Upper {
+    /// One of the link's events at `t`. The asks it raises go in `asks`, for the link to send.
+    fn on_link(&mut self, t: u64, ev: LinkEvent<'_>, io: &mut impl StreamIo, asks: &mut Vec<Ask>) {
+        match ev {
+            LinkEvent::StreamInfo(si) => {
+                self.first_profile = si.video_profiles.first().map(|p| (p.width, p.height));
+                self.media.configure(si, io);
+            }
+            LinkEvent::Connected => self.connected(t, io, asks),
+            LinkEvent::Av { header, data } => {
+                self.media.av(t, header, data, io);
+                asks.extend(self.media.asks());
+            }
+            LinkEvent::Rumble(r) => io.event(SessionEvent::Rumble(r)),
+            LinkEvent::Triggers(e) => io.event(SessionEvent::Triggers(e)),
+            // The link pairs acks with heartbeats and counts asks itself.
+            LinkEvent::Acked { .. } | LinkEvent::Sending(_) => {}
+        }
+    }
+
+    /// The stream handshake finished.
+    fn connected(&mut self, t: u64, io: &mut impl StreamIo, asks: &mut Vec<Ask>) {
+        self.watchdog.connected(t, self.no_video_us);
+        if self.step_down {
+            self.watch = Some(LossWatch::new(t));
+        }
+        self.connected_at = Some(t);
+        // MediaRx asks for an IDR now instead of waiting ~1.5 s for the first.
+        self.media.connected(t);
+        asks.extend(self.media.asks());
+        if self.no_video_us.is_none() && !self.streaming {
+            let (w, h) = self.first_profile.unwrap_or(self.asked);
+            self.announce(w, h, io);
+        }
+    }
+
+    /// `Streaming`, once per stream. The live adapter stamps when it went out.
+    fn announce(&mut self, width: u32, height: u32, io: &mut impl StreamIo) {
+        self.streaming = true;
+        let codec = match self.codec {
+            ProtoCodec::H264 => Codec::H264,
+            ProtoCodec::H265 | ProtoCodec::H265Hdr => Codec::H265,
+        };
+        io.event(SessionEvent::Streaming { width, height, codec, hdr: self.codec == ProtoCodec::H265Hdr });
+    }
+}
+
 /// What tripped the [`Watchdog`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Trip {
+enum Trip {
     HandshakeTimeout,
     NoVideo,
     LinkSilent { quiet_us: u64 },
@@ -52,7 +396,7 @@ pub(crate) enum Trip {
 
 /// The stream's three deadlines: the handshake must finish, video must arrive (above 1080p),
 /// and a connected link must not go silent. Times are µs on the session clock.
-pub(crate) struct Watchdog {
+struct Watchdog {
     handshake_deadline: u64,
     video_deadline: Option<u64>,
     /// Pushed back by every datagram.
@@ -62,7 +406,7 @@ pub(crate) struct Watchdog {
 }
 
 impl Watchdog {
-    pub(crate) fn new(now_us: u64, handshake_us: u64, silent_us: u64) -> Self {
+    fn new(now_us: u64, handshake_us: u64, silent_us: u64) -> Self {
         Self {
             handshake_deadline: now_us + handshake_us,
             video_deadline: None,
@@ -73,23 +417,23 @@ impl Watchdog {
     }
 
     /// A datagram arrived.
-    pub(crate) fn datagram(&mut self, now_us: u64) {
+    fn datagram(&mut self, now_us: u64) {
         self.silent_deadline = now_us + self.silent_us;
     }
 
     /// The stream handshake finished. `no_video_us`: how long the first frame may take.
-    pub(crate) fn connected(&mut self, now_us: u64, no_video_us: Option<u64>) {
+    fn connected(&mut self, now_us: u64, no_video_us: Option<u64>) {
         self.connected = true;
         self.video_deadline = no_video_us.map(|d| now_us + d);
     }
 
     /// Video arrived: the no-video deadline is off.
-    pub(crate) fn video(&mut self) {
+    fn video(&mut self) {
         self.video_deadline = None;
     }
 
     /// The handshake and no-video deadlines.
-    pub(crate) fn check(&self, now_us: u64) -> Option<Trip> {
+    fn check(&self, now_us: u64) -> Option<Trip> {
         if !self.connected && now_us >= self.handshake_deadline {
             return Some(Trip::HandshakeTimeout);
         }
@@ -99,93 +443,24 @@ impl Watchdog {
         None
     }
 
+    /// Connected and nothing received for longer than the limit.
+    fn silent(&self, now_us: u64) -> bool {
+        self.connected && now_us > self.silent_deadline
+    }
+
     /// Silence. Only after a wait for a datagram timed out, so a thread that was suspended
     /// with datagrams queued gets to read them first.
-    pub(crate) fn idle(&self, now_us: u64) -> Option<Trip> {
+    fn idle(&self, now_us: u64) -> Option<Trip> {
         let quiet_us = (now_us + self.silent_us).saturating_sub(self.silent_deadline);
-        (self.connected && now_us > self.silent_deadline).then_some(Trip::LinkSilent { quiet_us })
+        self.silent(now_us).then_some(Trip::LinkSilent { quiet_us })
     }
 
     /// The earliest deadline `check` judges. Silence is judged on a timed-out wait instead.
-    pub(crate) fn next_deadline(&self) -> Option<u64> {
+    fn next_deadline(&self) -> Option<u64> {
         let handshake = (!self.connected).then_some(self.handshake_deadline);
         [handshake, self.video_deadline].into_iter().flatten().min()
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const HS: u64 = 10_000_000;
-    const SILENT: u64 = 3_000_000;
-    const NO_VIDEO: u64 = 3_000_000;
-
-    #[test]
-    fn handshake_deadline_trips_only_before_connect() {
-        let mut w = Watchdog::new(100, HS, SILENT);
-        assert_eq!(w.next_deadline(), Some(100 + HS));
-        assert_eq!(w.check(100 + HS - 1), None);
-        assert_eq!(w.check(100 + HS), Some(Trip::HandshakeTimeout));
-        w.connected(200, None);
-        assert_eq!(w.check(100 + HS), None);
-        assert_eq!(w.next_deadline(), None);
-    }
-
-    #[test]
-    fn no_video_trips_at_its_deadline_unless_video_came() {
-        let mut w = Watchdog::new(0, HS, SILENT);
-        w.connected(1_000, Some(NO_VIDEO));
-        assert_eq!(w.next_deadline(), Some(1_000 + NO_VIDEO));
-        assert_eq!(w.check(1_000 + NO_VIDEO - 1), None);
-        assert_eq!(w.check(1_000 + NO_VIDEO), Some(Trip::NoVideo));
-        w.video();
-        assert_eq!(w.check(1_000 + NO_VIDEO), None);
-        assert_eq!(w.next_deadline(), None);
-    }
-
-    #[test]
-    fn up_to_1080p_there_is_no_video_deadline() {
-        let mut w = Watchdog::new(0, HS, SILENT);
-        w.connected(1_000, None);
-        assert_eq!(w.check(u64::MAX), None);
-    }
-
-    #[test]
-    fn silence_trips_only_when_connected_and_strictly_past_the_limit() {
-        let mut w = Watchdog::new(0, HS, SILENT);
-        assert_eq!(w.idle(SILENT + 1), None, "not connected yet");
-        w.datagram(500);
-        w.connected(500, None);
-        assert_eq!(w.idle(500 + SILENT), None);
-        assert_eq!(w.idle(500 + SILENT + 1), Some(Trip::LinkSilent { quiet_us: SILENT + 1 }));
-        w.datagram(500 + SILENT);
-        assert_eq!(w.idle(500 + SILENT + 1), None);
-    }
-
-    /// A thread suspended past the limit with datagrams queued: `check` never judges silence,
-    /// and the datagram read after the wake comes before any `idle` call.
-    #[test]
-    fn a_long_gap_is_not_silence_until_a_wait_times_out() {
-        let mut w = Watchdog::new(0, HS, SILENT);
-        w.datagram(10);
-        w.connected(10, None);
-        let woke = 60_000_000;
-        assert_eq!(w.check(woke), None);
-        w.datagram(woke);
-        assert_eq!(w.idle(woke + 1_000), None);
-    }
-
-    /// The handshake deadline comes before no video, and silence is judged apart from both.
-    #[test]
-    fn precedence_handshake_before_no_video_and_silence_is_separate() {
-        let mut w = Watchdog::new(0, HS, SILENT);
-        assert_eq!(w.check(HS), Some(Trip::HandshakeTimeout));
-        w.datagram(0);
-        w.connected(0, Some(NO_VIDEO));
-        // Quiet since connect and no frame: `check` reports no video, `idle` reports silence.
-        let t = NO_VIDEO + 1;
-        assert_eq!(w.check(t), Some(Trip::NoVideo));
-        assert_eq!(w.idle(t), Some(Trip::LinkSilent { quiet_us: t }));
-    }
-}
+mod tests;

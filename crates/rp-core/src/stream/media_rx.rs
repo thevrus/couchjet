@@ -5,7 +5,7 @@
 //! reaches the outside world only through [`StreamIo`], and what it wants sent to the
 //! console leaves as [`Ask`]s for the caller to send.
 
-use super::io::{Configure, NetSample, StreamIo};
+use super::io::{Configure, LinkFacts, NetSample, StreamIo};
 use crate::idr::IdrPacer;
 use crate::{netcheck, Counters, SessionEvent};
 use rp_proto::av::{AvHeader, PacketStats};
@@ -170,17 +170,11 @@ impl MediaRx {
         Some(p)
     }
 
-    /// The stream's network counters. The caller feeds them what it learns outside the media
-    /// path: IDR requests sent, heartbeats and their acks.
-    pub(crate) fn net(&mut self) -> &mut NetMeter {
-        &mut self.out.net
-    }
-
-    /// The stream's network facts at `now_us`, with the assembler's skips and the caller's
-    /// count of untracked sends.
-    pub(crate) fn sample(&mut self, now_us: u64, stream_end: bool, untracked: u64) -> NetSample {
+    /// The stream's network facts at `now_us`: its media counters and the assembler's skips,
+    /// with what the link measured.
+    pub(crate) fn sample(&mut self, now_us: u64, stream_end: bool, link: LinkFacts) -> NetSample {
         let skipped = self.asm.stats.frames_skipped_waiting_idr;
-        self.out.net.sample(now_us, stream_end, skipped, untracked)
+        self.out.net.sample(now_us, stream_end, skipped, link)
     }
 
     /// Size of the first frame's profile, once video arrived.
@@ -230,7 +224,7 @@ impl Out {
     }
 }
 
-/// One stream's network counters. Fed from the rx thread per packet and per frame; hands over
+/// One stream's media counters. Fed from the rx thread per packet and per frame; hands over
 /// a [`NetSample`] and nothing else.
 pub(crate) struct NetMeter {
     /// Since the last sample.
@@ -238,17 +232,13 @@ pub(crate) struct NetMeter {
     /// Packets lost and received this stream, for the netcheck window.
     lost: u64,
     received: u64,
-    idr_requests: u64,
-    rtt_us: Option<u64>,
-    /// The heartbeat waiting for its ack: seq, and when it went out (µs, session clock).
-    hb_sent: Option<(u32, u64)>,
     /// The connection verdict's measurement.
     check: netcheck::Window,
 }
 
 impl NetMeter {
     pub(crate) fn new(fps: u32) -> Self {
-        Self { net: Counters::default(), lost: 0, received: 0, idr_requests: 0, rtt_us: None, hb_sent: None, check: netcheck::Window::new(fps) }
+        Self { net: Counters::default(), lost: 0, received: 0, check: netcheck::Window::new(fps) }
     }
 
     /// A complete frame from the assembler at `now_us`: FEC-recovered units, first unit to complete.
@@ -275,37 +265,18 @@ impl NetMeter {
         self.received += received;
     }
 
-    pub(crate) fn idr_requested(&mut self) {
-        self.idr_requests += 1;
-    }
-
-    /// A heartbeat went out as `seq` at `now_us`; its ack gives the round trip.
-    pub(crate) fn heartbeat_sent(&mut self, seq: u32, now_us: u64) {
-        self.hb_sent = Some((seq, now_us));
-    }
-
-    /// The console acknowledged data message `seq` at `now_us`.
-    pub(crate) fn acked(&mut self, seq: u32, now_us: u64) {
-        if let Some((hb, sent)) = self.hb_sent
-            && hb == seq
-        {
-            self.rtt_us = Some(now_us.saturating_sub(sent));
-            self.hb_sent = None;
-        }
-    }
-
-    /// The sample at `now_us`, with this stream's assembler skips and untracked sends. The
-    /// netcheck window is polled on the 0.5 s samples only, not at the teardown.
-    pub(crate) fn sample(&mut self, now_us: u64, stream_end: bool, asm_skipped: u64, untracked: u64) -> NetSample {
+    /// The sample at `now_us`, with this stream's assembler skips and what the link measured.
+    /// The netcheck window is polled on the 0.5 s samples only, not at the teardown.
+    pub(crate) fn sample(&mut self, now_us: u64, stream_end: bool, asm_skipped: u64, link: LinkFacts) -> NetSample {
         let netcheck = if stream_end { None } else { self.check.poll(now_us, self.lost, self.received) };
         NetSample {
             now_us,
             stream_end,
             net: std::mem::take(&mut self.net),
-            rtt_us: self.rtt_us,
-            idr_requests: self.idr_requests,
+            rtt_us: link.rtt_us,
+            idr_requests: link.idr_requests,
             asm_skipped,
-            untracked,
+            untracked: link.untracked,
             netcheck,
         }
     }

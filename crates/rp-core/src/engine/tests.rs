@@ -451,19 +451,20 @@ fn run_old(steps: &[Step], path: &PathFacts) -> Run {
     out
 }
 
-/// The same steps through the split: a `NetMeter` per stream hands samples to the session
-/// `Meter`, which composes them, as `StreamLoop::on_sample` and `close` do.
+/// The same steps through the split: per stream, a `NetMeter` (media) and a `LinkMeter`
+/// (heartbeat round trip, IDR requests) make the samples the session `Meter` composes, as
+/// `Stream` and `LiveIo::sample` do.
 fn run_new(steps: &[Step], path: &PathFacts) -> Run {
     let mut m = Meter::default();
     let errors = m.send_errors();
     let mut out = Run::default();
-    let (mut next_stats, mut net) = (0, NetMeter::new(60));
+    let (mut next_stats, mut net, mut link) = (0, NetMeter::new(60), LinkMeter::default());
     let (mut asm, mut untracked) = (0, 0);
     for &step in steps {
         match step {
             Step::Start(t) => {
                 m.stream_started();
-                (next_stats, net) = (t + STATS_US, NetMeter::new(60));
+                (next_stats, net, link) = (t + STATS_US, NetMeter::new(60), LinkMeter::default());
                 (asm, untracked) = (0, 0);
             }
             Step::Ev(t, ev) => match ev {
@@ -471,9 +472,9 @@ fn run_new(steps: &[Step], path: &PathFacts) -> Run {
                 Ev::Corrupt => net.corrupt_frame(),
                 Ev::Bytes(n) => net.av_bytes(n),
                 Ev::Packets { lost, received } => net.packets(lost, received),
-                Ev::Idr => net.idr_requested(),
-                Ev::Heartbeat(seq) => net.heartbeat_sent(seq, t),
-                Ev::Ack(seq) => net.acked(seq, t),
+                Ev::Idr => link.idr_requested(),
+                Ev::Heartbeat(seq) => link.heartbeat_sent(seq, t),
+                Ev::Ack(seq) => link.acked(seq, t),
                 Ev::TimeoutSet => m.read_timeout_set(),
                 Ev::SendError(errno) => errors.record(&io::Error::from_raw_os_error(errno)),
                 Ev::AsmSkipped(n) => asm = n,
@@ -481,7 +482,7 @@ fn run_new(steps: &[Step], path: &PathFacts) -> Run {
             },
             Step::Pass(t) => {
                 if t >= next_stats {
-                    let s = net.sample(t, false, asm, untracked);
+                    let s = net.sample(t, false, asm, link.facts(untracked));
                     let c = m.compose(&s, path, || pipe_at(t), || audio_at(t));
                     out.lines.extend(c.netcheck.map(|c| format!("{t} {c:?}")));
                     out.lines.extend(c.stats.map(|s| format!("{t} {s:?}")));
@@ -492,7 +493,7 @@ fn run_new(steps: &[Step], path: &PathFacts) -> Run {
                 }
             }
             Step::End(t) => {
-                let s = net.sample(t, true, asm, untracked);
+                let s = net.sample(t, true, asm, link.facts(untracked));
                 let c = m.compose(&s, path, || pipe_at(t), || audio_at(t));
                 assert!(c.netcheck.is_none() && c.stats.is_none() && c.report.is_none(), "a teardown sample composes nothing");
             }

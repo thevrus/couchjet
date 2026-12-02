@@ -2,24 +2,10 @@
 //! and stream handshakes and reads back what Link transmitted.
 
 use super::*;
-use crate::stream::io::Configure;
+use crate::stream::fake_console::{config, FakeConsole, MTU};
+use crate::stream::io::{Configure, InputTx, LinkFacts, NetSample};
 use crate::SessionEvent;
-use prost::Message as _;
-use rp_proto::gkcrypt::INDEX_REMOTE;
-use rp_proto::proto::{BangPayload, PayloadType, ResolutionPayload, StreamInfoPayload, TakionMessage};
-use rp_proto::stream::Codec;
-use rp_proto::takion::{
-    encode_cookie_ack, encode_data, encode_data_ack, encode_init_ack, packet_mac, parse_message, InitPayload, A_RWND,
-    CHUNK_TYPE_COOKIE, CHUNK_TYPE_DATA, CHUNK_TYPE_DATA_ACK, CHUNK_TYPE_INIT, COOKIE_SIZE, EXPECT_TIMEOUT_US,
-    INBOUND_STREAMS, OUTBOUND_STREAMS, PACKET_BASE_TYPE_MASK, PACKET_TYPE_CONGESTION, PACKET_TYPE_CONTROL,
-    SEND_BUFFER_SIZE,
-};
-use rp_proto::target::Target;
-
-const HK: [u8; 16] = [0x83, 0xcf, 0x93, 0x1a, 0x6a, 0xa7, 0x69, 0xa6, 0xc4, 0x48, 0x5d, 0x19, 0xc1, 0x5c, 0xcc, 0x52];
-const CLIENT_KEY: [u8; 32] = [7; 32];
-const CONSOLE_TAG: u32 = 0x5eed_0001;
-const MTU: usize = 1454;
+use rp_proto::takion::{EXPECT_TIMEOUT_US, SEND_BUFFER_SIZE};
 
 /// Records every datagram Link transmits. Link calls nothing else on its io.
 #[derive(Default)]
@@ -42,6 +28,18 @@ impl StreamIo for ScriptIo {
     }
     fn event(&mut self, _: SessionEvent) {
         unreachable!("Link hands rumble and triggers up, never to io");
+    }
+    fn sample(&mut self, _: &NetSample) {
+        unreachable!("Link reports its facts to the layer above");
+    }
+    fn connected(&mut self, _: u64, _: InputTx) {
+        unreachable!("the layer above announces the connect");
+    }
+    fn closing(&mut self) {
+        unreachable!("the layer above runs the teardown");
+    }
+    fn mic(&mut self, _: &mut Vec<MicPacket>) -> bool {
+        unreachable!("the layer above polls the mic");
     }
 }
 
@@ -73,177 +71,6 @@ impl Above {
     }
 }
 
-fn config(path_mtu: usize) -> LinkConfig {
-    LinkConfig {
-        session_id: "ABCDEFGHIJKLMNOPQRSTUVWXYZ".into(),
-        launch_spec: LaunchSpec {
-            target: Target::Ps5_1,
-            width: 1920,
-            height: 1080,
-            max_fps: 60,
-            codec: Codec::H265,
-            bw_kbps_sent: 15000,
-            mtu: 1454,
-            rtt_ms: 1,
-        },
-        rpcrypt: RpCrypt::init_auth(Target::Ps5_1, &[1; 16], &[2; 16]).unwrap(),
-        handshake_key: HK,
-        ecdh: Ecdh::from_private_bytes(&CLIENT_KEY).unwrap(),
-        tag: 0x1234_5678,
-        takion_version: 12,
-        path_mtu,
-        verbose: false,
-    }
-}
-
-/// The console's side of one stream: its Takion tag, DATA seq and key position, and once BANG
-/// went out, its half of the stream keys.
-struct FakeConsole {
-    /// Link's Takion tag, learned from INIT.
-    client: u32,
-    seq: u32,
-    key_pos: u64,
-    ecdh: Ecdh,
-    crypt: Option<GkCrypt>,
-    /// The message being reassembled from fragments.
-    frag: Option<(usize, Vec<u8>)>,
-}
-
-impl FakeConsole {
-    fn new() -> Self {
-        let ecdh = Ecdh::from_private_bytes(&[9; 32]).unwrap();
-        Self { client: 0, seq: CONSOLE_TAG, key_pos: 0, ecdh, crypt: None, frag: None }
-    }
-
-    /// Link's datagrams since the last call, by name: Takion chunks, and DATA by the payload
-    /// type of the message they carry. A fragmented message is named once, with its count.
-    fn read(&mut self, io: &mut ScriptIo) -> Vec<String> {
-        let mut out = vec![];
-        for d in std::mem::take(&mut io.sent) {
-            match d[0] & PACKET_BASE_TYPE_MASK {
-                PACKET_TYPE_CONGESTION => out.push("CONGESTION".into()),
-                PACKET_TYPE_CONTROL => {
-                    let m = parse_message(&d).unwrap();
-                    match m.chunk_type {
-                        CHUNK_TYPE_INIT => {
-                            self.client = u32::from_be_bytes(m.payload[..4].try_into().unwrap());
-                            out.push("INIT".into());
-                        }
-                        CHUNK_TYPE_COOKIE => out.push("COOKIE".into()),
-                        CHUNK_TYPE_DATA_ACK => out.push("DATA_ACK".into()),
-                        CHUNK_TYPE_DATA => out.extend(self.piece(m.chunk_flags, m.payload)),
-                        t => out.push(format!("chunk {t}")),
-                    }
-                }
-                t => out.push(format!("packet {t}")),
-            }
-        }
-        out
-    }
-
-    /// One DATA chunk: the first piece carries the data-type byte, continuations do not.
-    fn piece(&mut self, flags: u8, payload: &[u8]) -> Option<String> {
-        let (n, mut msg) = match self.frag.take() {
-            Some((n, mut buf)) => {
-                buf.extend_from_slice(&payload[8..]);
-                (n + 1, buf)
-            }
-            None => (1, payload[9..].to_vec()),
-        };
-        if flags == 0 {
-            self.frag = Some((n, std::mem::take(&mut msg)));
-            return None;
-        }
-        let m = TakionMessage::decode(&msg[..]).unwrap();
-        let name = format!("{:?}", PayloadType::try_from(m.r#type).unwrap());
-        Some(if n > 1 { format!("{name} in {n}") } else { name })
-    }
-
-    fn init_ack(&self) -> Vec<u8> {
-        let init = InitPayload {
-            tag: CONSOLE_TAG,
-            a_rwnd: A_RWND,
-            outbound_streams: INBOUND_STREAMS,
-            inbound_streams: OUTBOUND_STREAMS,
-            initial_seq_num: CONSOLE_TAG,
-        };
-        encode_init_ack(self.client, &init, &[0x42; COOKIE_SIZE]).to_vec()
-    }
-
-    fn cookie_ack(&self) -> Vec<u8> {
-        encode_cookie_ack(self.client).to_vec()
-    }
-
-    fn advance(&mut self) -> u64 {
-        let k = self.key_pos;
-        self.key_pos += 64;
-        k
-    }
-
-    /// One DATA message, MAC'd once the console has its keys.
-    fn data(&mut self, data_type: DataType, payload: &[u8]) -> Vec<u8> {
-        let k = self.advance();
-        let mut b = vec![0u8; 1 + 0x10 + 9 + payload.len()];
-        let n = encode_data(&mut b, self.client, k, 1, self.seq, 1, Some(data_type as u8), payload).unwrap();
-        b.truncate(n);
-        self.seq += 1;
-        packet_mac(self.crypt.as_mut(), &mut b, k).unwrap();
-        b
-    }
-
-    fn message(&mut self, m: TakionMessage) -> Vec<u8> {
-        self.data(DataType::Protobuf, &m.encode_to_vec())
-    }
-
-    /// BANG, signed with the handshake key unless `bad_sig`. The console's keys are ready after it.
-    fn bang(&mut self, bad_sig: bool) -> Vec<u8> {
-        let sig = if bad_sig { vec![0; 32] } else { self.ecdh.public_key_sig(&HK).to_vec() };
-        let m = TakionMessage {
-            r#type: PayloadType::Bang as i32,
-            bang_payload: Some(BangPayload {
-                server_version: 12,
-                token: 0,
-                encrypted_key_accepted: true,
-                version_accepted: true,
-                session_key: String::new(),
-                ecdh_pub_key: Some(self.ecdh.public_key().to_vec()),
-                ecdh_sig: Some(sig),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let d = self.message(m);
-        let client_pub = Ecdh::from_private_bytes(&CLIENT_KEY).unwrap().public_key().to_vec();
-        let secret = self.ecdh.derive_secret(&client_pub).unwrap();
-        self.crypt = Some(GkCrypt::new(INDEX_REMOTE, &HK, &secret));
-        d
-    }
-
-    fn streaminfo(&mut self) -> Vec<u8> {
-        self.message(TakionMessage {
-            r#type: PayloadType::StreamInfo as i32,
-            stream_info_payload: Some(StreamInfoPayload {
-                resolution: vec![ResolutionPayload { width: 1920, height: 1080, video_header: vec![0, 0, 0, 1, 0x40] }],
-                audio_header: vec![3; 14],
-                ..Default::default()
-            }),
-            ..Default::default()
-        })
-    }
-
-    fn disconnect(&mut self) -> Vec<u8> {
-        self.data(DataType::Protobuf, &proto::disconnect().payload)
-    }
-
-    /// Acknowledges every DATA message up to `seq`.
-    fn ack(&mut self, seq: u32) -> Vec<u8> {
-        let k = self.advance();
-        let mut b = encode_data_ack(self.client, k, seq, A_RWND);
-        packet_mac(self.crypt.as_mut(), &mut b, k).unwrap();
-        b.to_vec()
-    }
-}
-
 /// A Link, the console it talks to, and what reached the layer above.
 struct Peer {
     link: Link,
@@ -271,7 +98,7 @@ impl Peer {
     }
 
     fn sent(&mut self) -> Vec<String> {
-        self.console.read(&mut self.io)
+        self.console.read(std::mem::take(&mut self.io.sent))
     }
 
     /// Takion up, BIG out, BANG in.
@@ -488,4 +315,24 @@ fn sends_past_a_full_resend_buffer_are_untracked_not_errors() {
     assert_eq!(p.work(5_000), Ok(()));
     assert_eq!(p.sent().len(), n);
     assert!(p.link.untracked() > 10, "untracked {}", p.link.untracked());
+}
+
+/// Since PR 5 the link measures what it sends: the round trip from a heartbeat to its ack (an
+/// ack of anything else does not count), and each IDR request as it goes out.
+#[test]
+fn the_link_measures_the_heartbeat_round_trip_and_counts_idr_requests() {
+    let mut p = Peer::new(MTU);
+    p.connected();
+    assert_eq!(p.link.facts(), LinkFacts { rtt_us: None, idr_requests: 1, untracked: 0 }, "the connect-time IDR");
+    let hb_at = 4_000 + 1_000_000;
+    let seq = p.link.heartbeat(hb_at, &mut p.io).unwrap().expect("due");
+    let d = p.console.ack(seq - 1);
+    p.feed(hb_at + 10_000, d).unwrap();
+    assert_eq!(p.link.facts().rtt_us, None, "an earlier message's ack");
+    let d = p.console.ack(seq);
+    p.feed(hb_at + 23_000, d).unwrap();
+    assert_eq!(p.link.facts().rtt_us, Some(23_000));
+    p.link.queue([Ask::Corrupt { from: 1, to: 2 }, Ask::Idr, Ask::Idr]);
+    p.work(hb_at + 30_000).unwrap();
+    assert_eq!(p.link.facts(), LinkFacts { rtt_us: Some(23_000), idr_requests: 3, untracked: 0 });
 }

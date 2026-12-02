@@ -6,22 +6,27 @@
 use crate::mic::MicCmd;
 use crate::netcheck::{self, Link, NetCheck};
 use crate::pipeline::{PipeStats, Pipeline};
-use crate::stream::io::{NetSample, StreamIo};
-use crate::stream::link::{self, LinkConfig, LinkEvent};
-use crate::stream::media_rx::{Ask, MediaConfig, MediaRx};
+use crate::stream::io::NetSample;
+use crate::stream::link::LinkConfig;
+#[cfg(test)]
+use crate::stream::link::LinkMeter;
+use crate::stream::media_rx::MediaConfig;
 #[cfg(test)]
 use crate::stream::media_rx::NetMeter;
-use crate::stream::{End, Trip, Watchdog};
+#[cfg(test)]
+use crate::stream::STATS_US;
+use crate::stream::{End, Ended, Halt, Input, Step, Stream, StreamConfig};
 use probe::{Outcome, Probe};
-use resilience::{Level, LossWatch};
+use resilience::Level;
 use rp_proto::senkusha::SenkushaResult;
-use crate::{Codec, Counters, CtrlCmd, Inner, Report, SessionConfig, SessionError, SessionEvent, SessionStats, Tuning};
+use crate::{Counters, CtrlCmd, Inner, Report, SessionConfig, SessionError, SessionEvent, SessionStats, Tuning};
 use rp_audio::{AudioSink, AudioStats, HapticsOut};
 use rp_media::{SinkStats, VideoSink};
-use rp_proto::controller::{FeedbackSender, OutgoingFeedback, StateVersion};
+use rp_proto::controller::StateVersion;
 use rp_proto::ctrl::{self, Ctrl, CtrlConfig, CtrlEvent};
 use rp_proto::discovery::{self, Console, Host, HostState};
 use rp_proto::ecdh::Ecdh;
+#[cfg(test)]
 use rp_proto::gkcrypt::GkCrypt;
 use rp_proto::mic::MicPacketizer;
 use rp_proto::rpcrypt::RpCrypt;
@@ -29,7 +34,6 @@ use rp_proto::session::{self, InitResult};
 use rp_proto::stream::{self, Codec as ProtoCodec, LaunchSpec};
 #[cfg(test)]
 use rp_proto::stream::StreamError;
-use rp_proto::takion::{FeedbackTx, TakionEvent, TakionSink};
 #[cfg(test)]
 use rp_proto::takion::{Takion, TakionConfig, TakionError};
 use rp_proto::target::Target;
@@ -42,14 +46,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const SECOND_US: u64 = 1_000_000;
-/// Takion connect + BIG -> BANG -> STREAMINFO must finish within this.
-const HANDSHAKE_TIMEOUT_US: u64 = 10 * SECOND_US;
 /// Above 1080p: no video this long after the stream connected means restart at 1080p.
 const NO_VIDEO_US: u64 = 3 * SECOND_US;
-const STATS_US: u64 = SECOND_US / 2;
-/// Connected but nothing received this long (video, audio and heartbeat acks all stopped): the
-/// link is gone. A Wi-Fi blip leaves the ctrl TCP connection up, so this is what notices it.
-const LINK_SILENT_US: u64 = 3 * SECOND_US;
 const WAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const WAKE_RESEND: Duration = Duration::from_secs(5);
 /// No discovery answer at the start: how long wake-ups go out before "unreachable". A PS5
@@ -140,13 +138,6 @@ fn to_media(c: ProtoCodec) -> rp_media::Codec {
         ProtoCodec::H264 => rp_media::Codec::H264,
         ProtoCodec::H265 => rp_media::Codec::H265,
         ProtoCodec::H265Hdr => rp_media::Codec::H265Hdr,
-    }
-}
-
-fn to_public(c: ProtoCodec) -> Codec {
-    match c {
-        ProtoCodec::H264 => Codec::H264,
-        ProtoCodec::H265 | ProtoCodec::H265Hdr => Codec::H265,
     }
 }
 
@@ -918,89 +909,10 @@ fn run_opened(
     r
 }
 
-/// Transmit-only Takion sink for the input thread.
-struct SockSink {
-    sock: UdpSocket,
-    errors: Arc<SendErrors>,
-}
-
-impl TakionSink for SockSink {
-    fn transmit(&mut self, datagram: &[u8]) {
-        self.errors.send(&self.sock, datagram);
-    }
-    fn event(&mut self, _: TakionEvent<'_>) {}
-}
-
-/// Stops and joins the input thread on every exit from `stream`, early returns included.
-struct InputGuard {
-    stop: Arc<AtomicBool>,
-    inner: Arc<Inner>,
-    h: Option<JoinHandle<()>>,
-}
-
-impl Drop for InputGuard {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        self.inner.pad.wake();
-        if let Some(h) = self.h.take() {
-            let _ = h.join();
-        }
-    }
-}
-
 /// The session clock: µs since `base` (`Ctx::base`). One `Instant::now()` and a subtraction,
 /// so it is fine per packet.
 fn us_since(base: Instant) -> u64 {
     base.elapsed().as_micros() as u64
-}
-
-/// Input thread: polls the FeedbackSender, sleeping until its next wake or a new state. It sends
-/// through `tx`, which shares only the local crypto with the receive thread's Takion.
-fn spawn_input(
-    tx: FeedbackTx<GkCrypt>,
-    mut sink: SockSink,
-    inner: Arc<Inner>,
-    version: StateVersion,
-    base: Instant,
-    stop: Arc<AtomicBool>,
-) -> io::Result<JoinHandle<()>> {
-    thread::Builder::new().name("rp-input".into()).spawn(move || {
-        crate::qos::set_current(crate::qos::Qos::UserInteractive);
-        let now = || us_since(base);
-        let mut fs = FeedbackSender::new(version, now());
-        // The queue outlives streams: start from where the pad is now, not a replay of presses
-        // made during connect or a reconnect.
-        let latest = inner.pad.take_latest();
-        if let Some(st) = latest {
-            fs.set_state(&st, now());
-        }
-        loop {
-            // Copy out under the lock, record outside it: one history event per edge, in order.
-            let mut batch = inner.pad.take();
-            while let Some(st) = batch.pop() {
-                fs.set_state(&st, now());
-            }
-            let t = now();
-            if fs.next_wake_us(t) <= t {
-                for p in fs.poll(t) {
-                    match p {
-                        OutgoingFeedback::State { seq, .. } => tx.send_state(seq, p.payload(), &mut sink),
-                        OutgoingFeedback::History { seq, event_count, .. } => {
-                            tx.send_history(seq, event_count, p.payload(), &mut sink)
-                        }
-                    };
-                }
-            }
-            let stopped = || stop.load(Ordering::Relaxed) || inner.stop.load(Ordering::Relaxed);
-            let timeout = || {
-                let t = now();
-                Duration::from_micros(fs.next_wake_us(t).saturating_sub(t).clamp(500, 200_000))
-            };
-            if !inner.pad.wait(stopped, timeout) {
-                break;
-            }
-        }
-    })
 }
 
 fn stream(
@@ -1081,315 +993,129 @@ fn stream(
     let input_sock = sock.try_clone().map_err(|e| other(format!("udp clone: {e}")))?;
     let tag: [u8; 4] = random()?;
     let takion_version = stream::takion_version(target);
+    let base = cx.base;
+    let start_us = us_since(base);
+    let deadline_us = cx.tuning.deadline_us.unwrap_or(2 * SECOND_US / fps as u64);
     // Owned by this (receive) thread; the input thread gets a `feedback_tx` handle.
-    let mut link = match link::Link::new(LinkConfig {
-        session_id,
-        launch_spec,
-        rpcrypt,
-        handshake_key,
-        ecdh,
-        tag: u32::from_le_bytes(tag),
-        takion_version: takion_version as u8,
-        path_mtu: path_mtu as usize,
-        verbose: v,
+    let mut s = match Stream::new(StreamConfig {
+        link: LinkConfig {
+            session_id,
+            launch_spec,
+            rpcrypt,
+            handshake_key,
+            ecdh,
+            tag: u32::from_le_bytes(tag),
+            takion_version: takion_version as u8,
+            path_mtu: path_mtu as usize,
+            verbose: v,
+        },
+        media: MediaConfig { codec, fps, deadline_us, start_us, verbose: v },
+        no_video_us: (height > 1080).then_some(NO_VIDEO_US),
+        // Only with a lower level to go to, and a login that restarts unattended.
+        step_down: !cx.passcode_login && cx.remote.is_none() && resilience::lower(level).is_some(),
+        asked: (width, height),
+        input_version: if target.is_ps5() || takion_version > 9 { StateVersion::V12 } else { StateVersion::V9 },
     }) {
-        Ok(l) => l,
+        Ok(s) => s,
         Err(end) => return end.into_result(),
     };
-    let feedback_version = if target.is_ps5() || takion_version > 9 { StateVersion::V12 } else { StateVersion::V9 };
-
-    let base = cx.base;
-    let now = || us_since(base);
-    let start_us = now();
-    let inner = cx.inner.clone();
-    let pipe = cx.pipe;
-    let deadline_us = cx.tuning.deadline_us.unwrap_or(2 * SECOND_US / fps as u64);
     cx.meter.stream_started();
-    let input_sink = SockSink { sock: input_sock, errors: cx.meter.send_errors() };
+    let lan = cx.remote.is_none();
     let path = PathFacts { probe_rtt_ms: probe.map(|r| r.rtt_us as f32 / 1000.0), mtu: path_mtu, through_vpn: vpn.is_some(), link: Link::Unknown };
     let actuators = if cx.tuning.no_audio { HapticsOut::off() } else { HapticsOut::open(cx.inner.audio.clone()) };
-    let mut io = LiveIo::new(&sock, pipe, base, &mut *cx.audio, actuators, &mut cx.meter, path, inner.clone(), &mut cx.streaming_at, v);
-    let media = MediaRx::new(MediaConfig { codec, fps, deadline_us, start_us, verbose: v });
+    let mut io = LiveIo::new(
+        live_io::Stream { sock: &sock, pipe: cx.pipe, base, path, inner: cx.inner.clone(), v },
+        live_io::Session { audio: &mut *cx.audio, actuators, meter: &mut cx.meter, packetizer: &mut cx.packetizer, streaming_at: &mut cx.streaming_at },
+        input_sock,
+    );
     log!(v, "stream: {width}x{height}@{fps} {codec:?} {bitrate} kbps");
-    link.connect(now(), &mut io);
-
-    let watchdog = Watchdog::new(now(), HANDSHAKE_TIMEOUT_US, LINK_SILENT_US);
-    let next_stats = now() + STATS_US;
-    let input = InputGuard { stop: Arc::new(AtomicBool::new(false)), inner: inner.clone(), h: None };
-    let mut s = StreamLoop {
-        v,
-        base,
-        feedback_version,
-        lan: cx.remote.is_none(),
-        ctrl_done,
-        inner,
-        pipe,
-        packetizer: &mut cx.packetizer,
-        sock: &sock,
-        link,
-        io,
-        up: Upper {
-            width,
-            height,
-            codec,
-            base,
-            pipe,
-            // Only with a lower level to go to, and a login that restarts unattended.
-            step_down: !cx.passcode_login && cx.remote.is_none() && resilience::lower(level).is_some(),
-            media,
-            watchdog,
-            watch: None,
-            streaming: false,
-            first_profile: None,
-        },
-        next_stats,
-        read_timeout: ReadTimeout::default(),
-        buf: [0u8; 2048],
-        mic_frames: Vec::with_capacity(crate::mic::MIC_QUEUE),
-        input,
-        input_sink: Some(input_sink),
+    let halts = Halts { ctrl_done, inner: cx.inner, lan };
+    let ended = drive(&mut s, &mut io, &sock, halts, base);
+    // The halts and the silence the driver saw, as the loop logged them.
+    let line = match &ended.end {
+        End::Stopped { .. } => Some("stop requested; ending stream".to_string()),
+        End::NewPicture => Some("picture change requested; restarting the stream".to_string()),
+        End::LinkSilent { quiet_us } => Some(format!("nothing from the console for {} ms; link lost", quiet_us / 1000)),
+        _ => None,
     };
-    let end = loop {
-        if let Err(end) = s.pass() {
-            break end;
-        }
-    };
-    s.close(end)
+    if let Some(line) = line {
+        log!(v, "{line}");
+    }
+    if ended.disconnect_sent {
+        // Let the DISCONNECT leave before the console sees our next connect.
+        thread::sleep(Duration::from_millis(50));
+    }
+    // Dropping `io` would flush too; this makes the order before `run`'s next push explicit.
+    io.flush();
+    ended.end.into_result()
 }
 
-/// The stream loop's state: [`StreamLoop::pass`] is one turn of the loop and returns how the
-/// stream ended, if it did; [`StreamLoop::close`] is the teardown that every end goes through.
-struct StreamLoop<'a> {
-    v: bool,
-    /// The session clock's base.
-    base: Instant,
-    feedback_version: StateVersion,
-    /// The stream runs on the LAN, not through PSN.
-    lan: bool,
+/// Where the driver learns that the world outside wants the stream to end.
+struct Halts<'a> {
     ctrl_done: &'a AtomicBool,
-    inner: Arc<Inner>,
-    pipe: &'a Pipeline,
-    packetizer: &'a mut MicPacketizer,
-    /// The stream socket: the loop receives on it, `io` sends on it.
-    sock: &'a UdpSocket,
-    link: link::Link,
-    io: LiveIo<'a>,
-    up: Upper<'a>,
-    /// The next 0.5 s sample.
-    next_stats: u64,
-    read_timeout: ReadTimeout,
-    buf: [u8; 2048],
-    mic_frames: Vec<[u8; 40]>,
-    input: InputGuard,
-    /// The input thread's socket, until the stream connects and the thread starts.
-    input_sink: Option<SockSink>,
+    inner: &'a Inner,
+    /// The stream runs on the LAN, not through PSN: only there does a picture change restart it.
+    lan: bool,
 }
 
-/// What the link's events reach: MediaRx, the deadlines, the loss watch and the `Streaming`
-/// announcement.
-struct Upper<'a> {
-    width: u32,
-    height: u32,
-    codec: ProtoCodec,
-    base: Instant,
-    pipe: &'a Pipeline,
-    /// A loss watch runs once connected.
-    step_down: bool,
-    media: MediaRx,
-    watchdog: Watchdog,
-    /// Loss watch from the stream connecting.
-    watch: Option<LossWatch>,
-    /// `Streaming` went out for this stream. Once per attempt only because `attempt` runs one
-    /// stream (and resets `streaming_at`); two streams in one attempt would send it twice.
-    streaming: bool,
-    /// Size of STREAMINFO's first profile, announced at connect up to 1080p.
-    first_profile: Option<(u32, u32)>,
-}
-
-impl Upper<'_> {
-    /// One of the link's events at `t`. The asks it raises go in `asks`, for the link to send.
-    fn on_link(&mut self, t: u64, ev: LinkEvent<'_>, io: &mut LiveIo<'_>, asks: &mut Vec<Ask>) {
-        match ev {
-            LinkEvent::StreamInfo(si) => {
-                self.first_profile = si.video_profiles.first().map(|p| (p.width, p.height));
-                self.media.configure(si, io);
-            }
-            LinkEvent::Connected => self.connected(t, io, asks),
-            LinkEvent::Av { header, data } => {
-                self.media.av(t, header, data, io);
-                asks.extend(self.media.asks());
-            }
-            LinkEvent::Rumble(r) => io.event(SessionEvent::Rumble(r)),
-            LinkEvent::Triggers(e) => io.event(SessionEvent::Triggers(e)),
-            LinkEvent::Acked { seq } => self.media.net().acked(seq, t),
-            LinkEvent::Sending(Ask::Idr) => self.media.net().idr_requested(),
-            LinkEvent::Sending(Ask::Corrupt { .. }) => {}
-        }
-    }
-
-    /// The stream handshake finished.
-    fn connected(&mut self, t: u64, io: &mut LiveIo<'_>, asks: &mut Vec<Ask>) {
-        self.watchdog.connected(t, (self.height > 1080).then_some(NO_VIDEO_US));
-        if self.step_down {
-            self.watch = Some(LossWatch::new(t));
-        }
-        self.pipe.mark_connected(self.base + Duration::from_micros(t));
-        // MediaRx asks for an IDR now instead of waiting ~1.5 s for the first.
-        self.media.connected(t);
-        asks.extend(self.media.asks());
-        if self.height <= 1080 && !self.streaming {
-            let (w, h) = self.first_profile.unwrap_or((self.width, self.height));
-            self.announce(w, h, io);
-        }
-    }
-
-    /// `Streaming`, once per stream. The live adapter stamps when it went out.
-    fn announce(&mut self, width: u32, height: u32, io: &mut LiveIo<'_>) {
-        self.streaming = true;
-        io.event(SessionEvent::Streaming { width, height, codec: to_public(self.codec), hdr: self.codec == ProtoCodec::H265Hdr });
-    }
-}
-
-impl StreamLoop<'_> {
-    /// One turn of the loop: halts and deadlines, timer work, the event flush, one `recv`, and
-    /// the work the datagram produced. `Err` is how the stream ended; [`Self::close`] follows.
-    fn pass(&mut self) -> Result<(), End> {
-        let v = self.v;
-        let base = self.base;
-        let now = || us_since(base);
-        let t = now();
-        let connected = self.link.is_connected();
+impl Halts<'_> {
+    /// In the order the stream ranks them: ctrl ended, stop, picture change.
+    fn pending(&self) -> Option<Halt> {
         if self.ctrl_done.load(Ordering::Acquire) {
-            return Err(End::CtrlEnded { connected });
+            Some(Halt::CtrlEnded)
+        } else if self.inner.stop.load(Ordering::SeqCst) {
+            Some(Halt::Stop)
+        } else if self.lan && self.inner.picture.pending() {
+            Some(Halt::NewPicture)
+        } else {
+            None
         }
-        if self.up.media.first_video().is_some() {
-            self.up.watchdog.video();
-        }
-        if let Some(trip) = self.up.watchdog.check(t) {
-            return Err(self.tripped(trip));
-        }
-        if self.inner.stop.load(Ordering::SeqCst) {
-            log!(v, "stop requested; ending stream");
-            return Err(End::Stopped { connected });
-        }
-        if self.lan && self.inner.picture.pending() {
-            log!(v, "picture change requested; restarting the stream");
-            return Err(End::NewPicture);
-        }
-        self.link.poll(t, &mut self.io)?;
-        // The assembly deadline, and once connected an IDR at most every 250 ms while the
-        // decoder side wants one. Its asks go out after the recv, with the datagram's work.
-        self.up.media.poll(t, self.pipe.needs_idr(), &mut self.io);
-        self.link.queue(self.up.media.asks());
-        let media = &mut self.up.media;
-        if let Some(loss) = self.link.congestion(&mut self.io, |cc| media.congestion(t, cc))
-            && self.up.watch.as_mut().is_some_and(|w| w.feed(t, loss.lost, loss.received))
-        {
-            return Err(End::StepDown);
-        }
-        if let Some(seq) = self.link.heartbeat(t, &mut self.io)? {
-            self.up.media.net().heartbeat_sent(seq, t);
-        }
-        if connected {
-            // Mic: drain what the app pushed, sealed here on the Takion thread. Closed, the
-            // queue is empty (muting clears it, pushes are refused), so skip its lock.
-            self.inner.mic.drain_into(&mut self.mic_frames);
-            for f in self.mic_frames.drain(..) {
-                if self.inner.mic.is_open()
-                    && let Some(p) = self.packetizer.push(&f)
-                {
-                    self.link.mic(p, &mut self.io);
-                }
+    }
+}
+
+/// The IO shell around [`Stream::step`]: the clock, the halts, the per-pass event flush, the
+/// read timeout and `recv`. Each pass is a Tick (or the halt that preempts it), then at most
+/// one datagram. Its own failures go into the stream as halts, so every end comes out of a step.
+fn drive(s: &mut Stream, io: &mut LiveIo<'_>, sock: &UdpSocket, halts: Halts<'_>, base: Instant) -> Ended {
+    let now = || us_since(base);
+    let mut read_timeout = ReadTimeout::default();
+    let mut buf = [0u8; 2048];
+    let mut idle = false;
+    s.start(now(), io);
+    loop {
+        let input = halts.pending().map_or(Input::Tick { idle }, Input::Halt);
+        let wake = match s.step(now(), input, io) {
+            Step::Wake(w) => w,
+            Step::Ended(e) => return e,
+        };
+        // Everything pushed since the last pass goes out before the loop sleeps in recv.
+        io.flush();
+        let wait = wake.saturating_sub(now()).clamp(ReadTimeout::FLOOR_US, 100_000);
+        if let Some(d) = read_timeout.update(wait) {
+            io.read_timeout_set();
+            if let Err(e) = sock.set_read_timeout(Some(d))
+                && let Step::Ended(e) = s.step(now(), Input::Halt(Halt::Shell(e.to_string())), io)
+            {
+                return e;
             }
         }
-        if t >= self.next_stats {
-            let s = self.up.media.sample(t, false, self.link.untracked());
-            self.io.sample(&s);
-            self.next_stats += STATS_US;
-        }
-
-        // Sleep in recv until the earliest timer.
-        let mut wake = [self.link.next_wake(), self.up.media.next_deadline(), self.up.watchdog.next_deadline(), Some(self.next_stats)]
-            .into_iter()
-            .flatten()
-            .min()
-            .unwrap_or(t + 100_000);
-        if connected && self.inner.mic.is_open() {
-            wake = wake.min(t + 5_000);
-        }
-        // Everything pushed since the last pass goes out before the loop sleeps in recv.
-        self.io.flush();
-        let wait = wake.saturating_sub(now()).clamp(ReadTimeout::FLOOR_US, 100_000);
-        if let Some(d) = self.read_timeout.update(wait) {
-            self.io.read_timeout_set();
-            self.sock.set_read_timeout(Some(d)).map_err(|e| End::Shell(e.to_string()))?;
-        }
-        let got = self.sock.recv(&mut self.buf);
-        let up = &mut self.up;
-        match got {
+        let step = match sock.recv(&mut buf) {
             Ok(n) => {
-                let t = now();
-                up.watchdog.datagram(t);
-                self.link.datagram(t, &mut self.buf[..n], &mut self.io, &mut |ev, io, asks| up.on_link(t, ev, io, asks));
+                idle = false;
+                s.step(now(), Input::Datagram(&mut buf[..n]), io)
             }
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                if let Some(trip) = up.watchdog.idle(now()) {
-                    if let Trip::LinkSilent { quiet_us } = trip {
-                        log!(v, "nothing from the console for {} ms; link lost", quiet_us / 1000);
-                    }
-                    return Err(self.tripped(trip));
-                }
+                idle = true;
+                continue;
             }
             Err(e) => {
-                log!(v, "udp receive: {e}");
-                return Err(End::RecvFailed { msg: e.to_string(), connected: self.link.is_connected() });
+                log!(io.verbose(), "udp receive: {e}");
+                s.step(now(), Input::Halt(Halt::RecvFailed(e.to_string())), io)
             }
+        };
+        if let Step::Ended(e) = step {
+            return e;
         }
-
-        // Act on what the datagram produced; set_crypt can add more (postponed AV).
-        let t = now();
-        let up = &mut self.up;
-        self.link.work(t, &mut self.io, &mut |ev, io, asks| up.on_link(t, ev, io, asks))?;
-        if self.link.is_connected()
-            && let Some(sink) = self.input_sink.take()
-        {
-            // Controller feedback; without it the stream still plays.
-            match spawn_input(self.link.feedback_tx(), sink, self.inner.clone(), self.feedback_version, self.base, self.input.stop.clone()) {
-                Ok(h) => self.input.h = Some(h),
-                Err(e) => log!(v, "input thread: {e}"),
-            }
-        }
-        // Above 1080p: Streaming goes out with the first frame, so a silent fallback never shows the refused size.
-        if let Some((w, h)) = self.up.media.first_video()
-            && !self.up.streaming
-        {
-            self.up.announce(w, h, &mut self.io);
-        }
-        Ok(())
-    }
-
-    fn tripped(&self, trip: Trip) -> End {
-        match trip {
-            Trip::HandshakeTimeout => End::HandshakeTimeout(self.link.state()),
-            Trip::NoVideo => End::NoVideo,
-            Trip::LinkSilent { quiet_us } => End::LinkSilent { quiet_us },
-        }
-    }
-
-    /// The teardown, on every end: stop the input thread, a best-effort DISCONNECT when one is
-    /// owed, close Takion, count, flush.
-    fn close(mut self, end: End) -> Result<(), Fail> {
-        drop(self.input);
-        if self.link.disconnect(us_since(self.base), &end, &mut self.io) {
-            thread::sleep(Duration::from_millis(50));
-        }
-        self.link.close();
-        // The stream's last counts; a `stream_end` sample composes into nothing.
-        let s = self.up.media.sample(us_since(self.base), true, self.link.untracked());
-        self.io.sample(&s);
-        // Dropping `io` would flush too; this makes the order before `run`'s next push explicit.
-        self.io.flush();
-        end.into_result()
     }
 }
 

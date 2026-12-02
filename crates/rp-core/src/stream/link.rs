@@ -5,7 +5,7 @@
 //! [`LinkEvent`]s to a callback that gets `io` as an argument, so the layer above can hand AV to
 //! MediaRx without a second mutable borrow. Takion's own sink is private to this module.
 
-use super::io::StreamIo;
+use super::io::{LinkFacts, StreamIo};
 use super::media_rx::Ask;
 use super::End;
 use rp_proto::av::AvHeader;
@@ -49,9 +49,12 @@ pub(crate) enum LinkEvent<'a> {
     Av { header: &'a AvHeader, data: &'a [u8] },
     Rumble(Rumble),
     Triggers(TriggerEffects),
-    /// The console acknowledged data message `seq` (a heartbeat's ack gives the round trip).
+    /// The console acknowledged data message `seq`. Link pairs it with its heartbeat itself
+    /// (since PR 5); Stream ignores it. Link's tests read it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by Link's tests; see docs/stream-design.md section 16"))]
     Acked { seq: u32 },
-    /// An ask goes out now.
+    /// An ask goes out now. Link counts IDR requests itself (since PR 5); Stream ignores it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by Link's tests; see docs/stream-design.md section 16"))]
     Sending(Ask),
 }
 
@@ -82,8 +85,11 @@ pub(crate) struct Link {
     /// The stream handshake finished.
     connected: bool,
     work: Vec<Work>,
+    /// The batch [`Self::work`] runs, kept so its capacity is reused.
+    batch: Vec<Work>,
     /// Asks the layer above pushes while it handles one event.
     asks: Vec<Ask>,
+    meter: LinkMeter,
     v: bool,
 }
 
@@ -109,7 +115,9 @@ impl Link {
             start_us: 0,
             connected: false,
             work: vec![],
+            batch: vec![],
             asks: vec![],
+            meter: LinkMeter::default(),
             v: cfg.verbose,
         })
     }
@@ -150,6 +158,7 @@ impl Link {
     pub(crate) fn heartbeat<I: StreamIo>(&mut self, now_us: u64, io: &mut I) -> Result<Option<u32>, End> {
         let Some(hb) = self.next_hb.filter(|&hb| now_us >= hb) else { return Ok(None) };
         let seq = self.send(now_us, &proto::heartbeat(), io)?;
+        self.meter.heartbeat_sent(seq, now_us);
         self.next_hb = Some(hb + HEARTBEAT_US);
         Ok(Some(seq))
     }
@@ -173,20 +182,36 @@ impl Link {
         io: &mut I,
         up: &mut F,
     ) {
-        let mut rx = Rx { io, up, asks: &mut self.asks, work: &mut self.work };
+        let mut rx = Rx { io, up, asks: &mut self.asks, work: &mut self.work, meter: &mut self.meter, now_us };
         self.takion.handle_datagram(now_us, buf, &mut rx);
     }
 
     /// The queued work, in order: BIG once Takion connected, the stream handshake, the asks.
-    /// Installing the keys can release postponed AV, which adds more.
+    /// Installing the keys can release postponed AV, which adds more. The queue and the batch
+    /// being run swap and keep their capacity, so a datagram's work allocates no queue.
     pub(crate) fn work<I: StreamIo, F: FnMut(LinkEvent<'_>, &mut I, &mut Vec<Ask>)>(
         &mut self,
         now_us: u64,
         io: &mut I,
         up: &mut F,
     ) -> Result<(), End> {
+        let mut batch = std::mem::take(&mut self.batch);
+        let r = self.work_batches(now_us, &mut batch, io, up);
+        batch.clear();
+        self.batch = batch;
+        r
+    }
+
+    fn work_batches<I: StreamIo, F: FnMut(LinkEvent<'_>, &mut I, &mut Vec<Ask>)>(
+        &mut self,
+        now_us: u64,
+        batch: &mut Vec<Work>,
+        io: &mut I,
+        up: &mut F,
+    ) -> Result<(), End> {
         while !self.work.is_empty() {
-            for w in std::mem::take(&mut self.work) {
+            std::mem::swap(&mut self.work, batch);
+            for w in batch.drain(..) {
                 match w {
                     Work::Connected => self.send_big(now_us, io)?,
                     Work::Disconnected(err) => return Err(self.disconnected(err)),
@@ -233,6 +258,12 @@ impl Link {
         self.takion.untracked()
     }
 
+    /// What the link adds to a sample: the heartbeat round trip, IDR requests sent, untracked
+    /// sends.
+    pub(crate) fn facts(&self) -> LinkFacts {
+        self.meter.facts(self.untracked())
+    }
+
     /// The controller thread's send handle: shares only the local crypto.
     pub(crate) fn feedback_tx(&self) -> FeedbackTx<GkCrypt> {
         self.takion.feedback_tx()
@@ -273,6 +304,10 @@ impl Link {
         up: &mut F,
     ) -> Result<(), End> {
         up(LinkEvent::Sending(ask), io, &mut self.asks);
+        // Counted as it goes out, whether or not the send succeeds.
+        if ask == Ask::Idr {
+            self.meter.idr_requested();
+        }
         let m = match ask {
             Ask::Corrupt { from, to } => proto::corrupt_frame(from as u32, to as u32),
             Ask::Idr => proto::idr_request(),
@@ -310,7 +345,14 @@ impl Link {
                 }
                 StreamEvent::CryptReady { local, remote } => {
                     log!(self.v, "BANG accepted; crypto installed");
-                    let mut rx = Rx { io: &mut *io, up: &mut *up, asks: &mut self.asks, work: &mut self.work };
+                    let mut rx = Rx {
+                        io: &mut *io,
+                        up: &mut *up,
+                        asks: &mut self.asks,
+                        work: &mut self.work,
+                        meter: &mut self.meter,
+                        now_us,
+                    };
                     self.takion.set_crypt(*local, *remote, &mut rx);
                 }
                 StreamEvent::StreamInfo(_) => {}
@@ -374,6 +416,8 @@ struct Rx<'s, I, F> {
     up: &'s mut F,
     asks: &'s mut Vec<Ask>,
     work: &'s mut Vec<Work>,
+    meter: &'s mut LinkMeter,
+    now_us: u64,
 }
 
 impl<I: StreamIo, F: FnMut(LinkEvent<'_>, &mut I, &mut Vec<Ask>)> Rx<'_, I, F> {
@@ -406,9 +450,47 @@ impl<I: StreamIo, F: FnMut(LinkEvent<'_>, &mut I, &mut Vec<Ask>)> TakionSink for
                 }
             }
             TakionEvent::Data { .. } => {}
-            TakionEvent::DataAck { seq_num } => self.up(LinkEvent::Acked { seq: seq_num }),
+            TakionEvent::DataAck { seq_num } => {
+                self.meter.acked(seq_num, self.now_us);
+                self.up(LinkEvent::Acked { seq: seq_num });
+            }
             TakionEvent::Av { header, data } => self.up(LinkEvent::Av { header: &header, data }),
         }
+    }
+}
+
+/// The link's own counts for a sample: the heartbeat round trip and the IDR requests sent.
+#[derive(Default)]
+pub(crate) struct LinkMeter {
+    idr_requests: u64,
+    rtt_us: Option<u64>,
+    /// The heartbeat waiting for its ack: seq, and when it went out (µs, session clock).
+    hb_sent: Option<(u32, u64)>,
+}
+
+impl LinkMeter {
+    pub(crate) fn idr_requested(&mut self) {
+        self.idr_requests += 1;
+    }
+
+    /// A heartbeat went out as `seq` at `now_us`; its ack gives the round trip.
+    pub(crate) fn heartbeat_sent(&mut self, seq: u32, now_us: u64) {
+        self.hb_sent = Some((seq, now_us));
+    }
+
+    /// The console acknowledged data message `seq` at `now_us`.
+    pub(crate) fn acked(&mut self, seq: u32, now_us: u64) {
+        if let Some((hb, sent)) = self.hb_sent
+            && hb == seq
+        {
+            self.rtt_us = Some(now_us.saturating_sub(sent));
+            self.hb_sent = None;
+        }
+    }
+
+    /// The counts, with Takion's `untracked` sends.
+    pub(crate) fn facts(&self, untracked: u64) -> LinkFacts {
+        LinkFacts { rtt_us: self.rtt_us, idr_requests: self.idr_requests, untracked }
     }
 }
 
