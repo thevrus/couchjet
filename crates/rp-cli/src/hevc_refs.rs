@@ -489,6 +489,31 @@ fn parse_slice(
 // ---------------------------------------------------------------------------------------------
 // Analysis
 
+/// Whether a picture was predicted only from intact pictures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quality {
+    /// Every used_by_curr short-term reference is a decoded, clean picture (an IRAP with unused
+    /// references only is clean too).
+    Clean,
+    /// A used_by_curr short-term reference is missing or itself not clean.
+    Tainted,
+    /// The picture has long-term references (not resolved) or uses an Unknown picture, and no
+    /// used reference is missing or Tainted: it cannot be told; never counted as clean, but it
+    /// does not taint what uses it.
+    /// Also the quality of pictures that are not decoded (before the first IRAP, skipped RASL).
+    Unknown,
+}
+
+impl Quality {
+    fn name(self) -> &'static str {
+        match self {
+            Quality::Clean => "clean",
+            Quality::Tainted => "tainted",
+            Quality::Unknown => "unknown",
+        }
+    }
+}
+
 /// One access unit (one picture: its slice segments).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Au {
@@ -511,6 +536,7 @@ pub struct Au {
     /// counted as a picture.
     pub skipped_rasl: bool,
     pub starts_sequence: bool,
+    pub quality: Quality,
 }
 
 /// A picture that later pictures reference but the dump never contained.
@@ -525,6 +551,29 @@ pub struct Gap {
     pub last_used: Option<usize>,
     /// The AU slot where it should have been: the first AU of the sequence with a higher POC.
     pub gap_au: usize,
+    /// The first AU at or after `gap_au` (same sequence) that is clean, and how many AUs from
+    /// `gap_au` up to it were not. `None`: never clean before the next IDR / end of file, and
+    /// `not_clean` counts the AUs that were not.
+    pub first_clean: Option<usize>,
+    pub not_clean: usize,
+    /// No clean AU, and every AU scanned was Unknown (long-term refs), none Tainted.
+    pub unknown_only: bool,
+}
+
+/// A step between neighbouring POCs (output order) that differs from the sequence's usual step:
+/// a picture that was never in the dump, whether or not anything references it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hole {
+    /// The POCs on either side of the hole, and the sequence's usual step.
+    pub after_poc: i64,
+    pub before_poc: i64,
+    pub usual_step: i64,
+    /// First AU of the sequence (decode order) with a POC above `after_poc`.
+    pub gap_au: usize,
+    pub first_clean: Option<usize>,
+    pub not_clean: usize,
+    /// No clean AU, and every AU scanned was Unknown (long-term refs), none Tainted.
+    pub unknown_only: bool,
 }
 
 impl Gap {
@@ -538,6 +587,7 @@ impl Gap {
 pub struct Analysis {
     pub aus: Vec<Au>,
     pub gaps: Vec<Gap>,
+    pub holes: Vec<Hole>,
     pub idrs: usize,
     /// slices per frame -> number of AUs
     pub slice_histogram: BTreeMap<usize, usize>,
@@ -584,6 +634,9 @@ pub fn analyze(data: &[u8]) -> R<Analysis> {
     let mut aus: Vec<Au> = vec![];
     // POCs of the pictures decoded in the current coded video sequence.
     let mut decoded: BTreeSet<i64> = BTreeSet::new();
+    // POCs of the decoded pictures that are Tainted / Unknown.
+    let mut tainted: BTreeSet<i64> = BTreeSet::new();
+    let mut unknown: BTreeSet<i64> = BTreeSet::new();
     let mut skip_rasl = false;
     // POC -> AUs (index, used) that list it, for the pictures found missing.
     let mut missing_refs: BTreeMap<(usize, i64), Vec<(usize, bool)>> = BTreeMap::new();
@@ -640,12 +693,15 @@ pub fn analyze(data: &[u8]) -> R<Analysis> {
                     long_term: s.long_term,
                     skipped_rasl: false,
                     starts_sequence: false,
+                    quality: Quality::Unknown,
                 };
                 if irap && no_rasl_output {
                     st.started = true;
                     st.pending_start = false;
                     skip_rasl = nal_type != IDR_W_RADL && nal_type != IDR_N_LP;
                     decoded.clear();
+                    tainted.clear();
+                    unknown.clear();
                     au.starts_sequence = true;
                     seq += 1;
                 }
@@ -665,6 +721,21 @@ pub fn analyze(data: &[u8]) -> R<Analysis> {
                                 }
                             }
                         }
+                        // Tainted wins; then Unknown; else Clean.
+                        au.quality = if au.refs.iter().any(|p| !decoded.contains(p) || tainted.contains(p)) {
+                            Quality::Tainted
+                        } else if au.long_term > 0 || au.refs.iter().any(|p| unknown.contains(p)) {
+                            Quality::Unknown
+                        } else {
+                            Quality::Clean
+                        };
+                        tainted.remove(&poc);
+                        unknown.remove(&poc);
+                        match au.quality {
+                            Quality::Tainted => tainted.insert(poc),
+                            Quality::Unknown => unknown.insert(poc),
+                            Quality::Clean => false,
+                        };
                         decoded.insert(poc);
                     }
                 }
@@ -680,6 +751,21 @@ pub fn analyze(data: &[u8]) -> R<Analysis> {
         *slice_histogram.entry(au.slices).or_insert(0) += 1;
     }
     let idrs = aus.iter().filter(|a| is_idr(a.nal_type)).count();
+    // The first clean AU from `from` on within sequence `sq`, and the AUs before it that were not.
+    let recovery = |sq: usize, from: usize| {
+        let (mut not_clean, mut tainted_seen) = (0, false);
+        for (a, _) in aus.iter().zip(&seq_of_au).skip(from).take_while(|(_, s)| **s == sq) {
+            if a.skipped_rasl || a.poc.is_none() {
+                continue;
+            }
+            if a.quality == Quality::Clean {
+                return (Some(a.n), not_clean, false);
+            }
+            not_clean += 1;
+            tainted_seen |= a.quality == Quality::Tainted;
+        }
+        (None, not_clean, not_clean > 0 && !tainted_seen)
+    };
     let mut gaps = vec![];
     for (&(sq, poc), refs) in &missing_refs {
         let gap_au = aus
@@ -687,17 +773,51 @@ pub fn analyze(data: &[u8]) -> R<Analysis> {
             .zip(&seq_of_au)
             .find(|(a, s)| **s == sq && a.poc.is_some_and(|p| p > poc) && !a.skipped_rasl)
             .map_or(refs[0].0, |(a, _)| a.n);
+        let gap_au = gap_au.min(refs[0].0);
+        let (first_clean, not_clean, unknown_only) = recovery(sq, gap_au);
         gaps.push(Gap {
             poc,
             first_ref: refs[0].0,
             last_ref: refs[refs.len() - 1].0,
             ref_count: refs.len(),
             last_used: refs.iter().rev().find(|r| r.1).map(|r| r.0),
-            gap_au: gap_au.min(refs[0].0),
+            gap_au,
+            first_clean,
+            not_clean,
+            unknown_only,
         });
     }
     gaps.sort_by_key(|g| (g.first_ref, g.poc));
-    Ok(Analysis { aus, gaps, idrs, slice_histogram })
+    // POC holes: per sequence, the decoded POCs in output order, steps off the usual one.
+    let mut pocs: BTreeMap<usize, BTreeSet<i64>> = BTreeMap::new();
+    for (a, &sq) in aus.iter().zip(&seq_of_au) {
+        if let (Some(p), false) = (a.poc, a.skipped_rasl) {
+            pocs.entry(sq).or_default().insert(p);
+        }
+    }
+    let mut holes = vec![];
+    for (&sq, set) in &pocs {
+        let v: Vec<i64> = set.iter().copied().collect();
+        let mut counts: BTreeMap<i64, usize> = BTreeMap::new();
+        for w in v.windows(2) {
+            *counts.entry(w[1] - w[0]).or_default() += 1;
+        }
+        // The most common step; the smallest on a tie.
+        let Some((&usual_step, _)) = counts.iter().max_by_key(|&(&step, &n)| (n, std::cmp::Reverse(step))) else {
+            continue;
+        };
+        for w in v.windows(2).filter(|w| w[1] - w[0] != usual_step) {
+            let gap_au = aus
+                .iter()
+                .zip(&seq_of_au)
+                .find(|(a, s)| **s == sq && !a.skipped_rasl && a.poc.is_some_and(|p| p > w[0]))
+                .map_or(0, |(a, _)| a.n);
+            let (first_clean, not_clean, unknown_only) = recovery(sq, gap_au);
+            holes.push(Hole { after_poc: w[0], before_poc: w[1], usual_step, gap_au, first_clean, not_clean, unknown_only });
+        }
+    }
+    holes.sort_by_key(|h| (h.gap_au, h.after_poc));
+    Ok(Analysis { aus, gaps, holes, idrs, slice_histogram })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -705,6 +825,14 @@ pub fn analyze(data: &[u8]) -> R<Analysis> {
 
 fn list(v: &[i64]) -> String {
     v.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+}
+
+fn recovery_text(gap_au: usize, first_clean: Option<usize>, not_clean: usize, unknown_only: bool) -> String {
+    match first_clean {
+        Some(n) => format!("first clean au={n}, {not_clean} AUs from au={gap_au} before it were not clean"),
+        None if unknown_only => format!("unknown (long-term refs): {not_clean} AUs from au={gap_au} on, none tainted, none clean"),
+        None => format!("never clean before the next IDR / end of file ({not_clean} AUs from au={gap_au} not clean)"),
+    }
 }
 
 pub fn render(a: &Analysis) -> String {
@@ -722,6 +850,7 @@ pub fn render(a: &Analysis) -> String {
             list(&au.other),
             list(&au.missing)
         );
+        let _ = write!(o, " quality={}", au.quality.name());
         if au.long_term > 0 {
             let _ = write!(o, " long-term refs present ({}, not checked)", au.long_term);
         }
@@ -736,17 +865,33 @@ pub fn render(a: &Analysis) -> String {
     let _ = writeln!(o, "\nsummary");
     let _ = writeln!(o, "  AUs: {}", a.aus.len());
     let _ = writeln!(o, "  IDRs: {}", a.idrs);
+    let first_irap = a.aus.iter().find(|x| is_irap(x.nal_type)).map(|x| x.n);
+    let later_idrs = a.aus.iter().filter(|x| is_idr(x.nal_type) && Some(x.n) != first_irap).count();
+    if later_idrs > 0 {
+        let _ = writeln!(
+            o,
+            "  IDRs after the first: {later_idrs}  <-- FLAG: an IDR starts a new sequence, so the measurement \
+             after a loss is cut short (a live capture asks for one when the assembler sees real loss)"
+        );
+    } else {
+        let _ = writeln!(o, "  IDRs after the first: 0");
+    }
     let hist: Vec<_> = a.slice_histogram.iter().map(|(s, n)| format!("{s} slice(s): {n} AUs")).collect();
     let _ = writeln!(o, "  slices per frame: {}", hist.join(", "));
     if a.gaps.is_empty() {
         let _ = writeln!(o, "  no missing references");
+        let _ = writeln!(
+            o,
+            "  caveat: a dropped picture that nothing references again leaves no trace here except a POC hole, \
+             and a lost last picture of a sequence is invisible"
+        );
     }
     for g in &a.gaps {
         let used = g.last_used.map_or("never used by curr".to_string(), |u| format!("last used by curr au={u}"));
         let _ = writeln!(
             o,
             "  missing POC {}: first referenced au={}, last referenced au={} ({} AUs list it; {}); \
-             the gap sits before au={}, references stopped {} AUs after it",
+             the gap sits before au={}, direct references stopped {} AUs after it",
             g.poc,
             g.first_ref,
             g.last_ref,
@@ -755,6 +900,19 @@ pub fn render(a: &Analysis) -> String {
             g.gap_au,
             g.stopped_after()
         );
+        let _ = writeln!(o, "    {}", recovery_text(g.gap_au, g.first_clean, g.not_clean, g.unknown_only));
+    }
+    for h in &a.holes {
+        let _ = writeln!(
+            o,
+            "  POC hole: step {} between POC {} and {} (usual step {}), before au={}",
+            h.before_poc - h.after_poc,
+            h.after_poc,
+            h.before_poc,
+            h.usual_step,
+            h.gap_au
+        );
+        let _ = writeln!(o, "    {}", recovery_text(h.gap_au, h.first_clean, h.not_clean, h.unknown_only));
     }
     o
 }
