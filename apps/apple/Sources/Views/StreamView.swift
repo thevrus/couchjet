@@ -40,7 +40,14 @@ struct StreamView: View {
     @State private var attempt = 0
     /// The PlayStation Network sign-in sheet, over a failure that asks for it.
     @State private var signingIn = false
-    @State private var chromeVisible = true
+    /// The bar over the game. In full screen it makes the window server composite the picture
+    /// (about a frame later, and frames replaced before they reach the screen), so it comes up
+    /// only for the person: the pointer moving, a tap or click, or the menu closing.
+    @State private var chromeVisible = false
+    /// Where the pointer was at the last hover report. Hover also reports a pointer that stayed
+    /// put while the window changed under it (the app becoming active, back from Picture in
+    /// Picture), and that isn't the person reaching for the bar.
+    @State private var lastPointer: CGPoint?
     @State private var hideTask: Task<Void, Never>?
     /// Brought up by holding PS: the bar stays until it is held again.
     @State private var chromePinned = false
@@ -269,7 +276,7 @@ struct StreamView: View {
         .navigationTitle(console?.name ?? "Game")
         .onContinuousHover { phase in
             // A held pointer still reports hovering as the mouse looks around; the bar stays down.
-            if case .active = phase, !pointerHeld { revealChrome() }
+            if case .active(let at) = phase, !pointerHeld, pointerMoved(at) { revealChrome() }
         }
         #if os(iOS)
         // No pointer to move: a tap brings the bar back. Home bar and status bar stay out of the game.
@@ -284,9 +291,9 @@ struct StreamView: View {
             if window?.isKeyWindow == true { library.activeStream = controlsOwner }
             if session.phase == .streaming { enterFullScreen() }
         }
-        // A verdict with advice is worth showing unasked; a great one waits for the pointer.
-        // Bad Wi-Fi or a VPN in the way gets a small notice at the bottom instead of the whole
-        // bar over the game; a VPN is named even on a great link.
+        // Bad Wi-Fi or a VPN in the way gets a small notice at the bottom, and a VPN is named
+        // even on a great link. Any other advice waits in the bar's status for the person to
+        // bring the bar up: the bar over the game costs the picture a frame.
         .onChange(of: session.netCheck) { _, check in
             guard let check, session.phase == .streaming else { return }
             if check.fix == .turnOffVpn || check.grade == .poor {
@@ -297,7 +304,6 @@ struct StreamView: View {
                 if quickMenuOpen { heldNetNotice = notice } else { toast = notice }
             } else {
                 heldNetNotice = nil   // a newer, better verdict replaces one still waiting
-                if check.grade != .great { revealChrome(for: .seconds(6)) }
             }
         }
         // The flag can stay set for good on a slow device, so a notice held back by the quick menu
@@ -316,7 +322,9 @@ struct StreamView: View {
         }
         .onChange(of: session.phase) { _, phase in
             if phase == .streaming {
-                revealChrome()
+                // Back in the game, the bar stays down until the person asks for it (unless pinned).
+                hideTask?.cancel()
+                if !chromePinned { chromeVisible = false }
                 enterFullScreen()
                 tellFramegenBehind()
             } else if phase != .reconnecting {
@@ -655,11 +663,10 @@ struct StreamView: View {
         quickMenuOpen = true
     }
 
-    /// The connecting screen has opened onto the game: hand over, and give the bar its full time on screen.
+    /// The connecting screen has opened onto the game: hand over. The bar waits for the person.
     private func finishArrival() {
         guard !arrived else { return }
         withAnimation(.smooth(duration: 0.35)) { arrived = true }
-        if session.phase == .streaming { revealChrome() }
     }
 
     private func chime(_ moment: Chime.Moment) {
@@ -841,7 +848,6 @@ struct StreamView: View {
         #endif
     }
 
-    /// Chrome shows on any pointer movement and fades after 2.5 s of stillness, unless pinned.
     /// Smoother motion was asked for and this device can't make the frames in time: says why the
     /// game looks less smooth than promised, once per window.
     private func tellFramegenBehind() {
@@ -851,11 +857,12 @@ struct StreamView: View {
                       text: "Smoother motion paused. It’ll retry on its own.")
     }
 
-    private func revealChrome(for hold: Duration = .seconds(2.5)) {
+    /// Chrome shows on any pointer movement and fades after 2.5 s of stillness, unless pinned.
+    private func revealChrome() {
         chromeVisible = true
         hideTask?.cancel()
         hideTask = Task {
-            try? await Task.sleep(for: hold)
+            try? await Task.sleep(for: .seconds(2.5))
             // The quick menu keeps the pointer; the bar comes back when it closes.
             if !Task.isCancelled, !quickMenuOpen {
                 if !chromePinned, !detailsOpen { chromeVisible = false }
@@ -864,6 +871,18 @@ struct StreamView: View {
                 #endif
             }
         }
+    }
+
+    /// Whether a hover report is the pointer moving. On the Mac the screen position counts, so a
+    /// window growing or moving under a still pointer doesn't. The first report only records.
+    private func pointerMoved(_ inView: CGPoint) -> Bool {
+        #if os(macOS)
+        let now = NSEvent.mouseLocation
+        #else
+        let now = inView
+        #endif
+        defer { lastPointer = now }
+        return lastPointer.map { $0 != now } ?? false
     }
 
     private func toggleBar() {
