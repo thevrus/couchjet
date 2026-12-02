@@ -3,6 +3,11 @@
 #   appcast.xml   Sparkle's signed feed for the Mac app.
 #   updates.json  the Android app's feed (APK URL, size, SHA-256; Updates.kt) and the iPad app's
 #                 "new version" notice (UpdateNotice.swift).
+#   altstore.json the iPad/iPhone source for AltStore and SideStore, which sign the IPA with the
+#                 person's own Apple Account and refresh it every 7 days. icon.png is its icon.
+# Each release also carries Couchjet-mac.zip, Couchjet.apk and Couchjet.ipa, the same files under
+# names that don't change, so releases/latest/download/<name> always gets the newest build (the
+# Homebrew cask in thevrus/homebrew-tap and the site link to these).
 # Repository secrets:
 #   SPARKLE_ED_PRIVATE_KEY  the private EdDSA key from `generate_keys -x`; it is only ever piped
 #                           to generate_appcast on stdin and never printed.
@@ -125,9 +130,10 @@ jobs:
           cp apps/android/app/build/outputs/apk/release/app-release.apk "$APK"
           # Installed apps refuse an APK signed by any other key, so a wrong keystore secret would
           # publish an update nobody can install. Pinned in apps/android/release-cert.sha256
-          # (the "Signer #1 certificate SHA-256 digest" from `apksigner verify --print-certs`).
+          # (the signer's "certificate SHA-256 digest" from `apksigner verify --print-certs`, which
+          # prints "Signer #1" for v2 signatures and "V3.0 Signer" when only v3 is present).
           APKSIGNER="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner"
-          GOT=$("$APKSIGNER" verify --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          GOT=$("$APKSIGNER" verify --print-certs "$APK" | sed -n 's/^.*Signer.* certificate SHA-256 digest: //p' | head -1)
           test "$GOT" = "$PIN" || { echo "APK signed with $GOT, expected $PIN"; exit 1; }
       - name: Appcast (signed with the EdDSA key)
         env:
@@ -142,13 +148,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Fixed names for releases/latest/download/ links. Kept out of dist/ so the appcast
+          # doesn't list the Mac app twice.
+          for MAC in dist/Couchjet-"$VERSION".*; do cp "$MAC" "dist-extra/Couchjet-mac.${MAC##*.}"; done
+          cp "dist-extra/Couchjet-$VERSION.apk" dist-extra/Couchjet.apk
+          cp "dist-extra/Couchjet-$VERSION.ipa" dist-extra/Couchjet.ipa
+          set -- dist/Couchjet-"$VERSION".* dist-extra/*
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/Couchjet-"$VERSION".* \
-              "dist-extra/Couchjet-$VERSION.apk" "dist-extra/Couchjet-$VERSION.ipa" --clobber
+            gh release upload "$GITHUB_REF_NAME" "$@" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/Couchjet-"$VERSION".* \
-              "dist-extra/Couchjet-$VERSION.apk" "dist-extra/Couchjet-$VERSION.ipa" \
-              --title "Couchjet $VERSION" --generate-notes
+            gh release create "$GITHUB_REF_NAME" "$@" --title "Couchjet $VERSION" --generate-notes
           fi
       - name: Android and iPad feed (updates.json)
         run: |
@@ -162,6 +171,33 @@ jobs:
             '{version: $version,
               android: {versionCode: $build, url: $apk, size: $size, sha256: $sha256},
               ipad: {build: $build, page: $page}}' > dist/updates.json
+      - name: iPad and iPhone sideloading source (altstore.json)
+        run: |
+          # AltStore refuses an app whose permissions don't match the source, so the privacy
+          # strings come from the built Info.plist. The IPA is unsigned: no entitlements.
+          INFO=build/dd-pad/Build/Products/Release-iphoneos/Couchjet.app/Info.plist
+          PAGES="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
+          IPA="dist-extra/Couchjet-$VERSION.ipa"
+          for APP in build/export/Couchjet.app build/dd/Build/Products/Release/Couchjet.app; do
+            if [ -d "$APP" ]; then sips -s format png -Z 512 "$APP/Contents/Resources/AppIcon.icns" --out dist/icon.png >/dev/null; break; fi
+          done
+          plutil -convert json -o - "$INFO" | jq --arg version "$VERSION" --arg build "$BUILD" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg ipa "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/Couchjet-$VERSION.ipa" \
+            --argjson size "$(stat -f %z "$IPA")" \
+            --arg sha256 "$(shasum -a 256 "$IPA" | cut -d' ' -f1)" \
+            --arg pages "$PAGES" \
+            '{name: "Couchjet", identifier: "dev.couchjet.source", sourceURL: "\($pages)/altstore.json",
+              website: "https://couchjet.app", iconURL: "\($pages)/icon.png",
+              apps: [{name: "Couchjet", bundleIdentifier: .CFBundleIdentifier, developerName: "Couchjet",
+                subtitle: "Play your PS5 on iPad and iPhone.",
+                localizedDescription: "Play your PS5 on iPad and iPhone over your home network or the internet.",
+                iconURL: "\($pages)/icon.png",
+                versions: [{version: $version, buildVersion: $build, date: $date, downloadURL: $ipa,
+                  size: $size, sha256: $sha256, minOSVersion: .MinimumOSVersion}],
+                appPermissions: {entitlements: [],
+                  privacy: with_entries(select(.key | endswith("UsageDescription")))}}],
+              news: []}' > dist/altstore.json
       - name: Publish appcast to gh-pages
         run: |
           git config user.name "github-actions"
@@ -171,8 +207,8 @@ jobs:
           else
             git worktree add --orphan -b gh-pages pages
           fi
-          cp dist/appcast.xml dist/updates.json pages/
-          cd pages && git add appcast.xml updates.json
+          cp dist/appcast.xml dist/updates.json dist/altstore.json dist/icon.png pages/
+          cd pages && git add appcast.xml updates.json altstore.json icon.png
           git diff --cached --quiet || git commit -m "appcast for $VERSION"
           git push origin HEAD:gh-pages
       - name: Remove the signing keychain and notary key
