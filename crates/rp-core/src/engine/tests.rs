@@ -372,12 +372,27 @@ fn audio_at(t: u64) -> AudioStats {
     AudioStats { frames_in: t / 20_000, frames_played: t / 20_100, underruns: t / 3_000_000, buffered_ms: (t % 40) as f32, target_ms: 30.0, ..Default::default() }
 }
 
+/// What a run emitted: every line as `"{pass time} {value:?}"`, and each report's pass time and
+/// interval.
+#[derive(Default)]
+struct Run {
+    lines: Vec<String>,
+    reports: Vec<(u64, Duration)>,
+}
+
+impl Run {
+    fn report(&mut self, t: u64, r: Report) {
+        self.reports.push((t, r.interval));
+        self.lines.push(format!("{t} {r:?}"));
+    }
+}
+
 /// The loop at 58a1bce: the stats timer and the report timer started together, the netcheck
 /// polled with the session's packet totals, the stream's counts pulled in on stats and at the
 /// teardown.
-fn run_old(steps: &[Step], path: &PathFacts) -> Vec<String> {
+fn run_old(steps: &[Step], path: &PathFacts) -> Run {
     let mut m = OldMeter::default();
-    let mut out = vec![];
+    let mut out = Run::default();
     let (mut next_stats, mut next_report, mut window) = (0, 0, netcheck::Window::new(60));
     let (mut asm, mut untracked) = (0, 0);
     for &step in steps {
@@ -413,16 +428,16 @@ fn run_old(steps: &[Step], path: &PathFacts) -> Vec<String> {
                     if path.through_vpn {
                         c = c.through_vpn();
                     }
-                    out.push(format!("{t} {c:?}"));
+                    out.lines.push(format!("{t} {c:?}"));
                 }
                 if t >= next_stats {
                     m.stream_asm_skipped(asm);
                     m.stream_untracked(untracked);
-                    out.push(format!("{t} {:?}", m.stats(&pipe_at(t), t)));
+                    out.lines.push(format!("{t} {:?}", m.stats(&pipe_at(t), t)));
                     next_stats += STATS_US;
                 }
                 if t >= next_report {
-                    out.push(format!("{t} {:?}", m.report(&pipe_at(t), t, false, audio_at(t))));
+                    out.report(t, m.report(&pipe_at(t), t, false, audio_at(t)));
                     next_report += SECOND_US;
                 }
             }
@@ -430,7 +445,7 @@ fn run_old(steps: &[Step], path: &PathFacts) -> Vec<String> {
                 m.stream_asm_skipped(asm);
                 m.stream_untracked(untracked);
             }
-            Step::Final(t) => out.push(format!("{t} {:?}", m.report(&pipe_at(t), t, true, audio_at(t)))),
+            Step::Final(t) => out.report(t, m.report(&pipe_at(t), t, true, audio_at(t))),
         }
     }
     out
@@ -438,10 +453,10 @@ fn run_old(steps: &[Step], path: &PathFacts) -> Vec<String> {
 
 /// The same steps through the split: a `NetMeter` per stream hands samples to the session
 /// `Meter`, which composes them, as `StreamLoop::on_sample` and `close` do.
-fn run_new(steps: &[Step], path: &PathFacts) -> Vec<String> {
+fn run_new(steps: &[Step], path: &PathFacts) -> Run {
     let mut m = Meter::default();
     let errors = m.send_errors();
-    let mut out = vec![];
+    let mut out = Run::default();
     let (mut next_stats, mut net) = (0, NetMeter::new(60));
     let (mut asm, mut untracked) = (0, 0);
     for &step in steps {
@@ -468,9 +483,11 @@ fn run_new(steps: &[Step], path: &PathFacts) -> Vec<String> {
                 if t >= next_stats {
                     let s = net.sample(t, false, asm, untracked);
                     let c = m.compose(&s, path, || pipe_at(t), || audio_at(t));
-                    out.extend(c.netcheck.map(|c| format!("{t} {c:?}")));
-                    out.extend(c.stats.map(|s| format!("{t} {s:?}")));
-                    out.extend(c.report.map(|r| format!("{t} {r:?}")));
+                    out.lines.extend(c.netcheck.map(|c| format!("{t} {c:?}")));
+                    out.lines.extend(c.stats.map(|s| format!("{t} {s:?}")));
+                    if let Some(r) = c.report {
+                        out.report(t, r);
+                    }
                     next_stats += STATS_US;
                 }
             }
@@ -479,7 +496,7 @@ fn run_new(steps: &[Step], path: &PathFacts) -> Vec<String> {
                 let c = m.compose(&s, path, || pipe_at(t), || audio_at(t));
                 assert!(c.netcheck.is_none() && c.stats.is_none() && c.report.is_none(), "a teardown sample composes nothing");
             }
-            Step::Final(t) => out.push(format!("{t} {:?}", m.report(&pipe_at(t), t, true, audio_at(t)))),
+            Step::Final(t) => out.report(t, m.report(&pipe_at(t), t, true, audio_at(t))),
         }
     }
     out
@@ -496,7 +513,7 @@ fn the_split_meter_composes_what_the_old_one_did() {
     for seed in 1..=24 {
         let steps = script(seed);
         let path = &paths[seed as usize % paths.len()];
-        let (old, new) = (run_old(&steps, path), run_new(&steps, path));
+        let (old, new) = (run_old(&steps, path).lines, run_new(&steps, path).lines);
         let count = |v: &[String], what: &str| v.iter().filter(|l| l.contains(what)).count();
         assert_eq!(count(&old, "NetCheck"), 3, "seed {seed}: one netcheck per stream");
         assert!(count(&old, "Report {") >= 3 * 7, "seed {seed}: {} reports", count(&old, "Report {"));
@@ -506,6 +523,37 @@ fn the_split_meter_composes_what_the_old_one_did() {
             assert_eq!(o, n, "seed {seed}, line {i}");
         }
     }
+}
+
+/// Section 13's change 5. One pass comes 2.3 s late, mid-stream, so both loops catch up over
+/// the next passes. The old loop's report timer fires on the first catch-up passes; the split
+/// puts the report on every second sample, so a report can come one pass later. The reports
+/// differ only in which pass carries them: as many reports, the same total of their
+/// intervals, and the same NetCheck and Stats lines.
+#[test]
+fn after_a_stall_the_report_rides_the_even_sample() {
+    let mut moved = 0;
+    for seed in 1..=24 {
+        let mut steps = script(seed);
+        // The first pass 4 s into the first stream comes 2.3 s late; everything after shifts.
+        let Step::Start(start) = steps[0] else { panic!("a script starts with a stream") };
+        let at = steps.iter().position(|s| matches!(*s, Step::Pass(t) if t >= start + 4_000_000)).unwrap();
+        for s in &mut steps[at..] {
+            let t = match s {
+                Step::Start(t) | Step::Ev(t, _) | Step::Pass(t) | Step::End(t) | Step::Final(t) => t,
+            };
+            *t += 2_300_000;
+        }
+        let (old, new) = (run_old(&steps, &PATH), run_new(&steps, &PATH));
+        assert_eq!(old.reports.len(), new.reports.len(), "seed {seed}: report count");
+        let sum = |r: &[(u64, Duration)]| r.iter().map(|&(_, d)| d).sum::<Duration>();
+        assert_eq!(sum(&old.reports), sum(&new.reports), "seed {seed}: total of report intervals");
+        let not_reports = |r: &Run| r.lines.iter().filter(|l| !l.contains("Report {")).cloned().collect::<Vec<_>>();
+        assert_eq!(not_reports(&old), not_reports(&new), "seed {seed}: NetCheck and Stats lines");
+        let passes = |r: &Run| r.reports.iter().map(|&(t, _)| t).collect::<Vec<_>>();
+        moved += usize::from(passes(&old) != passes(&new));
+    }
+    assert!(moved > 0, "a 2.3 s stall moves some report to a later pass");
 }
 
 #[test]
