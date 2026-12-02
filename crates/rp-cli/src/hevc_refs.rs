@@ -577,7 +577,7 @@ pub struct Recovery {
     pub first_clean: Option<usize>,
     /// Non-clean AUs in the window.
     pub not_clean: usize,
-    /// No `clean_from`, and every non-clean AU of the window is Unknown (none Tainted).
+    /// No `clean_from`, and every AU of the window is Unknown (none Tainted, none Clean).
     pub unknown_only: bool,
     /// The window held no AU at all.
     pub empty: bool,
@@ -611,6 +611,8 @@ pub struct Analysis {
     pub idrs: usize,
     /// slices per frame -> number of AUs
     pub slice_histogram: BTreeMap<usize, usize>,
+    /// The smallest positive POC step in the file; a larger step is a hole.
+    pub usual_step: Option<i64>,
 }
 
 struct PocState {
@@ -843,7 +845,7 @@ pub fn analyze(data: &[u8]) -> R<Analysis> {
             clean_from,
             first_clean: win.iter().find(|a| clean(a)).map(|a| a.n),
             not_clean,
-            unknown_only: clean_from.is_none() && not_clean > 0 && win.iter().all(|a| a.quality != Quality::Tainted),
+            unknown_only: clean_from.is_none() && not_clean > 0 && win.iter().all(|a| a.quality == Quality::Unknown),
             empty: win.is_empty(),
         }
     };
@@ -857,7 +859,7 @@ pub fn analyze(data: &[u8]) -> R<Analysis> {
     gaps.sort_by_key(|g| (g.first_ref, g.poc));
     let mut holes: Vec<Hole> = holes.into_iter().map(|(_, h)| h).collect();
     holes.sort_by_key(|h| (h.gap_au, h.after_poc));
-    Ok(Analysis { aus, gaps, holes, idrs, slice_histogram })
+    Ok(Analysis { aus, gaps, holes, idrs, slice_histogram, usual_step })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -951,6 +953,19 @@ pub fn render(a: &Analysis) -> String {
     }
     let hist: Vec<_> = a.slice_histogram.iter().map(|(s, n)| format!("{s} slice(s): {n} AUs")).collect();
     let _ = writeln!(o, "  slices per frame: {}", hist.join(", "));
+    match a.usual_step {
+        Some(s) if a.holes.is_empty() => {
+            let _ = writeln!(
+                o,
+                "  usual POC step: {s}, no larger step anywhere (a drop pattern that removes every other picture \
+                 from the start would look the same: check the client's drop log)"
+            );
+        }
+        Some(s) => {
+            let _ = writeln!(o, "  usual POC step: {s} (the smallest in the file; every larger step is a hole)");
+        }
+        None => {}
+    }
     if a.gaps.is_empty() {
         let _ = writeln!(o, "  no missing references");
         let _ = writeln!(

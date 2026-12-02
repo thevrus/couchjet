@@ -57,7 +57,9 @@ fn slices_per_frame_and_idr_counts() {
     assert_eq!(a.slice_histogram, BTreeMap::from([(4, 120)]));
     let a = analyze(&read("p_1slice")).unwrap();
     assert_eq!(a.slice_histogram, BTreeMap::from([(1, 120)]));
-    assert!(render(&a).contains("no missing references"));
+    let out = render(&a);
+    assert!(out.contains("no missing references"));
+    assert!(out.contains("usual POC step: 1, no larger step anywhere"), "{out}");
 }
 
 /// The clip's NAL units grouped per access unit (each starts at its access unit delimiter).
@@ -105,6 +107,7 @@ fn a_dropped_au_is_reported_missing_with_the_aus_that_still_reference_it() {
         assert!(out.contains("POC hole: step 2 between POC 29 and 31"), "{out}");
         assert!(out.contains("missing POC 30: first referenced au=30, last referenced au=31 (2 AUs list it"), "{out}");
         assert!(!out.contains("no missing references"));
+        assert!(out.contains("usual POC step: 1 (the smallest in the file"), "{out}");
     }
 }
 
