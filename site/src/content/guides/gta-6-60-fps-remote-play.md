@@ -54,6 +54,7 @@ Our 60 fps test run on Mac dropped no frames, and a frame reaches the screen in 
 
 ## Related
 
+- [How to play GTA 6 at 60 fps on PS5](/guides/gta-6-ps5-60-fps): every option on the console itself
 - [Remote Play lag checklist](/guides/ps5-remote-play-lag-checklist)
 - [PS5 Remote Play on Mac](/guides/ps5-remote-play-on-mac)
 

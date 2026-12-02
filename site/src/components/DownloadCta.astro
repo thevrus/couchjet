@@ -1,0 +1,48 @@
+---
+import { Image } from "astro:assets";
+import type { ImageMetadata } from "astro";
+import poster from "../assets/poster.jpg";
+import DownloadMenu from "./DownloadMenu.astro";
+import Gloss from "./Gloss.astro";
+
+interface Props {
+  /** A picture to show instead of the gloss shader, under a dark veil on the text side. */
+  art?: ImageMetadata;
+}
+const { art } = Astro.props;
+---
+
+<!-- Closing call to action: a rounded card on the container, left-aligned copy, the download button. The page renders <RefractFilter /> once for the menu's glass.
+     The card clips (overflow-hidden), which is what tells the download menu to open upward and stay on the dark backdrop. -->
+<section class="wrap pb-[clamp(4rem,12vh,8rem)]" data-cta>
+  <div class="relative isolate overflow-hidden rounded-[2rem] bg-[#030509] px-[clamp(1.5rem,6vw,8rem)] py-[clamp(3.5rem,11vh,8.5rem)]">
+    {
+      art ? (
+        <div class="absolute inset-0 -z-10">
+          <Image src={art} alt="" widths={[640, 960, 1440, 1920]} sizes="(min-width: 1280px) 1280px, 100vw" format="avif" quality={55} loading="lazy" decoding="async" class="absolute inset-0 h-full w-full object-cover object-[60%_20%]" />
+          <span class="veil absolute inset-0" />
+        </div>
+      ) : (
+        <div class="absolute inset-0 -z-10">
+          <Image src={poster} alt="" widths={[1280, 1920, 2560]} sizes="(min-width: 1280px) 1280px, 100vw" loading="lazy" class="absolute inset-0 h-full w-full object-cover object-top" />
+          <Gloss />
+        </div>
+      )
+    }
+    <h2 class="max-w-[22ch] font-display text-h2 font-semibold tracking-heading text-balance text-white">
+      Your PlayStation, anywhere. At&nbsp;60&nbsp;fps.
+    </h2>
+    <p class="mt-6 max-w-[32rem] text-lead text-pretty text-white/90">
+      Free and open source. Ready on Mac, in preview on iPad, Android phones and Android&nbsp;TV. Smoother motion shows 30&nbsp;fps games at&nbsp;60.
+    </p>
+    <DownloadMenu class="mt-9 w-fit" align="center" />
+  </div>
+</section>
+
+<style>
+  /* Keeps the copy readable: dark under the text on the left, the art clear on the right. On a phone the text runs full width, so the dark covers it all. */
+  .veil { background: linear-gradient(90deg, rgb(10 6 28 / 0.86) 0%, rgb(10 6 28 / 0.6) 42%, rgb(10 6 28 / 0.05) 75%); }
+  /* Tablets: the copy runs past the middle of a narrower card, so the dark carries further across. */
+  @media (max-width: 64rem) { .veil { background: linear-gradient(90deg, rgb(10 6 28 / 0.86) 0%, rgb(10 6 28 / 0.7) 60%, rgb(10 6 28 / 0.3) 100%); } }
+  @media (max-width: 40rem) { .veil { background: rgb(10 6 28 / 0.7); } }
+</style>

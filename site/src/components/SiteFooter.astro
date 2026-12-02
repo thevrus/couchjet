@@ -35,10 +35,7 @@ const links = [
 
   <!-- The signature: the brand word full-bleed, cut partway down the letterforms and faded out so the cut is never a line. -->
   <div class="signature-clip mt-12 overflow-hidden text-center select-none" aria-hidden="true">
-    <span class="signature sig-stack font-logo leading-none uppercase whitespace-nowrap">
-      <span class="sig-base">Couchjet</span>
-      <span class="sig-lit">Couchjet</span>
-    </span>
+    <span class="signature font-logo leading-none uppercase whitespace-nowrap">Couchjet</span>
   </div>
 </footer>
 
@@ -50,31 +47,27 @@ const links = [
     -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 22%, rgb(0 0 0 / 0.93) 31%, rgb(0 0 0 / 0.82) 40%, rgb(0 0 0 / 0.69) 49%, rgb(0 0 0 / 0.55) 58%, rgb(0 0 0 / 0.41) 67%, rgb(0 0 0 / 0.28) 75%, rgb(0 0 0 / 0.17) 83%, rgb(0 0 0 / 0.08) 90%, rgb(0 0 0 / 0.02) 96%, transparent 100%);
     mask-image: linear-gradient(to bottom, #000 0%, #000 22%, rgb(0 0 0 / 0.93) 31%, rgb(0 0 0 / 0.82) 40%, rgb(0 0 0 / 0.69) 49%, rgb(0 0 0 / 0.55) 58%, rgb(0 0 0 / 0.41) 67%, rgb(0 0 0 / 0.28) 75%, rgb(0 0 0 / 0.17) 83%, rgb(0 0 0 / 0.08) 90%, rgb(0 0 0 / 0.02) 96%, transparent 100%);
   }
+  /* Painted in the GTA 6 key art's sunset: violet sky, pink haze, peach light. The gradient is twice the word's width and drifts across it. */
   .signature {
+    display: block;
     margin-top: -0.06em;
     letter-spacing: 0.02em;
-    color: color-mix(in srgb, var(--color-ink) 19%, transparent);
-  }
-  /* Two copies of the word share one cell. The top copy is a shade deeper and only shows through a soft band, fixed at rest. */
-  .sig-stack { display: grid; }
-  .sig-base, .sig-lit { grid-area: 1 / 1; display: block; }
-  .sig-lit {
-    color: color-mix(in srgb, var(--color-ink) 27%, transparent);
-    -webkit-mask-image: linear-gradient(100deg, transparent 38%, #000 50%, transparent 62%);
-    mask-image: linear-gradient(100deg, transparent 38%, #000 50%, transparent 62%);
-    -webkit-mask-size: 280% 100%; mask-size: 280% 100%;
-    -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
-    -webkit-mask-position: 100% 0; mask-position: 100% 0;
+    color: transparent;
+    background: linear-gradient(90deg, #4b3aa8, #8a5bd6, #e07ac4, #f6a98a, #e07ac4, #8a5bd6, #4b3aa8) 0% 0% / 200% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
   }
 </style>
 
 <script>
-  import { animate, ease, reduced, scroll } from "../lib/motion";
+  import { animate, ease, reduced, scroll, whileSeen } from "../lib/motion";
 
   const clip = document.querySelector<HTMLElement>(".signature-clip");
   if (clip && !reduced()) {
     // The word climbs into the cut as one piece as the page ends, tied to scroll, so the letters always share a baseline. Visible by default; no fade.
-    const word = clip.querySelector<HTMLElement>(".sig-stack");
+    const word = clip.querySelector<HTMLElement>(".signature");
     if (word) scroll(animate(word, { transform: ["translateY(30%)", "translateY(0%)", "translateY(0%)"] }, { ease: [ease.out, "linear"], times: [0, 0.8, 1] }), { target: clip, offset: ["start end", "end end"] });
+    // The sunset drifts slowly across the letters, one full pass every 16 s, while the footer is on screen.
+    if (word) whileSeen(word, () => animate(word, { backgroundPosition: ["0% 0%", "200% 0%"] }, { duration: 16, ease: "linear", repeat: Infinity }));
   }
 </script>

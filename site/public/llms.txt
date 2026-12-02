@@ -9,6 +9,7 @@
 - [PS5 Remote Play says the console is busy](https://couchjet.app/guides/ps5-remote-play-console-busy): our measurement: 10 to 14 seconds, one console
 - [Wake a PS5 from rest mode](https://couchjet.app/guides/ps5-remote-play-wake-from-rest-mode): the three settings that matter
 - [GTA 6 at 60 fps on Remote Play](https://couchjet.app/guides/gta-6-60-fps-remote-play): frame interpolation and its delay cost
+- [GTA 6 at 60 fps on PS5](https://couchjet.app/guides/gta-6-ps5-60-fps): why there is no 60 fps mode, PS5 Pro, motion blur, VRR, streaming
 - [Use a DualSense on iPad](https://couchjet.app/guides/dualsense-ipad-remote-play): pairing and what works (iPad support is preview)
 - [PS5 Remote Play on Android TV](https://couchjet.app/guides/ps5-remote-play-android-tv): Sony's requirements and limits (Couchjet TV app is preview)
 - [PS5 Remote Play on iPhone and Android phone](https://couchjet.app/guides/ps5-remote-play-iphone-android): Sony's OS and controller requirements

@@ -2,6 +2,8 @@
 import { Layers2, Zap, CodeXml, Gamepad2, MousePointerClick, PictureInPicture2, CirclePlay, TriangleAlert, ArrowRightLeft } from "@lucide/astro";
 import { Image } from "astro:assets";
 import SiteFooter from "../components/SiteFooter.astro";
+import DownloadCta from "../components/DownloadCta.astro";
+import gta6Art from "../assets/gta6-art.jpg";
 import Base from "../layouts/Base.astro";
 import Hero from "../components/Hero.astro";
 import StreamHud from "../components/StreamHud.astro";
@@ -15,55 +17,55 @@ const schema = [softwareSchema(), faqSchema()];
 const small = [
   {
     title: "GTA\u00a06 at 60 fps",
-    body: "Smoother motion draws a new frame between every two the console sends. It sits out at scene cuts and menus.",
+    body: "Smoother motion draws a new frame between every two the console sends. It steps aside at scene cuts and menus.",
     icon: Layers2,
     anim: "layers",
   },
   {
-    title: "Fast, because it is Rust",
-    body: "A frame reaches the screen in under 5\u00a0ms. No web layers, no garbage-collector pauses, no extra copies of the picture. Our 60 fps test run dropped no frames.",
+    title: "Fast, because it\u2019s Rust",
+    body: "A frame reaches the screen in under 5\u00a0ms. No web wrapper, no garbage-collection pauses, no extra copies of the picture. Our 60\u00a0fps test run dropped no frames.",
     icon: Zap,
     anim: "zap",
   },
   {
-    title: "Free and open",
+    title: "Free and open source",
     body: "No subscription, no ads, no account with us. Anyone can read the code.",
     icon: CodeXml,
     anim: "code",
   },
   {
     title: "Your controller, all of it",
-    body: "Rumble and adaptive triggers on DualSense. Xbox pads work too.",
+    body: "Rumble and adaptive triggers on DualSense. Xbox controllers work too.",
     icon: Gamepad2,
     anim: "pad",
   },
   {
     title: "Keyboard, mouse and touch",
-    body: "No pad nearby? Turn on the keyboard and mouse, or play with on-screen touch controls.",
+    body: "No controller nearby? Play with keyboard and mouse, or the on-screen touch controls.",
     icon: MousePointerClick,
     anim: "click",
   },
   {
     title: "Play while you work",
-    body: "Picture in Picture shrinks the game to a window over every app. The controller keeps working.",
+    body: "Picture in Picture shrinks the game to a window over your other apps. The controller keeps working.",
     icon: PictureInPicture2,
     anim: "pip",
   },
   {
     title: "A sharper picture",
-    body: "1080p at up to 50 Mbps, efficient H.265 and HDR on HDR screens. Filters for banding, soft edges and upscaling.",
+    body: "1080p at up to 50\u00a0Mbps, H.265, and HDR on screens that support it. Filters smooth banding, sharpen soft edges and upscale.",
     icon: CirclePlay,
     anim: "play",
   },
   {
     title: "Knows when something is wrong",
-    body: "A check before every game gives a plain verdict and a fix. On a weak network it drops quality instead of freezing.",
+    body: "A check before every session gives a plain verdict and a fix. On a weak network it drops quality instead of freezing.",
     icon: TriangleAlert,
     anim: "alert",
   },
   {
     title: "More settings",
-    body: "Picture modes, HDR and quality switchable mid-game, remap any button per controller, mouse speed, stick drift check, live stats.",
+    body: "Switch picture mode, HDR and quality mid-game. Remap any button per controller, set mouse speed, check for stick drift, watch live stats.",
     icon: ArrowRightLeft,
     anim: "swap",
   },
@@ -76,11 +78,11 @@ const both = [
   "Microphone for party chat on Mac",
 ];
 const only = [
-  "Frame generation: 30 fps games shown at 60",
+  "Smoother motion: 30\u00a0fps games shown at 60",
   "Picture in Picture over your other apps",
   "Keyboard and mouse as your controller",
   "Android TV, on top of Mac, iPad and Android phone",
-  "More controllers: Xbox pads, and remap any button",
+  "Xbox controllers and button remapping",
 ];
 // Apple Pencil: one matte white cylinder lit from above and a little from the left. Down the side: highlight, core shadow, a band of light bounced back off the frame, then the dark of the contact.
 const pencilShade: [number, string][] = [[0, "#e6e8ec"], [0.06, "#f8f9fa"], [0.18, "#ffffff"], [0.4, "#f1f3f5"], [0.6, "#dde0e5"], [0.79, "#b4b9c1"], [0.9, "#c5c9d0"], [0.97, "#a4a9b1"], [1, "#8a8f98"]];
@@ -116,7 +118,7 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
           30 on the console.<br /><span class="text-orange"><span class="sr-only">60</span><span data-count="60" class="tabular-nums" aria-hidden="true">60</span> on your Mac.</span>
         </h2>
         <p class="mt-6 max-w-[40rem] text-lead text-pretty text-ink/88">
-          Couchjet is a free, open-source Remote Play app for the PS5. Someone else on the TV, or the console in another room? Keep playing. GTA&nbsp;6 runs at 30 fps on the console; Smoother motion shows it at 60. It adds a little delay, so turn it off for competitive games. <a href="/guides/ps5-remote-play-on-mac" class="text-deep underline decoration-from-font underline-offset-[0.18em]">Set up PS5 Remote Play on Mac</a>.
+          Someone else has the TV, or the console is in another room? Keep playing on your Mac. GTA&nbsp;6 runs at 30&nbsp;fps on the console. Smoother motion shows it at 60. It adds a little delay, so turn it off for competitive games. <a href="/guides/ps5-remote-play-on-mac" class="text-deep underline decoration-from-font underline-offset-[0.18em]">Set up Remote Play on your Mac</a>.
         </p>
       </div>
       <div class="wrap mt-[clamp(2rem,4vw,3.5rem)]">
@@ -198,7 +200,7 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
             Everything the console does. Nothing in the way.
           </h2>
           <p class="mt-6 max-w-[40rem] text-lead text-ink/88">
-            Couchjet streams your own PS5 over home Wi-Fi with Smoother motion, full DualSense support and a check before each session that says what to fix. Every frame stays fast and your controller works like it should.
+            Couchjet streams your own PS5 over home Wi-Fi, with Smoother motion, full DualSense support and a check before each session that tells you what to fix.
           </p>
         </div>
 
@@ -222,7 +224,7 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
           Couchjet vs. PlayStation Remote Play
         </h2>
         <p class="mt-6 max-w-[40rem] text-lead text-ink/88">
-          Everything Sony&rsquo;s PS Remote Play app does for your own console, and more it doesn&rsquo;t: frame generation (Smoother motion), Picture in Picture, keyboard and mouse, Xbox pads and button remapping. All free.
+          Everything Sony&rsquo;s PS Remote Play app does for your own console, plus what it doesn&rsquo;t: Smoother motion, Picture in Picture, keyboard and mouse, Xbox controllers and button remapping. All free.
         </p>
 
         <table class="compare mt-[clamp(2rem,5vh,3.5rem)] w-full table-fixed border-collapse text-left">
@@ -271,6 +273,8 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
 
     <Faq />
   </main>
+
+  <DownloadCta art={gta6Art} />
 
   <SiteFooter />
 </Base>

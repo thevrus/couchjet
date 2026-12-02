@@ -4,11 +4,11 @@ export type FaqItem = { q: string; a: string };
 export const faqItems: FaqItem[] = [
   {
     q: "What is Couchjet?",
-    a: "Couchjet is a free, open-source Remote Play app for the PS5. It streams your own console over your home Wi-Fi to a Mac, iPad, Android phone or Android TV. It is written in Rust, so frames reach the screen fast.",
+    a: "Couchjet is a free, open-source Remote Play app for the PS5. It streams your own console over your home Wi-Fi to a Mac, iPad, Android phone or Android TV. It is written in Rust, and a frame reaches the screen in under 5\u00a0ms.",
   },
   {
     q: "Is Couchjet an alternative to PlayStation Remote Play?",
-    a: "Yes. It does what Sony's PS Remote Play app does for your own console and adds Smoother motion, Picture in Picture, keyboard and mouse, Xbox pad support and button remapping. The table above lists what each app does.",
+    a: "Yes. It does what Sony's PS Remote Play app does for your own console and adds Smoother motion, Picture in Picture, keyboard and mouse, Xbox controller support and button remapping. The table above lists what each app does.",
   },
   {
     q: "Which devices does it run on?",
@@ -28,7 +28,7 @@ export const faqItems: FaqItem[] = [
   },
   {
     q: "Which controllers work?",
-    a: "DualSense works with rumble and adaptive triggers. Xbox pads work too, without triggers that push back. You can remap any button, or use keyboard and mouse. On iPad, see <a href=\"/guides/dualsense-ipad-remote-play\">DualSense on iPad</a>.",
+    a: "DualSense works with rumble and adaptive triggers. Xbox controllers work too, without triggers that push back. You can remap any button, or use keyboard and mouse. On iPad, see <a href=\"/guides/dualsense-ipad-remote-play\">DualSense on iPad</a>.",
   },
   {
     q: "Why is PS5 Remote Play laggy, and what helps?",

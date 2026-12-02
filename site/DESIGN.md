@@ -66,6 +66,8 @@ Rules for the Couchjet website in `site/` (landing page, guides). Each one comes
 - **Motion is small and slow enough to be almost unnoticed. Decorative props never move on their own: no entrance, no loop (the Apple Pencil on the iPad frame sits still). A small response to the pointer is allowed (the pencil lifts a hair off its magnets on hover and clicks back).**
   Why: "non distracting".
   <!-- 2026-11-30: "add animation to LP, but keep em minimal non disctracting"; 2026-12-01: "less aggressive tilt, smooth almost unnoticable"; "dont animate apple pencil" (its scroll-in snap); later 2026-12-01: "add small magnetic animation when hover on Apple pencil" -->
+  Exception: the footer COUCHJET wordmark is painted with a GTA 6 sunset gradient (violet, pink, peach) that drifts across it, 16 s per pass, only while on screen.
+  <!-- 2026-12-02: "can we paint footer couchjet with gta 6 animated gradient" -->
 
 ## Copy
 

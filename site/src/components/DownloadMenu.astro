@@ -48,6 +48,8 @@ const { class: cls = "", align = "right" } = Astro.props;
     background: linear-gradient(180deg, rgb(255 255 255 / 0.9), rgb(255 255 255 / 0));
     pointer-events: none;
   }
+  /* Keyboard focus: a white ring that follows the pill, as on the hero's beta pill, not the browser's square blue one. */
+  .dl-btn:focus-visible { outline: 2px solid #fff; outline-offset: 3px; border-radius: 999px; }
   /* Not enough room below (set by the script): the panel opens above the button instead. */
   .dl.up > ul { top: auto; bottom: 100%; margin-top: 0; margin-bottom: 0.5rem; transform-origin: bottom; }
   /* Hover, press and the chevron are animated in Motion (script below). */
@@ -123,8 +125,12 @@ const { class: cls = "", align = "right" } = Astro.props;
       const floor = Math.min(hero.getBoundingClientRect().bottom, window.innerHeight, hint?.checkVisibility() ? hint.getBoundingClientRect().top : Infinity) - 8;
       if (panel.getBoundingClientRect().bottom > floor) d.classList.add("up");
     };
-    d.addEventListener("toggle", () => {
-      if (!d.open) return;
+    // Open in the click itself, not on "toggle": that event fires after a paint, so the panel showed one frame below the button before jumping up.
+    // Here it opens, is placed and starts its fade in the same task, so the first frame drawn is already the right one.
+    btn.addEventListener("click", (e) => {
+      if (d.open) return;
+      e.preventDefault();
+      d.open = true;
       place();
       go(panel, { opacity: [0, 1], transform: ["scale(0.97)", "scale(1)"] }, { duration: 0.18, ease: ease.ui });
     });
