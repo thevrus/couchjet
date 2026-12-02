@@ -2,3 +2,4 @@
 channel = "1.99.1"
 profile = "minimal"
 components = ["clippy", "rustfmt", "rust-analyzer"]
+targets = ["aarch64-linux-android"]

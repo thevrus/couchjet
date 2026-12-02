@@ -250,6 +250,27 @@ typedef void (*UniffiCallbackInterfaceEngineEventsMethod0)(uint64_t, RustBuffer,
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PSN_TOKEN_STORE_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PSN_TOKEN_STORE_METHOD0
+typedef void (*UniffiCallbackInterfacePsnTokenStoreMethod0)(uint64_t, RustBuffer* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PSN_TOKEN_STORE_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PSN_TOKEN_STORE_METHOD1
+typedef void (*UniffiCallbackInterfacePsnTokenStoreMethod1)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PSN_TOKEN_STORE_METHOD2
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PSN_TOKEN_STORE_METHOD2
+typedef void (*UniffiCallbackInterfacePsnTokenStoreMethod2)(uint64_t, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_ENGINE_EVENTS
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_ENGINE_EVENTS
 typedef struct UniffiVTableCallbackInterfaceEngineEvents {
@@ -257,6 +278,17 @@ typedef struct UniffiVTableCallbackInterfaceEngineEvents {
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceEngineEventsMethod0 _Nonnull onEvent;
 } UniffiVTableCallbackInterfaceEngineEvents;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PSN_TOKEN_STORE
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PSN_TOKEN_STORE
+typedef struct UniffiVTableCallbackInterfacePsnTokenStore {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfacePsnTokenStoreMethod0 _Nonnull load;
+    UniffiCallbackInterfacePsnTokenStoreMethod1 _Nonnull save;
+    UniffiCallbackInterfacePsnTokenStoreMethod2 _Nonnull clear;
+} UniffiVTableCallbackInterfacePsnTokenStore;
 
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_CLONE_ENGINEEVENTS
@@ -364,6 +396,36 @@ void uniffi_rp_ffi_fn_method_enginestream_stop(uint64_t ptr, RustCallStatus *_No
 void uniffi_rp_ffi_fn_method_enginestream_submit_passcode(uint64_t ptr, RustBuffer passcode, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_CLONE_PSNTOKENSTORE
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_CLONE_PSNTOKENSTORE
+uint64_t uniffi_rp_ffi_fn_clone_psntokenstore(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FREE_PSNTOKENSTORE
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FREE_PSNTOKENSTORE
+void uniffi_rp_ffi_fn_free_psntokenstore(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_INIT_CALLBACK_VTABLE_PSNTOKENSTORE
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_INIT_CALLBACK_VTABLE_PSNTOKENSTORE
+void uniffi_rp_ffi_fn_init_callback_vtable_psntokenstore(const UniffiVTableCallbackInterfacePsnTokenStore* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_PSNTOKENSTORE_LOAD
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_PSNTOKENSTORE_LOAD
+RustBuffer uniffi_rp_ffi_fn_method_psntokenstore_load(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_PSNTOKENSTORE_SAVE
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_PSNTOKENSTORE_SAVE
+void uniffi_rp_ffi_fn_method_psntokenstore_save(uint64_t ptr, RustBuffer blob, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_PSNTOKENSTORE_CLEAR
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_PSNTOKENSTORE_CLEAR
+void uniffi_rp_ffi_fn_method_psntokenstore_clear(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_SET_PICTURE_IN_PICTURE_RENDERER
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_SET_PICTURE_IN_PICTURE_RENDERER
 void uniffi_rp_ffi_fn_func_set_picture_in_picture_renderer(uint64_t renderer, RustCallStatus *_Nonnull out_status
@@ -415,6 +477,11 @@ RustBuffer uniffi_rp_ffi_fn_func_psn_sign_in(RustBuffer redirect, RustCallStatus
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PSN_CONSOLES
 RustBuffer uniffi_rp_ffi_fn_func_psn_consoles(RustCallStatus *_Nonnull out_status
     
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PSN_USE_TOKEN_STORE
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PSN_USE_TOKEN_STORE
+void uniffi_rp_ffi_fn_func_psn_use_token_store(uint64_t store, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PSN_WAIT_LEFT
@@ -742,6 +809,12 @@ uint16_t uniffi_rp_ffi_checksum_func_psn_consoles(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PSN_USE_TOKEN_STORE
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PSN_USE_TOKEN_STORE
+uint16_t uniffi_rp_ffi_checksum_func_psn_use_token_store(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PSN_WAIT_LEFT
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PSN_WAIT_LEFT
 uint16_t uniffi_rp_ffi_checksum_func_psn_wait_left(void
@@ -829,6 +902,24 @@ uint16_t uniffi_rp_ffi_checksum_method_enginestream_stop(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_ENGINESTREAM_SUBMIT_PASSCODE
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_ENGINESTREAM_SUBMIT_PASSCODE
 uint16_t uniffi_rp_ffi_checksum_method_enginestream_submit_passcode(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_PSNTOKENSTORE_LOAD
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_PSNTOKENSTORE_LOAD
+uint16_t uniffi_rp_ffi_checksum_method_psntokenstore_load(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_PSNTOKENSTORE_SAVE
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_PSNTOKENSTORE_SAVE
+uint16_t uniffi_rp_ffi_checksum_method_psntokenstore_save(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_PSNTOKENSTORE_CLEAR
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_PSNTOKENSTORE_CLEAR
+uint16_t uniffi_rp_ffi_checksum_method_psntokenstore_clear(void
     
 );
 #endif

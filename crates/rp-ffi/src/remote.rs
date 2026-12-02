@@ -2,13 +2,14 @@
 //! of them (a PSN session and a hole punch) that `EngineStream::start_remote` plays through.
 //!
 //! Every call here blocks on the network; the app runs them off the main thread. Tokens stay in
-//! rp-psn (the Keychain item `rp psn login` shares); nothing here signs out or clears it, so the
+//! rp-psn's store: the Keychain item `rp psn login` shares, or on Android the app's own
+//! [`PsnTokenStore`]; nothing here signs out or clears it, so the
 //! app can never cost `rp` its sign-in. Nothing here logs.
 
 use crate::EngineFailure;
 use rp_core::RemoteLink;
-use rp_psn::{Account, PsnConsole};
-use std::sync::Mutex;
+use rp_psn::{Account, PsnConsole, TokenStore};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -43,10 +44,63 @@ pub enum PsnError {
     Unavailable,
 }
 
+/// Where the app keeps the PSN sign-in on a platform without a Keychain (Android: an
+/// AES-GCM key in the Android keystore over a file kept out of backups). Holds one opaque
+/// blob. Must not log it, and errors must not include it.
+#[uniffi::export(foreign)]
+pub trait PsnTokenStore: Send + Sync {
+    /// The kept blob, or None when nothing is kept.
+    fn load(&self) -> Result<Option<Vec<u8>>, PsnStoreError>;
+    fn save(&self, blob: Vec<u8>) -> Result<(), PsnStoreError>;
+    fn clear(&self) -> Result<(), PsnStoreError>;
+}
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum PsnStoreError {
+    /// The store could not be read or written. Words for a person, without the blob.
+    #[error("{reason}")]
+    Failed { reason: String },
+}
+
+static TOKEN_STORE: OnceLock<Arc<dyn PsnTokenStore>> = OnceLock::new();
+
+/// Gives the sign-in a home where there is no Keychain. Call once at app start, before
+/// `psn_sign_in`; later calls are ignored. Apple apps don't call it: the Keychain is used.
+#[uniffi::export]
+pub fn psn_use_token_store(store: Arc<dyn PsnTokenStore>) {
+    let _ = TOKEN_STORE.set(store);
+}
+
+struct AppStore(Arc<dyn PsnTokenStore>);
+
+impl TokenStore for AppStore {
+    fn load(&self) -> Result<Option<Vec<u8>>, rp_psn::Error> {
+        self.0.load().map_err(store_error)
+    }
+    fn save(&self, blob: &[u8]) -> Result<(), rp_psn::Error> {
+        self.0.save(blob.to_vec()).map_err(store_error)
+    }
+    fn clear(&self) -> Result<(), rp_psn::Error> {
+        self.0.clear().map_err(store_error)
+    }
+}
+
+fn store_error(e: PsnStoreError) -> rp_psn::Error {
+    rp_psn::Error::Store(e.to_string())
+}
+
+/// The signed-in account: in the app's store when it gave one, the Keychain otherwise.
+pub(crate) fn account() -> Account {
+    match TOKEN_STORE.get() {
+        Some(store) => Account::with_store(Box::new(AppStore(store.clone()))),
+        None => Account::keychain(),
+    }
+}
+
 /// The PS5s linked to the signed-in account, as PSN lists them.
 #[uniffi::export]
 pub fn psn_consoles() -> Result<Vec<PsnLinkedConsole>, PsnError> {
-    let consoles = Account::keychain().consoles().map_err(|e| match failure(&e, Stage::Account) {
+    let consoles = account().consoles().map_err(|e| match failure(&e, Stage::Account) {
         EngineFailure::SignInNeeded => PsnError::SignInNeeded,
         _ => PsnError::Unavailable,
     })?;
@@ -192,7 +246,7 @@ fn opening(stop: &AtomicBool) -> Option<std::sync::MutexGuard<'static, ()>> {
 /// the link: rp-psn's `Remote` leaves when dropped, and every early return here drops it.
 pub(crate) fn link(id: &str, stop: &AtomicBool, finding_path: &dyn Fn()) -> Result<RemoteLink, Option<EngineFailure>> {
     let stopped = || stop.load(Ordering::SeqCst);
-    let consoles = Account::keychain().consoles().map_err(|e| failure(&e, Stage::Account))?;
+    let consoles = account().consoles().map_err(|e| failure(&e, Stage::Account))?;
     let console = pick(&consoles, id)?;
     // Declared before the session so that they outlive it: on an early return the session is
     // left first, then it stops counting as open, then the next attempt may start.
@@ -203,7 +257,7 @@ pub(crate) fn link(id: &str, stop: &AtomicBool, finding_path: &dyn Fn()) -> Resu
         return Err(None);
     }
     let open = Open::new();
-    let mut remote = Account::keychain().remote_until(console, stop).map_err(|e| (!stopped()).then(|| failure(&e, Stage::Console)))?;
+    let mut remote = account().remote_until(console, stop).map_err(|e| (!stopped()).then(|| failure(&e, Stage::Console)))?;
     if stopped() {
         return Err(None);
     }

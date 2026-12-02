@@ -1,9 +1,13 @@
-//! Where the PSN tokens rest between runs: the macOS Keychain, and nowhere else.
+//! Where the PSN tokens rest between runs: the Keychain on Apple platforms, or a secure
+//! store the app supplies (Android's keystore) through [`Account::with_store`].
+//!
+//! [`Account::with_store`]: crate::Account::with_store
 
 use crate::Error;
 
-/// Holds one opaque blob (the serialized tokens). Implementations must not log it.
-pub(crate) trait TokenStore: Send + Sync {
+/// Holds one opaque blob (the serialized tokens). Implementations must keep it encrypted at
+/// rest, out of backups, and must not log it. Errors are words for a person: no blob, no paths.
+pub trait TokenStore: Send + Sync {
     fn load(&self) -> Result<Option<Vec<u8>>, Error>;
     fn save(&self, blob: &[u8]) -> Result<(), Error>;
     fn clear(&self) -> Result<(), Error>;

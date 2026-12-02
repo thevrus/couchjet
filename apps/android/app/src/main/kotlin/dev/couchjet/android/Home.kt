@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -141,8 +142,12 @@ fun Home(library: Library, pad: HomePad, onSettings: () -> Unit) {
     LaunchedEffect(library, library.needsWelcome) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { library.keepSearching() }
     }
+    // A sign-in or sign-out (here, in setup or in Settings): the account's consoles are asked for again.
+    val accountVersion = Pairing.accountVersion
+    LaunchedEffect(library, accountVersion) { if (accountVersion > 0) library.accountChanged() }
     var adding by remember { mutableStateOf(false) }
     var setUp by remember { mutableStateOf<Console?>(null) }
+    var signingIn by remember { mutableStateOf(false) }
 
     val selected = library.console(library.selected)
     // In key mode Android focuses the first control (the gear) when a screen opens; the main
@@ -164,7 +169,7 @@ fun Home(library: Library, pad: HomePad, onSettings: () -> Unit) {
     CompositionLocalProvider(LocalPrimaryFocus provides primaryFocus) {
     Box(Modifier.fillMaxSize()) {
     when {
-        selected != null -> ConsolePage(library, selected, onAdd = { adding = true }, onSetUp = { setUp = it }, onSettings = onSettings)
+        selected != null -> ConsolePage(library, selected, onAdd = { adding = true }, onSetUp = { setUp = it }, onSettings = onSettings, onSignIn = { signingIn = true })
         else -> Finding(library, onAdd = { adding = true })
     }
     GlassCircle(
@@ -178,10 +183,11 @@ fun Home(library: Library, pad: HomePad, onSettings: () -> Unit) {
 
     if (adding) AddConsoleSheet(library) { adding = false }
     setUp?.let { c -> SetUpSheet(c, onPaired = { library.markPaired(c.id) }, close = { setUp = null }) }
+    if (signingIn) SignInDialog(onSignedIn = { signingIn = false }, close = { signingIn = false })
 }
 
 @Composable
-private fun ConsolePage(library: Library, console: Console, onAdd: () -> Unit, onSetUp: (Console) -> Unit, onSettings: () -> Unit) {
+private fun ConsolePage(library: Library, console: Console, onAdd: () -> Unit, onSetUp: (Console) -> Unit, onSettings: () -> Unit, onSignIn: () -> Unit) {
     val context = LocalContext.current
     Backdrop(console.mood, console.id) {
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(Layout.safe)) {
@@ -202,8 +208,13 @@ private fun ConsolePage(library: Library, console: Console, onAdd: () -> Unit, o
                 ) { id ->
                     // The console from the list, so the page keeps updating while it shows.
                     val c = library.console(id) ?: console
-                    Hero(library, c, onAdd = onAdd, onSettings = onSettings, onPrimary = {
-                        if (c.isPaired) play(context, c) else onSetUp(c)
+                    Hero(library, c, onAdd = onAdd, onSettings = onSettings, onSignIn = onSignIn, onPrimary = {
+                        when {
+                            // Over the internet needs no setup here: the account vouches for this device.
+                            c.playsOverInternet -> if (!c.remotePlayIsOff) playOverInternet(context, c)
+                            c.isPaired -> play(context, c)
+                            else -> onSetUp(c)
+                        }
                     })
                 }
             }
@@ -211,7 +222,7 @@ private fun ConsolePage(library: Library, console: Console, onAdd: () -> Unit, o
                 Modifier.padding(horizontal = Layout.gutter).padding(top = 8.dp, bottom = Layout.gutter),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
-                if (console.isPaired) ConnectionRow(console)
+                if (console.isPaired || console.playsOverInternet) ConnectionRow(console)
                 ControllerRow()
             }
         }
@@ -246,7 +257,7 @@ private fun ConsoleSwitcher(library: Library) {
 }
 
 @Composable
-private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSettings: () -> Unit, onPrimary: () -> Unit) {
+private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSettings: () -> Unit, onSignIn: () -> Unit, onPrimary: () -> Unit) {
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     // "Played 2 hours ago" goes stale on a screen left open, so it is read again each minute.
@@ -268,12 +279,21 @@ private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSettin
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PrimaryButton(
-                primaryTitle(console),
-                onClick = onPrimary,
-                modifier = Modifier.primaryFocus(),
-                icon = { if (console.isPaired) PlayGlyph() else ArrowGlyph() },
-            )
+            if (console.remotePlayIsOff) {
+                // Nothing to press until it is turned on at the console.
+                Text(
+                    "Turn on Remote Play on the ${if (console.isPs5) "PS5" else "PS4"}",
+                    style = Type.headline, color = Tone.primary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            } else {
+                PrimaryButton(
+                    primaryTitle(console),
+                    onClick = onPrimary,
+                    modifier = Modifier.primaryFocus(),
+                    icon = { if (console.isPaired || console.playsOverInternet) PlayGlyph() else ArrowGlyph() },
+                )
+            }
             Box {
                 GlassCircle(onClick = { menu = true }, label = "More actions") { MoreGlyph() }
                 DropdownMenu(
@@ -288,7 +308,7 @@ private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSettin
                     })
                     DropdownMenuItem(text = { Text("Search Again") }, onClick = {
                         menu = false
-                        scope.launch { library.scan() }
+                        scope.launch { library.scan(askAccount = true) }
                     })
                     DropdownMenuItem(text = { Text("Add Console…") }, onClick = {
                         menu = false
@@ -304,15 +324,45 @@ private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSettin
                 }
             }
         }
-        if (!console.isPaired) {
+        val hint = when {
+            console.remotePlayIsOff -> remotePlayOffSteps(console) + " Then search again."
+            // Over the internet needs no setup, and the status and the connection row already say so.
+            console.playsOverInternet || console.isPaired -> null
+            else -> setUpHint(LocalContext.current)
+        }
+        hint?.let {
             Text(
-                setUpHint(LocalContext.current),
+                it,
                 style = Type.body, color = Tone.secondary,
                 modifier = Modifier.padding(top = 12.dp).widthIn(max = 420.dp),
             )
         }
+        if (library.offersSignIn(console)) SignInOffer(onSignIn = onSignIn, onDismiss = { library.dismissSignInOffer() })
     }
 }
+
+/**
+ * Under a set-up console that doesn't answer, when no PSN sign-in is kept: the one thing that
+ * would let it play from here. Said once, and "Not Now" keeps it away.
+ */
+@Composable
+private fun SignInOffer(onSignIn: () -> Unit, onDismiss: () -> Unit) {
+    Column(Modifier.padding(top = 12.dp).widthIn(max = 420.dp)) {
+        Text(SIGN_IN_OFFER, style = Type.body, color = Tone.secondary)
+        // The quiet buttons carry their own padding; pulled left so the first word lines up with the text.
+        Row(Modifier.offset(x = (-12).dp)) {
+            QuietButton("Sign In…", onSignIn)
+            QuietButton("Not Now", onDismiss)
+        }
+    }
+}
+
+private const val SIGN_IN_OFFER = "Away from home? Sign in to PlayStation Network to play over the internet."
+
+/** What to do at the console when the account says Remote Play is off on it. */
+private fun remotePlayOffSteps(c: Console): String =
+    if (c.isPs5) "Remote Play is turned off on ${c.name}. On your PS5, go to Settings ›\u00A0System ›\u00A0Remote Play and turn on Enable Remote Play."
+    else "Remote Play is turned off on ${c.name}. On your PS4, go to Settings ›\u00A0Remote Play Connection Settings and turn on Enable Remote Play."
 
 /** What setup takes, before it starts: the code is on the console's screen, so it has to be on. */
 private fun setUpHint(context: Context): String {
@@ -332,6 +382,7 @@ private fun statusLine(library: Library, c: Console): String {
 }
 
 private fun primaryTitle(c: Console): String = when {
+    c.playsOverInternet -> "Play"
     !c.isPaired -> "Set Up"
     c.state == ConsoleState.Resting -> "Wake and Play"
     c.state == ConsoleState.Unreachable -> "Try to Connect"
@@ -346,6 +397,20 @@ private fun play(context: Context, c: Console) {
             .putExtra(StreamActivity.EXTRA_HOST_ID, c.hostId)
             .putExtra(StreamActivity.EXTRA_NAME, c.name)
             .putExtra(StreamActivity.EXTRA_RESTING, c.state == ConsoleState.Resting),
+    )
+}
+
+/**
+ * Over the internet. The console's PSN id goes in an extra of this in-app intent only: it is
+ * never saved or logged, and StreamActivity isn't exported.
+ */
+private fun playOverInternet(context: Context, c: Console) {
+    val internet = c.internet ?: return
+    context.startActivity(
+        Intent(context, StreamActivity::class.java)
+            .putExtra(StreamActivity.EXTRA_ID, c.id)
+            .putExtra(StreamActivity.EXTRA_INTERNET_ID, internet.id)
+            .putExtra(StreamActivity.EXTRA_NAME, c.name),
     )
 }
 
@@ -364,6 +429,15 @@ private fun InfoRow(icon: @Composable () -> Unit, headline: String, detail: Stri
 @Composable
 private fun ConnectionRow(console: Console) {
     val context = LocalContext.current
+    if (console.playsOverInternet) {
+        InfoRow(
+            icon = { GlobeGlyph(Tone.primary) },
+            headline = if (console.remotePlayIsOff) "Remote Play is off" else "Over the internet",
+            detail = if (console.remotePlayIsOff) null else "Through PlayStation Network. Expect a little more delay than at home.",
+            dim = false,
+        )
+        return
+    }
     val unreachable = console.state == ConsoleState.Unreachable
     // Signal changes as the phone moves around the room; read again every few seconds.
     val link by produceState(phoneLink(context), context) {
@@ -459,6 +533,7 @@ private fun Finding(library: Library, onAdd: () -> Unit) {
             ScreenStep("Turn your PlayStation on, or leave it in rest mode.") { PowerGlyph(Tone.secondary) },
             ScreenStep("On your PS5, turn on Enable Remote Play in Settings ›\u00A0System ›\u00A0Remote Play.") { GearGlyph(Tone.secondary) },
             ScreenStep("Keep it on the same network as ${context.thisDevice}.") { WifiGlyph(3, Tone.secondary) },
+            ScreenStep(SIGN_IN_OFFER) { GlobeGlyph(Tone.secondary) },
         )
     }
     val searchAgain = "Search Again" to { scope.launch { library.scan() }; Unit }

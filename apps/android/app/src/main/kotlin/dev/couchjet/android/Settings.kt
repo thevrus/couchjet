@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -131,7 +132,9 @@ private fun SettingsContent(byController: Boolean) {
     // Only a visual context has a display (this one always is): otherwise there is no HDR to offer.
     val screenHdr = remember { runCatching { context.display?.isHdr == true }.getOrDefault(false) }
     var signedIn by remember { mutableStateOf(!Pairing.accountId(context).isNullOrBlank()) }
-    val onlineId = remember { Pairing.onlineId(context) }
+    // Read again after a sign-in from here.
+    val onlineId = remember(signedIn) { Pairing.onlineId(context) }
+    var signingIn by remember { mutableStateOf(false) }
 
     var quality by remember { mutableStateOf(settings.quality) }
     var frameRate by remember { mutableIntStateOf(settings.frameRate) }
@@ -159,7 +162,15 @@ private fun SettingsContent(byController: Boolean) {
 
         Section("Account", first = true) {
             if (signedIn) {
-                Item(onlineId ?: "Signed in", trailing = {
+                // Signed in, but the sign-in itself is gone (key lost, ran out, an older build):
+                // pairing still knows the account, play over the internet needs a new sign-in.
+                val kept = remember(signedIn, signingIn) { KeystoreTokenStore(context).isKept() }
+                Item(onlineId ?: "Signed in", trailing = { Row {
+                    if (!kept) {
+                        TextButton(onClick = { signingIn = true }, modifier = Modifier.focusRing(CircleShape)) {
+                            Text("Sign in again", color = Tone.primary)
+                        }
+                    }
                     TextButton(
                         onClick = {
                             Pairing.signOut(context)
@@ -169,10 +180,24 @@ private fun SettingsContent(byController: Boolean) {
                         },
                         modifier = Modifier.focusRing(CircleShape),
                     ) { Text("Sign out", color = Tone.danger) }
-                })
+                } })
             } else {
-                Item("Not signed in", dim = true)
+                // Signing in here lets the account's consoles play over the internet.
+                Item("Not signed in", dim = true, trailing = {
+                    TextButton(onClick = { signingIn = true }, modifier = Modifier.focusRing(CircleShape)) {
+                        Text("Sign in", color = Tone.primary)
+                    }
+                })
             }
+        }
+        if (signingIn) {
+            SignInDialog(
+                onSignedIn = {
+                    signingIn = false
+                    signedIn = true
+                },
+                close = { signingIn = false },
+            )
         }
 
         Section("Picture", Modifier.selectableGroup()) {

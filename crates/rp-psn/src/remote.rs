@@ -6,9 +6,10 @@
 //! connection and, after the console has given a session id over it, once more for the
 //! stream. Dropping the `Remote` leaves the PSN session, so keep it for as long as you play.
 //!
-//! Only networks that give a socket the same public port for every destination are handled
-//! (no port guessing, no UPnP, no IPv6). Nothing here logs. Not yet checked against PSN or a
-//! console.
+//! Networks that give a socket the same public port for every destination work best. On
+//! others the punch is still tried, and only gets through if the console finds us from a
+//! port we did not announce (no port guessing, no UPnP, no IPv6). Nothing here logs. Not
+//! yet checked against PSN or a console.
 
 use crate::holepunch::{self, Action, Candidate, Check, Message, Probe, Selected, stun};
 use crate::psn_api::{self, Created};
@@ -76,8 +77,10 @@ const STOPPED: &str = "stopped";
 /// How often a wait looks at its stop flag.
 const STOP_POLL: Duration = Duration::from_millis(200);
 const UNREACHABLE: &str = "no direct connection to the console could be made from this network";
-/// After the accept, the console may still probe; answer for this long (`WAIT_RESPONSE_TIMEOUT_SEC`).
+/// The console's probes are answered until this long passes without one (`WAIT_RESPONSE_TIMEOUT_SEC`).
 const LATE_PROBES: Duration = Duration::from_secs(1);
+/// Longest that answering probes may hold up a punch after the accept, however often the console asks.
+const PROBES_MAX: Duration = Duration::from_secs(3);
 /// Per STUN server and try. One 5 s wait is the alternative; two shorter tries get past a lost packet.
 const STUN_WAIT: Duration = Duration::from_secs(1);
 /// Notifications that may wait unread.
@@ -322,35 +325,31 @@ impl Remote {
         let selected = check(&socket, probe, &probe_targets(&conn.candidates, *public.ip()), &ours, stop)?;
         socket.connect(selected.peer).map_err(|_| Error::Remote(UNREACHABLE))?;
 
-        let accept_id = self.next_req_id();
-        self.send(&Message::accept(accept_id, self.sid_local, conn.sid, selected.candidate))?;
-        let accept = self.wait_message(Action::Accept, None, stop)?;
-        self.send(&Message::result(accept.req_id))?;
-
-        // The console may probe a little longer; it wants answers.
-        let until = Instant::now() + LATE_PROBES;
-        let mut buf = [0u8; 1500];
-        loop {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() || socket.set_read_timeout(Some(left)).is_err() {
-                break;
-            }
-            if let Ok(n) = socket.recv(&mut buf)
-                && let Ok(packet) = <&[u8; holepunch::PROBE_SIZE]>::try_from(&buf[..n])
-                && packet[..4] == [0x06, 0, 0, 0]
-            {
-                let _ = socket.send(&probe.response(packet, selected.peer));
-            }
-        }
+        // From here the console probes the chosen path from its side and wants answers, before
+        // and a little after the accept. They are answered alongside the accept exchange, so
+        // the punch waits for neither in turn.
+        let accepted = AtomicBool::new(false);
+        let exchanged = std::thread::scope(|scope| {
+            scope.spawn(|| answer_probes(&socket, &probe, selected.peer, stop, &accepted));
+            let exchanged = (|| {
+                let accept_id = self.next_req_id();
+                self.send(&Message::accept(accept_id, self.sid_local, conn.sid, selected.candidate))?;
+                let accept = self.wait_message(Action::Accept, None, stop)?;
+                self.send(&Message::result(accept.req_id))
+            })();
+            accepted.store(true, Ordering::Relaxed);
+            exchanged
+        });
+        exchanged?;
         Ok(Punched { socket, peer: selected.peer })
     }
 
-    /// This socket's public address, asked of STUN servers, and the address this machine
-    /// uses towards the internet. Two servers are asked: if they see different ports, the
-    /// network maps every destination differently and a punch cannot work this way.
+    /// This socket's public address, from the first STUN server that answers, and the address
+    /// this machine uses towards the internet. One answer is enough: on a network that maps
+    /// each destination to its own port, a second server would only tell us the punch may
+    /// need the console to find us from a port we did not announce (a DERIVED candidate),
+    /// which it tries anyway.
     fn public_address(&self, socket: &UdpSocket) -> Result<(SocketAddrV4, Ipv4Addr), Error> {
-        let mut seen: Vec<SocketAddrV4> = Vec::new();
-        let mut local_ip = None;
         for (host, port) in &self.stun_servers {
             let server = (host.as_str(), *port).to_socket_addrs().ok().and_then(|mut all| all.find(SocketAddr::is_ipv4));
             let Some(server) = server else { continue };
@@ -358,20 +357,10 @@ impl Remote {
             // No packet is sent: connecting a UDP socket only picks the route.
             let route = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|s| s.connect(server).and_then(|()| s.local_addr()));
             if let Ok(SocketAddr::V4(local)) = route {
-                local_ip.get_or_insert(*local.ip());
-            }
-            seen.push(public);
-            if seen.len() == 2 {
-                break;
+                return Ok((public, *local.ip()));
             }
         }
-        let (Some(first), Some(local_ip)) = (seen.first().copied(), local_ip) else {
-            return Err(Error::Remote("could not find this network's public address (no STUN server answered)"));
-        };
-        if seen.iter().any(|other| other.port() != first.port()) {
-            return Err(Error::Remote("this network gives every connection a different public port, which play away from home cannot get through yet"));
-        }
-        Ok((first, local_ip))
+        Err(Error::Remote("could not find this network's public address (no STUN server answered)"))
     }
 }
 
@@ -407,6 +396,35 @@ fn stun_query(socket: &UdpSocket, server: SocketAddr) -> Option<SocketAddrV4> {
         }
     }
     None
+}
+
+/// Answers the console's probes on a socket connected to it. Once `accepted` is set, it
+/// goes on until [`LATE_PROBES`] pass without a request, [`PROBES_MAX`] at most; the stop
+/// flag ends it at any time.
+fn answer_probes(socket: &UdpSocket, probe: &Probe, peer: SocketAddrV4, stop: &AtomicBool, accepted: &AtomicBool) {
+    if socket.set_read_timeout(Some(STOP_POLL)).is_err() {
+        return;
+    }
+    let mut last_request = Instant::now();
+    let mut accepted_at = None;
+    let mut buf = [0u8; 1500];
+    while !stop.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        if accepted_at.is_none() && accepted.load(Ordering::Relaxed) {
+            accepted_at = Some(now);
+        }
+        if let Some(at) = accepted_at
+            && (now >= at.max(last_request) + LATE_PROBES || now >= at + PROBES_MAX)
+        {
+            return;
+        }
+        if let Ok(n) = socket.recv(&mut buf)
+            && let Some(answer) = probe.answer(&buf[..n], peer)
+        {
+            let _ = socket.send(&answer);
+            last_request = Instant::now();
+        }
+    }
 }
 
 /// The console's candidates worth probing. Its LAN addresses only mean something when it

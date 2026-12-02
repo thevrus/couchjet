@@ -1244,6 +1244,292 @@ public func FfiConverterTypeEngineStream_lift(_ handle: UInt64) throws -> Engine
 
 
 
+
+
+/**
+ * Where the app keeps the PSN sign-in on a platform without a Keychain (Android: an
+ * AES-GCM key in the Android keystore over a file kept out of backups). Holds one opaque
+ * blob. Must not log it, and errors must not include it.
+ */
+public protocol PsnTokenStore: AnyObject, Sendable {
+    
+    /**
+     * The kept blob, or None when nothing is kept.
+     */
+    func load() throws  -> Data?
+    
+    func save(blob: Data) throws 
+    
+    func clear() throws 
+    
+}
+/**
+ * Where the app keeps the PSN sign-in on a platform without a Keychain (Android: an
+ * AES-GCM key in the Android keystore over a file kept out of backups). Holds one opaque
+ * blob. Must not log it, and errors must not include it.
+ */
+open class PsnTokenStoreImpl: PsnTokenStore, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_rp_ffi_fn_clone_psntokenstore(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_rp_ffi_fn_free_psntokenstore(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * The kept blob, or None when nothing is kept.
+     */
+open func load()throws  -> Data?  {
+    return try  FfiConverterOptionData.lift(try rustCallWithError(FfiConverterTypePsnStoreError_lift) {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_method_psntokenstore_load(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func save(blob: Data)throws   {try rustCallWithError(FfiConverterTypePsnStoreError_lift) {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_method_psntokenstore_save(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(blob),uniffiCallStatus
+    )
+}
+}
+    
+open func clear()throws   {try rustCallWithError(FfiConverterTypePsnStoreError_lift) {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_method_psntokenstore_clear(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfacePsnTokenStore {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfacePsnTokenStore = UniffiVTableCallbackInterfacePsnTokenStore(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypePsnTokenStore.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface PsnTokenStore: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypePsnTokenStore.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface PsnTokenStore: handle missing in uniffiClone")
+            }
+        },
+        load: { (
+            uniffiHandle: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+
+            let makeCall: @Sendable () throws -> Data? = {
+                () throws -> Data? in
+                guard let uniffiObj = try? FfiConverterTypePsnTokenStore.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.load(
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterOptionData.lower($0) }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypePsnStoreError_lower
+            )
+        },
+        save: { (
+            uniffiHandle: UInt64,
+            blob: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            nonisolated(unsafe) let blob = blob
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypePsnTokenStore.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.save(
+                     blob: try FfiConverterData.lift(blob)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypePsnStoreError_lower
+            )
+        },
+        clear: { (
+            uniffiHandle: UInt64,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypePsnTokenStore.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.clear(
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypePsnStoreError_lower
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfacePsnTokenStore> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfacePsnTokenStore>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitPsnTokenStore() {
+    uniffi_rp_ffi_fn_init_callback_vtable_psntokenstore(UniffiCallbackInterfacePsnTokenStore.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePsnTokenStore: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<PsnTokenStore>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = PsnTokenStore
+
+    public static func lift(_ handle: UInt64) throws -> PsnTokenStore {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return PsnTokenStoreImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: PsnTokenStore) -> UInt64 {
+         if let rustImpl = value as? PsnTokenStoreImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PsnTokenStore {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: PsnTokenStore, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePsnTokenStore_lift(_ handle: UInt64) throws -> PsnTokenStore {
+    return try FfiConverterTypePsnTokenStore.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePsnTokenStore_lower(_ value: PsnTokenStore) -> UInt64 {
+    return FfiConverterTypePsnTokenStore.lower(value)
+}
+
+
+
+
 /**
  * A paired console's keys, for `EngineConfig`. `Debug` never shows them.
  */
@@ -3209,6 +3495,84 @@ public func FfiConverterTypePsnError_lift(_ buf: RustBuffer) throws -> PsnError 
     return FfiConverterTypePsnError.lower(value)
 }
 
+
+public 
+enum PsnStoreError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+    
+    
+    /**
+     * The store could not be read or written. Words for a person, without the blob.
+     */
+    case Failed(reason: String
+    )
+
+    
+
+    
+
+    
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+    
+}
+
+#if compiler(>=6)
+extension PsnStoreError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePsnStoreError: FfiConverterRustBuffer {
+    typealias SwiftType = PsnStoreError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PsnStoreError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .Failed(
+            reason: try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PsnStoreError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case let .Failed(reason):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(reason, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePsnStoreError_lift(_ buf: RustBuffer) throws -> PsnStoreError {
+    return try FfiConverterTypePsnStoreError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePsnStoreError_lower(_ value: PsnStoreError) -> RustBuffer {
+    return FfiConverterTypePsnStoreError.lower(value)
+}
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -3609,6 +3973,17 @@ public func psnConsoles()throws  -> [PsnLinkedConsole]  {
 })
 }
 /**
+ * Gives the sign-in a home where there is no Keychain. Call once at app start, before
+ * `psn_sign_in`; later calls are ignored. Apple apps don't call it: the Keychain is used.
+ */
+public func psnUseTokenStore(store: PsnTokenStore)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_psn_use_token_store(
+        FfiConverterTypePsnTokenStore_lower(store),uniffiCallStatus
+    )
+}
+}
+/**
  * For the app's quit, after it has stopped its streams: waits until every PSN session of this
  * process has been left, `timeout_ms` at most. A session that is not left stays open on
  * Sony's side until PSN times it out. True when none is left open.
@@ -3667,6 +4042,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_rp_ffi_checksum_func_psn_consoles() != 11435) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_rp_ffi_checksum_func_psn_use_token_store() != 47812) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_rp_ffi_checksum_func_psn_wait_left() != 54487) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -3712,6 +4090,15 @@ private let initializationResult: InitializationResult = {
     if (uniffi_rp_ffi_checksum_method_enginestream_submit_passcode() != 65161) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_rp_ffi_checksum_method_psntokenstore_load() != 26820) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_method_psntokenstore_save() != 55424) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_method_psntokenstore_clear() != 21506) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_rp_ffi_checksum_constructor_enginestream_start() != 52213) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -3720,6 +4107,7 @@ private let initializationResult: InitializationResult = {
     }
 
     uniffiCallbackInitEngineEvents()
+    uniffiCallbackInitPsnTokenStore()
     return InitializationResult.ok
 }()
 

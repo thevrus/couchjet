@@ -16,6 +16,7 @@ mod store;
 pub use account::{Account, SignedIn};
 pub use devices::PsnConsole;
 pub use remote::{Punched, RegistSecret, Remote};
+pub use store::TokenStore;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
@@ -67,7 +68,7 @@ impl std::fmt::Display for Error {
             Error::BadResponse(what) => write!(f, "unexpected PSN response: {what}"),
             Error::NotSignedIn => write!(f, "not signed in to PSN"),
             Error::SignInExpired => write!(f, "the PSN sign-in has expired; sign in again"),
-            Error::Store(e) => write!(f, "Keychain: {e}"),
+            Error::Store(e) => write!(f, "token store: {e}"),
             Error::Remote(why) => f.write_str(why),
             Error::At(step, e) => write!(f, "{step}: {e}"),
         }

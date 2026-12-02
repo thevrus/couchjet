@@ -952,7 +952,7 @@ fn stream(
         }
     }
     let probe = cx.probe.result();
-    let net = probe.unwrap_or_else(SenkushaResult::fallback);
+    let net = probe.unwrap_or_else(|| if cx.remote.is_some() { remote::unmeasured() } else { SenkushaResult::fallback() });
     // The launch spec takes mtu_in; BIG uses min(in, out).
     let path_mtu = net.mtu_in.min(net.mtu_out);
     let handshake_key: [u8; 16] = random()?;

@@ -41,7 +41,7 @@ pub struct PsnAccount {
 #[uniffi::export]
 pub fn psn_sign_in(redirect: String) -> Result<PsnAccount, PairingError> {
     let code = rp_psn::extract_code(&redirect).map_err(sign_in)?;
-    let (who, kept) = rp_psn::Account::keychain().sign_in_as(&code).map_err(sign_in)?;
+    let (who, kept) = crate::remote::account().sign_in_as(&code).map_err(sign_in)?;
     Ok(PsnAccount { account_id: who.account_id, online_id: who.online_id, kept })
 }
 

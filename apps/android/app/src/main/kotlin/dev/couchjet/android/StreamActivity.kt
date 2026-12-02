@@ -75,6 +75,7 @@ import uniffi.rp_ffi.EngineConfig
 import uniffi.rp_ffi.EngineEvent
 import uniffi.rp_ffi.EngineEvents
 import uniffi.rp_ffi.EngineFailure
+import uniffi.rp_ffi.EngineRemoteConfig
 import uniffi.rp_ffi.EngineStream
 import uniffi.rp_ffi.FfiException
 import uniffi.rp_ffi.consoleKeys
@@ -105,9 +106,14 @@ class StreamActivity : ComponentActivity() {
     private var holder: SurfaceHolder? = null
     private var retry: () -> Unit = {}
     private var lastConnecting = Phase.Connecting(waking = false, resting = false)
+    /** Played over the internet: the console's PSN id, from the intent, in memory only. */
+    private var internetId: String? = null
+
+    /** Over the internet, what comes before connecting. */
+    private enum class Reaching { AskingPsn, FindingPath }
 
     private sealed interface Phase {
-        data class Connecting(val waking: Boolean, val resting: Boolean) : Phase
+        data class Connecting(val waking: Boolean, val resting: Boolean, val reaching: Reaching? = null) : Phase
         data object Streaming : Phase
         data object Reconnecting : Phase
         data class Failed(val title: String, val message: String, val canRetry: Boolean = true) : Phase
@@ -247,7 +253,8 @@ class StreamActivity : ComponentActivity() {
         // Debug builds only: shows the controls without starting a stream.
         val preview = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
             intent.getBooleanExtra(EXTRA_PREVIEW, false)
-        val address = intent.getStringExtra(EXTRA_ADDRESS) ?: if (preview) "" else null
+        internetId = intent.getStringExtra(EXTRA_INTERNET_ID)?.takeIf { it.isNotBlank() }
+        val address = intent.getStringExtra(EXTRA_ADDRESS) ?: if (preview || internetId != null) "" else null
         if (address == null) {
             finish()
             return
@@ -256,7 +263,8 @@ class StreamActivity : ComponentActivity() {
         val name = intent.getStringExtra(EXTRA_NAME) ?: "PlayStation"
         consoleName = name
         consoleId = intent.getStringExtra(EXTRA_ID) ?: hostId ?: "manual-$address"
-        resting = intent.getBooleanExtra(EXTRA_RESTING, false)
+        // Over the internet there is no waking from here: PSN asks the console itself.
+        resting = internetId == null && intent.getBooleanExtra(EXTRA_RESTING, false)
         phase = if (preview) Phase.Streaming else Phase.Connecting(waking = resting, resting = resting)
         val keysDir = File(filesDir, "keys").absolutePath
         retry = { holder?.let { startStream(it, address, hostId, name, keysDir) } }
@@ -387,8 +395,10 @@ class StreamActivity : ComponentActivity() {
     private fun startStream(holder: SurfaceHolder, address: String, hostId: String?, name: String, keysDir: String) {
         stopStream()
         stats = StreamStats()
-        val keys = consoleKeys(keysDir, hostId, name)
-        if (keys == null) {
+        val remote = internetId
+        // Over the internet needs no keys of this device's: the console hands them out in the session.
+        val keys = if (remote != null) null else consoleKeys(keysDir, hostId, name)
+        if (remote == null && keys == null) {
             phase = Phase.Failed("Needs setup", "Set up $consoleName first: go back and choose Set Up on its page.", canRetry = false)
             return
         }
@@ -409,16 +419,29 @@ class StreamActivity : ComponentActivity() {
         rumbleOn = settings.haptics
         gamepads.setMap(settings.buttonMap)
         NativeWindow.smootherMotion(settings.smootherMotion)
-        val config = EngineConfig(
-            host = address,
-            registKey = keys.registKey,
-            rpKey = keys.rpKey,
-            height = picture.height.toUInt(),
-            fps = picture.fps.toUInt(),
-            hdr = picture.hdr,
-            microphone = false,
-            highQuality = picture.highQuality,
-        )
+        // The same picture and sound as on the LAN; only how the console is found differs.
+        val remoteConfig = remote?.let {
+            EngineRemoteConfig(
+                consoleId = it,
+                height = picture.height.toUInt(),
+                fps = picture.fps.toUInt(),
+                hdr = picture.hdr,
+                microphone = false,
+                highQuality = picture.highQuality,
+            )
+        }
+        val lanConfig = keys?.let {
+            EngineConfig(
+                host = address,
+                registKey = it.registKey,
+                rpKey = it.rpKey,
+                height = picture.height.toUInt(),
+                fps = picture.fps.toUInt(),
+                hdr = picture.hdr,
+                microphone = false,
+                highQuality = picture.highQuality,
+            )
+        }
         val events = object : EngineEvents {
             // On an engine thread: hand over to the main thread at once.
             override fun onEvent(event: EngineEvent) {
@@ -434,7 +457,9 @@ class StreamActivity : ComponentActivity() {
         passcodeWrong = null
         try {
             // start() owns the window reference from here on, also when it throws.
-            stream = EngineStream.start(config, events, ptr.toULong()).also {
+            val started = if (remoteConfig != null) EngineStream.startRemote(remoteConfig, events, ptr.toULong())
+            else EngineStream.start(lanConfig!!, events, ptr.toULong())
+            stream = started.also {
                 it.setAudioMuted(settings.muted)
                 it.setAudioVolume(settings.volume)
                 // Off: the engine sends haptics as Rumble events (zeroed by rumble()) instead of
@@ -490,8 +515,10 @@ class StreamActivity : ComponentActivity() {
         when (event) {
             EngineEvent.Waking -> phase = Phase.Connecting(waking = true, resting = resting)
             // After Waking, Connecting means the console is up: the screen stops saying "Waking up…".
-            EngineEvent.Connecting -> if ((phase as? Phase.Connecting)?.waking != false) {
-                phase = Phase.Connecting(waking = false, resting = resting)
+            EngineEvent.Connecting -> {
+                // From any other phase (a reconnect, waking, the internet steps), not over itself.
+                val now = phase as? Phase.Connecting
+                if (now == null || now.waking || now.reaching != null) phase = Phase.Connecting(waking = false, resting = resting)
             }
             EngineEvent.Reconnecting -> {
                 phase = Phase.Reconnecting
@@ -515,6 +542,8 @@ class StreamActivity : ComponentActivity() {
                 else phase = Phase.Failed(
                     if (failure == EngineFailure.ConnectionLost) "Connection lost" else "Couldn’t connect",
                     failureMessage(failure),
+                    // Trying again can't work before a new sign-in, which happens in Settings.
+                    canRetry = failure != EngineFailure.SignInNeeded,
                 )
             }
             is EngineEvent.Rumble -> rumble(event.low, event.high)
@@ -522,8 +551,9 @@ class StreamActivity : ComponentActivity() {
             // effects can't reach a DualSense connected to the phone.
             is EngineEvent.Stats -> stats = StreamStats.of(event.stats)
             is EngineEvent.NetCheck, is EngineEvent.Triggers -> {}
-            // Play over the internet; this app only plays on the home network so far.
-            EngineEvent.AskingPsn, EngineEvent.FindingPath -> {}
+            // Over the internet: PSN is asked for the console, then a way to it is found.
+            EngineEvent.AskingPsn -> phase = Phase.Connecting(waking = false, resting = false, reaching = Reaching.AskingPsn)
+            EngineEvent.FindingPath -> phase = Phase.Connecting(waking = false, resting = false, reaching = Reaching.FindingPath)
         }
     }
 
@@ -577,17 +607,28 @@ class StreamActivity : ComponentActivity() {
     private fun steady(level: Float): VibrationEffect =
         VibrationEffect.createWaveform(longArrayOf(1000), intArrayOf((level.coerceIn(0f, 1f) * 255).roundToInt()), 0)
 
-    private fun failureMessage(f: EngineFailure): String = when (f) {
-        EngineFailure.Unreachable -> "Couldn't reach your PlayStation. Check that it is on and on the same network."
-        EngineFailure.CannotWake -> "Couldn't wake your PlayStation. Turn it on and try again."
-        EngineFailure.Busy -> "Your PlayStation is busy with another Remote Play session."
-        EngineFailure.RemotePlayOff -> "Remote Play is off on your PlayStation. Turn it on in its settings."
-        EngineFailure.ConnectionLost -> "The connection to your PlayStation was lost."
-        // Play over the internet; this app only plays on the home network so far.
-        EngineFailure.SignInNeeded -> "Sign in to PlayStation Network again, then try again."
-        is EngineFailure.PsnUnavailable -> "PlayStation Network couldn't start this connection. Check your internet connection and try again in a moment. (Details: ${f.detail})"
-        EngineFailure.NoPath -> "Couldn't find a path to your PlayStation from this network."
-        is EngineFailure.Other -> "Something went wrong: ${f.message}"
+    /** As the Apple app words them; the PSN step and status go to the log only. */
+    private fun failureMessage(f: EngineFailure): String {
+        val name = consoleName
+        val overInternet = internetId != null
+        return when (f) {
+            EngineFailure.Unreachable ->
+                if (overInternet) "$name isn’t answering. Make sure it’s plugged in and connected to the internet, then try again."
+                else "Couldn't reach your PlayStation. Check that it is on and on the same network."
+            EngineFailure.CannotWake -> "Couldn't wake your PlayStation. Turn it on and try again."
+            EngineFailure.Busy -> "Someone else is playing $name remotely. When they stop, try again."
+            EngineFailure.RemotePlayOff -> "Remote Play is turned off on $name. On your PlayStation, go to Settings ›\u00A0System ›\u00A0Remote Play and turn on Enable Remote Play."
+            EngineFailure.ConnectionLost ->
+                if (overInternet) "The connection to $name dropped. Over the internet, a game can’t pick up where it left off on its own. Try again to get back in."
+                else "The connection to your PlayStation was lost."
+            EngineFailure.SignInNeeded -> "Your PlayStation Network sign-in has run out. Sign in again in Settings, then try again."
+            is EngineFailure.PsnUnavailable -> {
+                Log.w(TAG, "PSN refused: ${f.detail}")
+                "PlayStation Network couldn’t start this connection. Check your internet connection and try again in a moment."
+            }
+            EngineFailure.NoPath -> "Couldn’t find a path to $name from this network. Some networks, like hotel or office Wi-Fi, don’t let games through. Try another network or your phone’s hotspot."
+            is EngineFailure.Other -> "Something went wrong: ${f.message}"
+        }
     }
 
     @Composable
@@ -676,7 +717,12 @@ class StreamActivity : ComponentActivity() {
             ) {
                 Text(consoleName, style = Type.screen, color = Tone.primary, maxLines = 1)
                 Text(
-                    if (state.waking) "Waking up…" else "Connecting…",
+                    when {
+                        state.waking -> "Waking up…"
+                        state.reaching == Reaching.AskingPsn -> "Asking PlayStation Network…"
+                        state.reaching == Reaching.FindingPath -> "Finding a path…"
+                        else -> "Connecting…"
+                    },
                     style = Type.status, color = Tone.secondary, modifier = Modifier.padding(top = 4.dp),
                 )
                 CircularProgressIndicator(Modifier.padding(top = 24.dp).size(20.dp), color = Tone.primary, strokeWidth = 2.dp)
@@ -742,6 +788,8 @@ class StreamActivity : ComponentActivity() {
         const val EXTRA_ADDRESS = "address"
         const val EXTRA_HOST_ID = "hostId"
         const val EXTRA_NAME = "name"
+        /** The console's PSN id, for play over the internet. Never saved or logged. */
+        const val EXTRA_INTERNET_ID = "internetId"
         const val EXTRA_PREVIEW = "preview"
         private const val IDLE_MS = 5 * 60_000L
         private const val END_SHOWN_MS = 3_000L

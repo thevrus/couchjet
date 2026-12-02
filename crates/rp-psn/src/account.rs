@@ -108,7 +108,7 @@ fn unix_now() -> u64 {
 }
 
 /// The signed-in PSN account, for play away from home. Sign in once; the sign-in is kept in
-/// the macOS Keychain and renewed as needed until `sign_out` or until Sony ends it.
+/// the Keychain (or the app's own store) and renewed as needed until `sign_out` or until Sony ends it.
 pub struct Account {
     store: Box<dyn TokenStore>,
     http: Box<dyn Transport>,
@@ -118,7 +118,12 @@ pub struct Account {
 impl Account {
     /// The account kept in this Mac's Keychain. Makes no request and reads nothing yet.
     pub fn keychain() -> Account {
-        Account { store: Box::new(Keychain::new()), http: Box::new(Ureq::new()), now: unix_now }
+        Account::with_store(Box::new(Keychain::new()))
+    }
+
+    /// The account kept in a store the app supplies, where there is no Keychain (Android).
+    pub fn with_store(store: Box<dyn TokenStore>) -> Account {
+        Account { store, http: Box::new(Ureq::new()), now: unix_now }
     }
 
     /// Finishes a sign-in with the code from the redirect URL (see `login_url`,

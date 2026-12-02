@@ -95,11 +95,26 @@ object Pairing {
     /** The PSN name shown as "Signed in as …". */
     fun onlineId(context: Context): String? = prefs(context).getString("onlineId", null)?.takeIf { it.isNotBlank() }
 
-    fun signOut(context: Context) = prefs(context).edit().clear().apply()
+    /** Also drops the kept PSN sign-in: play over the internet stops until the next sign-in. */
+    fun signOut(context: Context) {
+        prefs(context).edit().clear().apply()
+        KeystoreTokenStore(context).forget()
+        accountChanged()
+    }
 
     suspend fun finishSignIn(context: Context, redirect: String) {
+        KeystoreTokenStore(context).reopen()
         val account = withContext(Dispatchers.IO) { psnSignIn(redirect) }
         prefs(context).edit().putString("accountId", account.accountId).putString("onlineId", account.onlineId).apply()
+        accountChanged()
+    }
+
+    /** Bumped on every sign-in and sign-out, so Home asks PlayStation Network for the account's consoles again. */
+    var accountVersion by mutableIntStateOf(0)
+        private set
+
+    private fun accountChanged() {
+        accountVersion++
     }
 
     /** Registers with the console and saves its keys. Takes up to about 10 s. */
@@ -293,7 +308,7 @@ private object DigitsOnly : InputTransformation {
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun SignInDialog(onSignedIn: () -> Unit, close: () -> Unit) {
+fun SignInDialog(onSignedIn: () -> Unit, close: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var finishing by remember { mutableStateOf(false) }

@@ -17,16 +17,22 @@ import java.io.File
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.text.Normalizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.rp_ffi.FoundConsole
+import uniffi.rp_ffi.PsnException
+import uniffi.rp_ffi.PsnLinkedConsole
+import uniffi.rp_ffi.psnConsoles
 import uniffi.rp_ffi.consoleKeys
 import uniffi.rp_ffi.discoverConsoles
 import uniffi.rp_ffi.probeConsole
@@ -43,17 +49,35 @@ data class Console(
     val runningApp: String? = null,
     val isPaired: Boolean = false,
     val isPs5: Boolean = true,
+    /**
+     * The signed-in account's entry for this console, when it has one. Set by the library after
+     * each search, never saved: its id names the console to PSN, so it stays in memory only.
+     */
+    val internet: PsnLinkedConsole? = null,
 ) {
+    /** Known only from the account: it has never answered on a network this device was on. */
+    val isInternetOnly: Boolean get() = id.startsWith(INTERNET_PREFIX)
+
+    /** It didn't answer on this network and the account can reach it: Play goes through PSN. */
+    val playsOverInternet: Boolean get() = internet != null && state == ConsoleState.Unreachable
+
+    /** The account says Remote Play is off on it: nothing plays until it is turned on at the console. */
+    val remotePlayIsOff: Boolean get() = playsOverInternet && internet?.remotePlay == false
+
     val mood: Mood
         get() = when (state) {
             ConsoleState.Ready -> Mood.Standby
             ConsoleState.Resting -> Mood.Rest
-            ConsoleState.Unreachable -> Mood.Offline
+            ConsoleState.Unreachable -> if (playsOverInternet) Mood.Standby else Mood.Offline
         }
 
     val statusLine: String
         get() = when (state) {
-            ConsoleState.Unreachable -> "Offline"
+            ConsoleState.Unreachable -> when {
+                remotePlayIsOff -> "Remote Play is off"
+                playsOverInternet -> "Over the internet"
+                else -> "Offline"
+            }
             ConsoleState.Resting -> if (isPaired) "Asleep" else "Asleep · Needs setup"
             ConsoleState.Ready -> when {
                 !isPaired -> "Needs setup"
@@ -61,7 +85,32 @@ data class Console(
                 else -> "Ready to play"
             }
         }
+
+    companion object {
+        const val INTERNET_PREFIX = "psn-"
+
+        /**
+         * The id of a console known only from the account. It may be kept (the last selection),
+         * so it is a digest of the account's id for the console, not that id itself.
+         */
+        fun internetOnlyId(internetId: String): String =
+            INTERNET_PREFIX + MessageDigest.getInstance("SHA-256").digest(internetId.toByteArray())
+                .take(8).joinToString("") { "%02x".format(it) }
+
+        /**
+         * Console names compare without case, accents or the curly apostrophe: the PlayStation's
+         * "Ann’s PS5" and a typed "Ann's PS5" are one name.
+         */
+        fun sameName(a: String, b: String): Boolean {
+            fun plain(s: String) = Normalizer.normalize(s.replace('\u2019', '\''), Normalizer.Form.NFD)
+                .replace(Regex("\\p{Mn}+"), "")
+            return plain(a).equals(plain(b), ignoreCase = true)
+        }
+    }
 }
+
+/** What the app knows of the PSN sign-in, from the last time PSN was asked. */
+enum class PsnAccount { Unknown, SignedIn, SignedOut }
 
 /**
  * The consoles this phone knows, as on the Mac: kept between launches (only what shows a
@@ -80,6 +129,15 @@ class Library(private val context: Context) {
     var hasScanned by mutableStateOf(false)
         private set
     var problem by mutableStateOf<String?>(null)
+
+    /** The signed-in account's consoles, from the last answer PSN gave. In memory only. */
+    private var linked: List<PsnLinkedConsole> = emptyList()
+    var account by mutableStateOf(PsnAccount.Unknown)
+        private set
+    /** Account consoles taken off the list, until the next sign-in. */
+    private val hiddenInternet = mutableSetOf<String>()
+    private var signInOfferDismissed by mutableStateOf(false)
+    private var accountAskedAt = 0L
 
     /**
      * First launch, nothing known yet: Home opens on a page that says what the console needs
@@ -128,6 +186,12 @@ class Library(private val context: Context) {
             if (!offNetwork || consoles.isNotEmpty()) {
                 scan()
                 asked++
+            } else {
+                // Away from any network a console could answer on: only the account's consoles
+                // can play, and with nothing here to wait for, they are listed at once.
+                refreshAccount()
+                hasScanned = true
+                route()
             }
             delay(
                 when {
@@ -146,19 +210,78 @@ class Library(private val context: Context) {
 
     fun console(id: String?): Console? = consoles.firstOrNull { it.id == id }
 
+    /**
+     * A set-up console doesn't answer and no sign-in is kept: signing in would let it play over
+     * the internet. Offered once the search is done, until dismissed.
+     */
+    fun offersSignIn(c: Console): Boolean =
+        account == PsnAccount.SignedOut && !signInOfferDismissed && hasScanned && !isScanning &&
+            c.isPaired && c.state == ConsoleState.Unreachable
+
+    fun dismissSignInOffer() {
+        signInOfferDismissed = true
+    }
+
+    /**
+     * A sign-in or sign-out just happened: a fresh sign-in offers the account's consoles again,
+     * a sign-out ends play over the internet at once.
+     */
+    suspend fun accountChanged() {
+        hiddenInternet.clear()
+        signInOfferDismissed = false
+        if (Pairing.accountId(context) == null) {
+            linked = emptyList()
+            account = PsnAccount.SignedOut
+            route()
+        } else {
+            refreshAccount(force = true)
+        }
+    }
+
+    /**
+     * Asks PSN for the account's consoles, beside the search on this network. At most once a
+     * minute unless [force]d: the search runs every few seconds, PSN needn't be asked that often.
+     */
+    suspend fun refreshAccount(force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && accountAskedAt != 0L && now - accountAskedAt < ACCOUNT_EVERY_MS) return
+        accountAskedAt = now
+        try {
+            // Signed out here: don't ask, or a refresh could bring the old sign-in back.
+            if (Pairing.accountId(context) == null) throw PsnException.SignInNeeded()
+            linked = withContext(Dispatchers.IO) { psnConsoles() }
+            account = PsnAccount.SignedIn
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: PsnException.SignInNeeded) {
+            linked = emptyList()
+            account = PsnAccount.SignedOut
+        } catch (e: Throwable) {
+            // PSN didn't answer (or the library didn't load): keep what the last answer said.
+            Log.w("Couchjet", "PSN consoles: ${e.javaClass.simpleName}")
+            return
+        }
+        route()
+        save()
+    }
+
     fun statusLine(c: Console): String =
         if (c.state == ConsoleState.Unreachable && !hasScanned) "Checking…" else c.statusLine
 
     /** Last time a stream to this console got its first picture, epoch ms. */
     fun playedAt(c: Console): Long? = prefs.getLong(PLAYED + c.id, 0L).takeIf { it > 0 }
 
-    suspend fun scan() {
+    suspend fun scan(askAccount: Boolean = false) {
         if (isScanning) return
         isScanning = true
         try {
-            val started = SystemClock.elapsedRealtime()
-            val found = search(context)
-            merge(found, SystemClock.elapsedRealtime() - started)
+            coroutineScope {
+                // Beside the search on this network: PSN can take longer, and the list updates when it answers.
+                launch { refreshAccount(force = askAccount) }
+                val started = SystemClock.elapsedRealtime()
+                val found = search(context)
+                merge(found, SystemClock.elapsedRealtime() - started)
+            }
             problem = null
         } catch (e: CancellationException) {
             throw e
@@ -193,7 +316,7 @@ class Library(private val context: Context) {
 
     /** Off the list until added again by address; a search that finds it doesn't bring it back. */
     fun remove(id: String) {
-        setRemoved(id, true)
+        if (id.startsWith(Console.INTERNET_PREFIX)) hiddenInternet.add(id) else setRemoved(id, true)
         consoles.removeAll { it.id == id }
         if (selected == id) consoles.firstOrNull()?.let { select(it.id) } ?: run { selected = null }
         save()
@@ -205,7 +328,7 @@ class Library(private val context: Context) {
         val heardIds = heard.map { it.id }.toSet()
         // Known consoles the broadcast didn't reach (added by address: another subnet, a VPN)
         // are asked directly before they are called offline.
-        val unheard = consoles.filter { it.id !in heardIds }
+        val unheard = consoles.filter { it.id !in heardIds && !it.isInternetOnly }
         val asked = withContext(Dispatchers.IO) {
             coroutineScope {
                 unheard.map { c ->
@@ -220,9 +343,51 @@ class Library(private val context: Context) {
             val c = consoles[i]
             if (c.id !in answered) consoles[i] = c.copy(state = ConsoleState.Unreachable, runningApp = null)
         }
-        if (selected == null || console(selected) == null) consoles.firstOrNull()?.let { select(it.id) }
+        hasScanned = true
+        route()
         save()
         Log.i("Couchjet", "search: ${found.size} answered in $elapsedMs ms")
+    }
+
+    /**
+     * Folds the account into the list. A console has one name on its own network and on the
+     * account, and nothing else ties the two together, so a console here takes the account's way
+     * to it only when that name is one console here and one on the account. Every other account
+     * console with Remote Play on is listed on its own, to be played over the internet. Not before
+     * the first search is done: a console that is about to answer here would read as away.
+     */
+    private fun route() {
+        if (!hasScanned) return
+        val met = consoles.filter { !it.isInternetOnly }
+        // Answering on this network again: whatever was taken off the list under its name is
+        // offered again the next time it is away.
+        for (l in linked) {
+            if (met.any { it.state != ConsoleState.Unreachable && Console.sameName(it.name, l.name) }) {
+                hiddenInternet.remove(Console.internetOnlyId(l.id))
+            }
+        }
+        val mine = mutableMapOf<String, PsnLinkedConsole>()
+        for (l in linked) {
+            val here = met.filter { Console.sameName(it.name, l.name) }
+            val twins = linked.count { Console.sameName(it.name, l.name) }
+            if (here.size == 1 && twins == 1) mine[here[0].id] = l
+        }
+        // Remote Play off on a console listed on its own: only the console can turn it on, so it
+        // shows once it is on.
+        val alone = linked.filter { l ->
+            l.remotePlay && l !in mine.values && Console.internetOnlyId(l.id) !in hiddenInternet
+        }
+        val next = met.map { it.copy(internet = mine[it.id]) } + alone.map { l ->
+            Console(
+                id = Console.internetOnlyId(l.id), hostId = null, name = l.name, address = "",
+                state = ConsoleState.Unreachable, internet = l,
+            )
+        }
+        if (next != consoles.toList()) {
+            consoles.clear()
+            consoles.addAll(next)
+        }
+        if (selected == null || console(selected) == null) consoles.firstOrNull()?.let { select(it.id) } ?: run { selected = null }
     }
 
     private fun fromReply(f: FoundConsole): Console {
@@ -279,7 +444,8 @@ class Library(private val context: Context) {
 
     private fun save() {
         val arr = JSONArray()
-        for (c in consoles) {
+        // Account consoles are listed fresh from PSN on every launch.
+        for (c in consoles.filter { !it.isInternetOnly }) {
             arr.put(JSONObject().put("id", c.id).put("hostId", c.hostId ?: "").put("name", c.name)
                 .put("address", c.address).put("paired", c.isPaired).put("ps5", c.isPs5))
         }
@@ -297,6 +463,7 @@ class Library(private val context: Context) {
         private const val REMOVED = "removed"
         private const val PLAYED = "played."
         private const val WELCOMED = "welcomed"
+        private const val ACCOUNT_EVERY_MS = 60_000L
 
         /** Called by the stream screen when the first picture arrives. */
         fun markPlayed(context: Context, id: String) {

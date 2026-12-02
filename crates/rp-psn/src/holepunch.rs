@@ -355,6 +355,13 @@ impl Probe {
         self.packet(PROBE_REQUEST, &id)
     }
 
+    /// The answer to `datagram` if it is a probe request (the console asking whether we are
+    /// there), seen from `from`.
+    pub fn answer(&self, datagram: &[u8], from: SocketAddrV4) -> Option<[u8; PROBE_SIZE]> {
+        let packet = <&[u8; PROBE_SIZE]>::try_from(datagram).ok()?;
+        (packet[..4] == PROBE_REQUEST.to_be_bytes()).then(|| self.response(packet, from))
+    }
+
     /// The answer to the console's `request`, which came from `from`: its id
     /// echoed, and the session ids mixed with the address it was seen at.
     pub fn response(&self, request: &[u8; PROBE_SIZE], from: SocketAddrV4) -> [u8; PROBE_SIZE] {
@@ -432,22 +439,20 @@ impl Check {
         Ok(self.peers.iter().map(|(to, _)| (*to, request)).collect())
     }
 
-    /// Whether a probe carries both hashed ids, which only the two ends of this session know
-    /// (they travelled over PSN). This is not checked by every client, and it is not known
-    /// which of the two id fields a console fills with its own id, so either order passes.
-    /// A console whose OFFER had no readable id cannot pass.
+    /// Whether a probe carries the console's hashed id, in either id field. Not a secret (our
+    /// own requests carry it in clear), but it keeps random senders out. Requiring both ids
+    /// risked dropping a console behind a NAT that changes its port. A console whose OFFER
+    /// had no readable id cannot pass.
     ///
-    /// TODO(live run): confirm a PS5's probes carry both ids (and in which order), then
-    /// require this of announced addresses too, along with the session ids at 0x44..0x48.
-    fn names_both_parties(&self, packet: &[u8; PROBE_SIZE]) -> bool {
-        let (ours, theirs) = (&self.probe.hashed_id_local, &self.probe.hashed_id_console);
-        let (first, second) = (&packet[0x04..0x18], &packet[0x24..0x38]);
-        *theirs != [0; 20] && ((first == theirs && second == ours) || (first == ours && second == theirs))
+    /// TODO(live run): log which field holds which id on a PS5's probes, then tighten.
+    fn names_console(&self, packet: &[u8; PROBE_SIZE]) -> bool {
+        let theirs = &self.probe.hashed_id_console;
+        *theirs != [0; 20] && (&packet[0x04..0x18] == theirs || &packet[0x24..0x38] == theirs)
     }
 
     /// Handles a datagram from `from`. Returns what to send back and, once the console has
     /// answered our probe, the result. Anything that is not a probe is ignored, and so is a
-    /// probe from an address the console did not announce unless it names both parties.
+    /// probe from an address the console did not announce unless it carries the console's id.
     pub fn receive(&mut self, from: SocketAddrV4, datagram: &[u8]) -> (Vec<Datagram>, Option<Selected>) {
         let Ok(packet) = <&[u8; PROBE_SIZE]>::try_from(datagram) else {
             return (Vec::new(), None);
@@ -461,7 +466,7 @@ impl Check {
             // The console can show up at an address it did not announce (its NAT's choice).
             // Anyone can send to this socket, so such a packet must prove it belongs to this
             // session before it is answered or remembered.
-            None if self.peers.len() - self.announced < EXTRA_CANDIDATES && self.names_both_parties(packet) => {
+            None if self.peers.len() - self.announced < EXTRA_CANDIDATES && self.names_console(packet) => {
                 self.peers.push((from, Candidate::new(CandidateKind::Derived, *from.ip(), from.port())));
                 self.peers.len() - 1
             }
@@ -470,7 +475,7 @@ impl Check {
         if kind == PROBE_REQUEST {
             let mut send = vec![(from, self.probe.response(packet, from))];
             if index >= self.announced {
-                // It has not been probed yet: do soright away.
+                // It has not been probed yet: do so right away.
                 send.push((from, self.probe.request(self.id)));
             }
             return (send, None);
@@ -738,17 +743,27 @@ mod tests {
     }
 
     #[test]
+    fn the_console_id_alone_vouches_for_an_unannounced_address() {
+        let (mut c, _) = check();
+        let mut half = console_request();
+        half[0x24..0x38].fill(0);
+        let stranger = v4([10, 0, 0, 1], 9);
+        assert_eq!(c.receive(stranger, &half).0.len(), 2, "answered and probed back");
+        assert_eq!(c.peers.len(), c.announced + 1);
+    }
+
+    #[test]
     fn strangers_and_non_probes_are_ignored() {
         let (mut c, _) = check();
         let stranger = v4([10, 0, 0, 1], 9);
-        // Probes from an unannounced address that do not name both parties: nothing is sent
-        // back and nothing remembered, whether a request or a "response" with a guessed id.
+        // Probes from an unannounced address without the console's id: nothing is sent back
+        // and nothing remembered, whether a request or a "response" with a guessed id.
         let mut blank = [0u8; 88];
         blank[0] = 0x06;
         assert_eq!(c.receive(stranger, &blank), (vec![], None));
-        let mut half = console_request();
-        half[0x24..0x38].fill(0);
-        assert_eq!(c.receive(stranger, &half), (vec![], None), "only the console's id");
+        let mut ours_only = console_request();
+        ours_only[0x04..0x18].fill(0);
+        assert_eq!(c.receive(stranger, &ours_only), (vec![], None), "our id alone does not vouch");
         assert_eq!(c.receive(stranger, &console_response([1, 2, 3, 4, 5])), (vec![], None));
         assert_eq!(c.peers.len(), c.announced);
         // Either field order is taken (the reference does not say which a console uses).

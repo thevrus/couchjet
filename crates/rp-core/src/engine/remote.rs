@@ -16,12 +16,13 @@
 //! Not yet checked against a console.
 
 use super::{Ctx, Fail, LOGIN_POLL, LoginLimits, attempt, ctrl_login, fatal, other, random};
-use super::probe::Probe;
+use super::probe::{self, Outcome, Probe};
 use crate::rudp_channel::RudpChannel;
 use crate::{Codec, Inner, SessionError, SessionEvent};
 use rp_proto::ctrl::{Ctrl, CtrlConfig, CtrlEvent, msg};
 use rp_proto::regist::{self, PsnSecret, ResponseStatus};
 use rp_proto::rpcrypt::RpCrypt;
+use rp_proto::senkusha::SenkushaResult;
 use rp_proto::session::{self, InitResult};
 use rp_proto::stream::Codec as ProtoCodec;
 use rp_proto::target::Target;
@@ -31,6 +32,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// The MTU told to the console through PSN when the path could not be measured. The LAN
+/// fallback, 1454, is too big for many internet paths (tunnels, PPPoE, mobile); the vendor's
+/// own client config defaults to this.
+const PSN_MTU: u32 = 1400;
+
+/// What the stream assumes of a PSN path that was not measured.
+pub(super) fn unmeasured() -> SenkushaResult {
+    SenkushaResult { mtu_in: PSN_MTU, mtu_out: PSN_MTU, ..SenkushaResult::fallback() }
+}
 /// How long the console has to confirm the switch to the stream connection.
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -108,7 +118,8 @@ impl CtrlIo for RudpChannel {
 /// The whole session: one attempt at the asked size, no reconnect and no quality steps.
 pub(super) fn session(cx: &mut Ctx<'_>) -> Result<(), SessionError> {
     cx.inner.events.push(SessionEvent::Connecting);
-    // Not measured: the stream uses the fallback values.
+    // Measured on the stream socket during `open`; until then (and if that fails) the stream
+    // uses `unmeasured`.
     cx.probe = Probe::Failed;
     let cfg = cx.cfg;
     let level = super::policy::level_at(cfg, cfg.height);
@@ -135,16 +146,29 @@ fn io_fail(what: &str, e: io::Error) -> Fail {
     }
 }
 
+/// What [`open`] gives the stream: the console's target, the session cipher, control and
+/// its channel, and whether the console asked for the passcode.
+pub(super) type Opened = (Target, RpCrypt, Ctrl, RudpChannel, bool);
+
 /// Registration, session request and control login over RUDP, the second hole punch and the
 /// switch to it. The bool: the console asked for the passcode during login.
-pub(super) fn open(cx: &mut Ctx<'_>, codec: ProtoCodec) -> Result<(Target, RpCrypt, Ctrl, RudpChannel, bool), Fail> {
+pub(super) fn open(cx: &mut Ctx<'_>, codec: ProtoCodec) -> Result<Opened, Fail> {
     let mut state = cx.remote.take().ok_or_else(|| fatal("not a PSN session"))?;
     let opened = open_on(cx, &mut state, codec);
     cx.remote = Some(state);
-    opened
+    let (opened, measured) = opened?;
+    if let Some(r) = measured {
+        cx.probe = Probe::Measured(r);
+    }
+    Ok(opened)
 }
 
-fn open_on(cx: &Ctx<'_>, state: &mut State, codec: ProtoCodec) -> Result<(Target, RpCrypt, Ctrl, RudpChannel, bool), Fail> {
+/// [`open`], plus the network probe's result on the stream socket if it measured the path.
+fn open_on(
+    cx: &Ctx<'_>,
+    state: &mut State,
+    codec: ProtoCodec,
+) -> Result<(Opened, Option<SenkushaResult>), Fail> {
     if !std::mem::take(&mut state.fresh) {
         return Err(fatal("the PSN connection was already used"));
     }
@@ -228,26 +252,41 @@ fn open_on(cx: &Ctx<'_>, state: &mut State, codec: ProtoCodec) -> Result<(Target
     }
     channel.ack().map_err(|e| io_fail("ctrl", e))?;
 
-    let (asked, data) = login_punch_switch(&mut ctrl, &mut channel, &mut link.punch_data, cx.inner, cx.v)?;
+    let (asked, data, measured) = login_punch_switch(&mut ctrl, &mut channel, &mut link.punch_data, cx.inner, cx.v)?;
     state.data = Some(data);
-    Ok((target, rpcrypt, ctrl, channel, asked))
+    Ok(((target, rpcrypt, ctrl, channel, asked), measured))
 }
 
-/// Control login with the second hole punched meanwhile, then the switch
-/// to it. Control has to keep being read the whole time, or the console's
-/// messages go unacknowledged. Returns whether the passcode was asked for, and the stream
-/// socket.
+/// Control login with the second hole punched and the network probe run on it meanwhile,
+/// then the switch to it. Control has to keep being read the whole time, or the console's
+/// messages go unacknowledged. Returns whether the passcode was asked for, the stream
+/// socket, and the probe's result if it measured the path.
 fn login_punch_switch(
     ctrl: &mut Ctrl,
     channel: &mut RudpChannel,
     punch: &mut DataPunch,
     inner: &Inner,
     v: bool,
-) -> Result<(bool, UdpSocket), Fail> {
+) -> Result<(bool, UdpSocket, Option<SenkushaResult>), Fail> {
     let stopped = || inner.stop.load(Ordering::SeqCst);
     let give_up = AtomicBool::new(false);
-    let (asked, data) = thread::scope(|scope| {
-        let punching = scope.spawn(|| punch(&give_up));
+    let (tag, rng) = (u32::from_le_bytes(random()?), u64::from_le_bytes(random()?));
+    let (asked, data, measured) = thread::scope(|scope| {
+        let punching = scope.spawn(|| {
+            let sock = punch(&give_up)?;
+            let t = Instant::now();
+            let measured = match probe::run_on(&sock, &inner.stop, &give_up, tag, rng) {
+                Outcome::Measured(r) => {
+                    log!(v, "senkusha on the stream socket: rtt {} us, mtu in {} out {}, {} ms", r.rtt_us, r.mtu_in, r.mtu_out, t.elapsed().as_millis());
+                    Some(r)
+                }
+                Outcome::Failed(e) | Outcome::Aborted(e) => {
+                    log!(v, "senkusha on the stream socket failed ({e}); using defaults");
+                    None
+                }
+            };
+            Ok::<_, String>((sock, measured))
+        });
         let mut login = || {
             let asked = ctrl_login(ctrl, channel, inner, v, LoginLimits::DEFAULT)?;
             while !punching.is_finished() {
@@ -262,7 +301,9 @@ fn login_punch_switch(
         // The scope waits for the punch: on a stop or a failed login, tell it to give up.
         give_up.store(asked.is_err(), Ordering::SeqCst);
         let data = punching.join().map_err(|_| other("the stream hole punch stopped unexpectedly"));
-        Ok::<_, Fail>((asked?, data?.map_err(other)?))
+        let asked = asked?;
+        let (data, measured) = data?.map_err(other)?;
+        Ok::<_, Fail>((asked, data, measured))
     })?;
     log!(v, "stream connection punched");
 
@@ -282,7 +323,7 @@ fn login_punch_switch(
         }
     }
     drain(&data).map_err(|e| other(format!("stream socket: {e}")))?;
-    Ok((asked, data))
+    Ok((asked, data, measured))
 }
 
 /// One round of the control connection: send what is queued, read for up to [`LOGIN_POLL`].
@@ -432,7 +473,7 @@ mod tests {
             flag.store(true, Ordering::SeqCst);
             data.take().ok_or_else(|| "punched twice".to_string())
         });
-        let Ok((asked, sock)) = login_punch_switch(&mut ctrl, &mut channel, &mut punch, &inner(), false) else {
+        let Ok((asked, sock, _)) = login_punch_switch(&mut ctrl, &mut channel, &mut punch, &inner(), false) else {
             panic!("login, punch and switch should succeed");
         };
         assert!(!asked, "no passcode was asked for");

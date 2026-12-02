@@ -393,6 +393,23 @@ fun WifiGlyph(bars: Int, color: Color, offline: Boolean = false) {
     }
 }
 
+/**
+ * The internet, as Apple's "globe": a ring, the equator and one meridian drawn as an ellipse, on
+ * the Wi-Fi fan's stroke so the connection row's two icons weigh the same.
+ */
+@Composable
+fun GlobeGlyph(color: Color) {
+    Canvas(Modifier.size(24.dp)) {
+        val w = size.width
+        val line = Stroke(w * 0.085f, cap = StrokeCap.Round)
+        val r = w * 0.4f
+        val c = Offset(w / 2, w / 2)
+        drawCircle(color, r, c, style = line)
+        drawOval(color, topLeft = Offset(c.x - r * 0.45f, c.y - r), size = Size(r * 0.9f, r * 2), style = line)
+        drawLine(color, Offset(c.x - r, c.y), Offset(c.x + r, c.y), line.width, StrokeCap.Round)
+    }
+}
+
 /** A controller seen from above: body, two grips, a d-pad cross and four face buttons. */
 @Composable
 fun PadGlyph(color: Color, filled: Boolean) {
