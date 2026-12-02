@@ -244,7 +244,7 @@ struct StreamView: View {
         }
         .pipControls(inPiP: inPiP,
                       showing: inPiP && chromeVisible && session.phase == .streaming && !quickMenuOpen,
-                      expand: togglePiP, end: { dismiss() })
+                      expand: togglePiP, minimize: minimizePiP, end: { dismiss() })
         .animation(.smooth(duration: 0.35), value: session.phase)
         .animation(.smooth(duration: 0.3), value: chromeVisible)
         // Opened from a key or the PS button many times a session: a short fade, no travel.
@@ -581,6 +581,14 @@ struct StreamView: View {
         } else if canPiP {
             startPiP(window)
         }
+        #endif
+    }
+
+    /// Into the Dock, still playing: the picture stops drawing while hidden (`isMiniaturized`
+    /// counts as not visible) and the sound plays on. The Dock icon brings it back.
+    private func minimizePiP() {
+        #if os(macOS)
+        window?.miniaturize(nil)
         #endif
     }
 
@@ -950,14 +958,14 @@ extension View {
     /// A no-op on iPad, which has no Picture in Picture yet.
     @ViewBuilder
     fileprivate func pipControls(inPiP: Bool, showing: Bool, expand: @escaping () -> Void,
-                                  end: @escaping () -> Void) -> some View {
+                                  minimize: @escaping () -> Void, end: @escaping () -> Void) -> some View {
         #if os(macOS)
         // The double-click is on the picture only, under the buttons.
         simultaneousGesture(TapGesture(count: 2).onEnded(expand), isEnabled: inPiP)
         .overlay {
             if showing {
                 // On the picture's own edges: the hidden title bar still keeps a safe area at the top.
-                PiPControls(expand: expand, end: end)
+                PiPControls(expand: expand, minimize: minimize, end: end)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .ignoresSafeArea()
                     .transition(.opacity)
@@ -995,18 +1003,20 @@ private struct GlassIconButton: View {
 
 #if os(macOS)
 /// Over the game in Picture in Picture, in place of the bar and the window's own buttons:
-/// close in the top-left corner and back to full size in the top-right, as in the system's
-/// own Picture in Picture window.
+/// close in the top-left corner, minimize and back to full size in the top-right, as in the
+/// system's own Picture in Picture window.
 private struct PiPControls: View {
     let expand: () -> Void
+    let minimize: () -> Void
     let end: () -> Void
 
     var body: some View {
-        // One container renders both glass shapes together; they sit too far apart to morph.
+        // One container renders all the glass shapes together.
         GlassEffectContainer {
             HStack {
                 GlassIconButton(title: "Stop Playing", symbol: "xmark", help: "Stop playing (⌘.)", small: true, action: end)
                 Spacer()
+                GlassIconButton(title: "Minimize", symbol: "minus", help: "Minimize (⌘M)", small: true, action: minimize)
                 GlassIconButton(title: "Back to Full Size", symbol: "pip.exit", help: "Back to full size (⌥⌘P)",
                                 small: true, action: expand)
             }

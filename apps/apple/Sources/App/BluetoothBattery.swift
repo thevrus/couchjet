@@ -14,6 +14,8 @@ final class BluetoothBattery: NSObject {
     private static let level = CBUUID(string: "2A19")
     // Created on first use: making the manager is what asks for Bluetooth permission.
     private var central: CBCentralManager?
+    /// The pads of the last poll. CoreBluetooth cancels a connect to a peripheral nobody holds.
+    private var pads: [CBPeripheral] = []
 
     /// Reads every connected pad's charge again; call it on a slow timer.
     func poll() {
@@ -22,7 +24,8 @@ final class BluetoothBattery: NSObject {
             return
         }
         guard central.state == .poweredOn else { return }
-        for p in central.retrieveConnectedPeripherals(withServices: [Self.service]) {
+        pads = central.retrieveConnectedPeripherals(withServices: [Self.service])
+        for p in pads {
             p.delegate = self
             if p.state == .connected {
                 read(p)
@@ -53,15 +56,15 @@ extension BluetoothBattery: @preconcurrency CBCentralManagerDelegate, @preconcur
     }
 
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
-                for s in p.services ?? [] { p.discoverCharacteristics([Self.level], for: s) }
+        for s in p.services ?? [] { p.discoverCharacteristics([Self.level], for: s) }
     }
 
     func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService, error: Error?) {
-                for c in s.characteristics ?? [] { p.readValue(for: c) }
+        for c in s.characteristics ?? [] { p.readValue(for: c) }
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
-                guard let name = p.name, let byte = c.value?.first, byte <= 100 else { return }
+        guard let name = p.name, let byte = c.value?.first, byte <= 100 else { return }
         let level = Float(byte) / 100
         if levels[name] != level {
             levels[name] = level
