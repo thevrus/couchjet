@@ -63,13 +63,16 @@ struct PlayWidget: Widget {
 private enum Palette {
     static let surface = Color(red: 0.075, green: 0.075, blue: 0.08)
     static let blue = Color(red: 0.0, green: 0.44, blue: 0.82)
-    static let secondary = Color.white.opacity(0.62)
+    static func secondary(_ contrast: ColorSchemeContrast) -> Color {
+        contrast == .increased ? .white : .white.opacity(0.62)
+    }
 }
 
 struct PlayWidgetView: View {
     let entry: PlayEntry
     @Environment(\.widgetFamily) private var family
     @Environment(\.widgetRenderingMode) private var renderingMode
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private var name: String { entry.consoleName ?? "PlayStation" }
 
@@ -126,7 +129,7 @@ struct PlayWidgetView: View {
     private var logo: some View {
         Image(systemName: "playstation.logo")
             .font(.title3)
-            .foregroundStyle(Palette.secondary)
+            .foregroundStyle(Palette.secondary(contrast))
     }
 
     /// Full colour: white on PS blue. Tinted or clear: the system tints the fill, so the label

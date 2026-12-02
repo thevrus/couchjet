@@ -420,20 +420,35 @@ private final class EventRelay: EngineEvents, Sendable {
         }
     }
 
+    /// The raw text is for the log and bug reports; the person gets the error's fixed copy.
+    private static func logged(_ what: String, _ raw: String, _ error: EngineError) -> Error {
+        streamLog.error("\(what, privacy: .public): \(raw, privacy: .public)")
+        return error
+    }
+
     static func error(_ f: EngineFailure, _ c: Console, overInternet: Bool) -> Error {
         switch f {
         case .connectionLost where overInternet: EngineError.internetDropped(c.name)
         case .signInNeeded: EngineError.signInNeeded
-        case .psnUnavailable(let detail): EngineError.psnRefused(detail: detail)
+        case .psnUnavailable(let detail):
+            logged("PSN refused", detail, EngineError.psnRefused(detail: detail))
         case .noPath: EngineError.noPath(c.name)
         case .unreachable: EngineError.unreachable(c.name)
         case .cannotWake: EngineError.cannotWake(c.name, c.model)
         case .busy: EngineError.busy(c.name)
         case .remotePlayOff: EngineError.remotePlayOff(c.name, c.model)
         case .connectionLost: EngineError.connectionLost(c.name)
-        case let .other(message): EngineMessage(message: message)
+        // A few of the engine's messages are written for the person and say what to do next
+        // (rp-core engine/remote.rs and policy.rs, rp-ffi remote.rs): those show as they are.
+        case let .other(message) where personFacing.contains(where: message.hasPrefix): EngineMessage(message: message)
+        case let .other(message): logged("Engine failure", message, EngineError.startFailed(c.name))
         }
     }
+
+    private static let personFacing = [
+        "The console asked for its login passcode",
+        "This PlayStation is no longer linked",
+    ]
 }
 
 struct EngineMessage: LocalizedError {

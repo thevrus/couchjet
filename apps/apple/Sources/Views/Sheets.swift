@@ -14,7 +14,12 @@ struct PairingSheet: View {
     @FocusState private var focused: Bool
 
     /// The real engine needs a PSN account ID to pair; the mock doesn't.
-    private var needsSignIn: Bool { !isSignedIn && !(library.engine is MockEngine) }
+    private var needsSignIn: Bool {
+        #if DEBUG
+        if library.engine is MockEngine { return false }
+        #endif
+        return !isSignedIn
+    }
 
     var body: some View {
         Group {
@@ -90,6 +95,7 @@ struct PairingSheet: View {
 private struct CodeField: View {
     @Binding var code: String
     var isDisabled: Bool
+    @ScaledMetric(relativeTo: .title) private var size: CGFloat = 34
 
     var body: some View {
         TextField("0000 0000", text: Binding(
@@ -97,7 +103,7 @@ private struct CodeField: View {
             set: { code = String($0.filter(\.isNumber).prefix(8)) }
         ))
         .textFieldStyle(.plain)
-        .font(.system(size: 34, weight: .semibold, design: .monospaced))
+        .font(.system(size: size, weight: .semibold, design: .monospaced))
         .tracking(4)
         .multilineTextAlignment(.center)
         .padding(.vertical, 12)
@@ -162,6 +168,7 @@ struct PasscodeSheet: View {
 private struct PasscodeField: View {
     @Binding var code: String
     var isDisabled: Bool
+    @ScaledMetric(relativeTo: .title) private var size: CGFloat = 34
 
     var body: some View {
         SecureField("Passcode", text: Binding(
@@ -169,7 +176,7 @@ private struct PasscodeField: View {
             set: { code = String($0.filter { $0.isASCII && $0.isNumber }.prefix(4)) }
         ))
         .textFieldStyle(.plain)
-        .font(.system(size: 34, weight: .semibold, design: .monospaced))
+        .font(.system(size: size, weight: .semibold, design: .monospaced))
         .tracking(8)
         .multilineTextAlignment(.center)
         .padding(.vertical, 12)
@@ -189,11 +196,12 @@ struct AddConsoleSheet: View {
     @State private var isSearching = false
     @State private var error: String?
     @FocusState private var focused: Bool
+    @ScaledMetric(relativeTo: .title2) private var addressSize: CGFloat = 28
 
     var body: some View {
         FormSheet(
-            title: "Add a PlayStation",
-            instructions: "Type its IP address. On the PlayStation, it's under Settings ›\u{00A0}Network ›\u{00A0}Connection Status.",
+            title: "Add PlayStation",
+            instructions: "Type its IP address. On the PlayStation, it’s under Settings ›\u{00A0}Network ›\u{00A0}Connection Status.",
             message: message, isError: error != nil,
             primaryTitle: "Add", isBusy: isSearching, canSubmit: isValid,
             submit: submit
@@ -204,7 +212,7 @@ struct AddConsoleSheet: View {
                 set: { address = String($0.replacingOccurrences(of: ",", with: ".").filter { $0.isASCII && ($0.isNumber || $0 == ".") }.prefix(15)) }
             ), prompt: Text("192.168.1.30"))
             .textFieldStyle(.plain)
-            .font(.system(size: 28, weight: .semibold, design: .monospaced))
+            .font(.system(size: addressSize, weight: .semibold, design: .monospaced))
             .multilineTextAlignment(.center)
             .padding(.vertical, 12)
             .background(.quinary, in: .rect(cornerRadius: 12))
@@ -318,7 +326,11 @@ private struct FormSheet<Field: View>: View {
             .padding(.top, 14)
         }
         .padding(28)
+        #if os(macOS)
         .frame(width: 440)
+        #else
+        .frame(idealWidth: 440, maxWidth: 440)
+        #endif
         #if os(iOS)
         // The sheet hugs the form instead of a tall, mostly empty iPad sheet.
         .presentationSizing(.fitted)

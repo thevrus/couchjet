@@ -107,7 +107,7 @@ struct StreamView: View {
     private func tellPointerRelease() {
         guard !toldPointer, window?.isKeyWindow == true else { return }
         toldPointer = true
-        toast = Toast(symbol: "computermouse", text: "Press Option and Command together to get the pointer back.")
+        toast = Toast(symbol: "computermouse", text: "Press Option-Command to get the pointer back.")
     }
 
     private func clickedGame() {
@@ -820,7 +820,7 @@ struct StreamView: View {
         guard session.stats.framegenBehind, !toldFramegenBehind, session.phase == .streaming, !quickMenuOpen else { return }
         toldFramegenBehind = true
         toast = Toast(symbol: "gauge.with.dots.needle.33percent",
-                      text: "Smoother motion paused: this \(ThisDevice.name) can’t keep up. It will try again on its own.")
+                      text: "Smoother motion paused. It’ll retry on its own.")
     }
 
     private func revealChrome(for hold: Duration = .seconds(2.5)) {
@@ -866,7 +866,7 @@ private struct ConnectingView: View {
     /// Beat two: the screen opens from the center onto the game.
     @State private var open = false
 
-    private static let light = Color(hex: 0x0070D1).mix(with: .white, by: 0.35)
+    private static let light = Color.playStationBlue.mix(with: .white, by: 0.35)
 
     var body: some View {
         ZStack {
@@ -1043,7 +1043,7 @@ private struct Reconnecting: View {
             }
             .padding(.horizontal, 28)
             .padding(.vertical, 20)
-            .glassEffect(.regular, in: .rect(cornerRadius: 20))
+            .glassEffect(.regular, in: .rect(cornerRadius: 28))
         }
         .ignoresSafeArea()
         .transition(.opacity)
@@ -1219,7 +1219,11 @@ private struct HUD: View {
                     }
                     .font(.body.weight(.semibold))
                     .padding(.horizontal, 16)
+                    #if os(iOS)
+                    .frame(minHeight: 44)
+                    #else
                     .frame(height: 40)
+                    #endif
                     .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
@@ -1240,7 +1244,11 @@ private struct HUD: View {
                     }
                     .font(.body.weight(.semibold))
                     .padding(.horizontal, 14)
+                    #if os(iOS)
+                    .frame(minHeight: 44)
+                    #else
                     .frame(height: 40)
+                    #endif
                     .glassEffect(.regular, in: .capsule)
                     .help(pad.charging ? "\(pad.name) is charging" : "\(pad.name) battery")
                     .accessibilityElement(children: .ignore)

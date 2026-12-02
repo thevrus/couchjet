@@ -135,7 +135,7 @@ private struct Hero: View {
                     .accessibilityLabel("More actions")
                 }
             }
-            .padding(.top, 22)
+            .padding(.top, 24)
 
             if library.offersSignIn(for: console) {
                 SignInOffer()
@@ -148,6 +148,17 @@ private struct Hero: View {
                     .foregroundStyle(.secondary)
                     .padding(.top, 12)
                     .opacity(hint.isEmpty ? 0 : 1)
+                #if os(iOS)
+                // The hint says to search again, and the iPad has no menu bar to do it from.
+                if hintSaysSearchAgain {
+                    Button("Search Again") { Task { await library.scan() } }
+                        .buttonStyle(.borderless)
+                        .font(.callout.weight(.medium))
+                        .padTarget("hint-search", shape: .rect) { Task { await library.scan() } }
+                        .disabled(library.isScanning)
+                        .padding(.top, 4)
+                }
+                #endif
             }
         }
         .padding(.horizontal, Layout.gutter)
@@ -193,7 +204,8 @@ private struct Hero: View {
     private var hint: String {
         if live != nil { return "" }
         if console.remotePlayIsOff {
-            return "On the console, go to Settings ›\u{00A0}System ›\u{00A0}Remote Play and turn on Enable Remote Play. Then search again."
+            let steps = EngineError.remotePlayOff(console.name, console.model).errorDescription ?? ""
+            return "\(steps) Then search again."
         }
         // Over the internet needs no setup, and the status and the connection row already say so.
         if console.playsOverInternet { return "" }
@@ -201,9 +213,18 @@ private struct Hero: View {
         if console.isPaired { return "" }
         // What setup takes, before it starts: the code is on the TV, so the console has to be on.
         return Pairing.accountID == nil
-            ? "One-time setup: sign in to PlayStation Network, then type a code from your TV. After that, it’s one click."
-            : "A one-time step: you’ll type a code from your TV. After that, it’s one click."
+            ? "One-time setup: sign in to PlayStation Network, then type a code from your TV. After that, \(Self.oneStep)."
+            : "A one-time step: you’ll type a code from your TV. After that, \(Self.oneStep)."
     }
+
+    #if os(iOS)
+    private static let oneStep = "you’re one press from playing"
+    #else
+    private static let oneStep = "it’s one click"
+    #endif
+
+    /// The hint ends with "search again" for a console that has Remote Play off, or a VPN hiding it.
+    private var hintSaysSearchAgain: Bool { hint.localizedCaseInsensitiveContains("search again") }
 }
 
 /// Under a set-up console that doesn't answer, when no PlayStation Network sign-in is kept: the
@@ -248,7 +269,7 @@ private struct ActionsSheet: View {
                 if console.isPaired {
                     choice("Set Up Again…", id: "setUp", isDefault: true) { library.pairingTarget = console }
                 }
-                choice("Add Console…", id: "add", isDefault: !console.isPaired) { library.isAddingConsole = true }
+                choice("Add PlayStation…", id: "add", isDefault: !console.isPaired) { library.isAddingConsole = true }
                 choice("Remove from List", id: "remove", role: .destructive) { library.remove(console.id) }
                     .disabled(!library.canRemove(console.id))
                 // Set apart, as in a system action sheet: leaving isn't one of the actions.
@@ -268,7 +289,7 @@ private struct ActionsSheet: View {
         }
         .padding(28)
         #if os(iOS)
-        .frame(width: 400)
+        .frame(idealWidth: 400, maxWidth: 400)
         // The sheet hugs the choices instead of a tall, mostly empty iPad sheet.
         .presentationSizing(.fitted)
         #else

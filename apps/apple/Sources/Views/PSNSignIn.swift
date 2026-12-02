@@ -13,6 +13,8 @@ struct PSNSignInSheet: View {
     @State private var isFinishing = false
     @State private var error: String?
     @State private var attempt = 0
+    /// The web view has finished its first navigation; until then it is blank.
+    @State private var hasLoaded = false
     /// Signed in, but the sign-in couldn't be kept on this device: said before the sheet closes.
     @State private var notKept = false
 
@@ -29,11 +31,14 @@ struct PSNSignInSheet: View {
             .padding(.vertical, 12)
 
             ZStack {
-                SonySignInView(onRedirect: finish) {
+                SonySignInView(onRedirect: finish, onLoaded: { hasLoaded = true }) {
                     error = "Sony’s sign-in page didn’t load. Check your internet connection and try again."
                 }
                     .id(attempt)
                     .opacity(isFinishing || error != nil || notKept ? 0 : 1)
+                if !hasLoaded, !isFinishing, error == nil, !notKept {
+                    ProgressView()
+                }
                 if isFinishing {
                     ProgressView("Finishing sign-in…")
                 } else if notKept {
@@ -58,18 +63,30 @@ struct PSNSignInSheet: View {
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                         Button("Try Again") {
-                            self.error = nil
-                            attempt += 1
+                            retry()
                         }
                         .controlSize(.large)
+                        .keyboardShortcut(.defaultAction)
+                        .padTarget("tryAgain", isDefault: true) { retry() }
                     }
                     .padding(32)
                 }
             }
         }
+        #if os(macOS)
         .frame(width: 480, height: 640)
+        #else
+        // Slide Over and Split View windows are narrower than 480.
+        .frame(minWidth: 0, idealWidth: 480, maxWidth: 480, minHeight: 0, idealHeight: 640, maxHeight: 640)
+        #endif
         // Sony's page takes no pad input, but Circle can still cancel.
         .padFocusScope(.sheet) { dismiss() }
+    }
+
+    private func retry() {
+        error = nil
+        hasLoaded = false
+        attempt += 1
     }
 
     private func close() {
@@ -95,9 +112,12 @@ struct PSNSignInSheet: View {
 
 private struct SonySignInView: PlatformViewWrapper {
     let onRedirect: (String) -> Void
+    let onLoaded: () -> Void
     let onLoadFailed: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onRedirect: onRedirect, onLoadFailed: onLoadFailed) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onRedirect: onRedirect, onLoaded: onLoaded, onLoadFailed: onLoadFailed)
+    }
 
     func make(_ context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -112,12 +132,14 @@ private struct SonySignInView: PlatformViewWrapper {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
         private let onRedirect: (String) -> Void
+        private let onLoaded: () -> Void
         private let onLoadFailed: () -> Void
         private let redirectPrefix = psnRedirectUrl()
         private var done = false
 
-        init(onRedirect: @escaping (String) -> Void, onLoadFailed: @escaping () -> Void) {
+        init(onRedirect: @escaping (String) -> Void, onLoaded: @escaping () -> Void, onLoadFailed: @escaping () -> Void) {
             self.onRedirect = onRedirect
+            self.onLoaded = onLoaded
             self.onLoadFailed = onLoadFailed
         }
 
@@ -146,6 +168,8 @@ private struct SonySignInView: PlatformViewWrapper {
         ) {
             decisionHandler(caught(navigationAction.request.url) ? .cancel : .allow)
         }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onLoaded() }
 
         func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
             if caught(webView.url) { webView.stopLoading() }

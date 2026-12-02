@@ -81,12 +81,27 @@ enum Grain {
 extension View {
     /// The console name on its own page.
     func heroTitle() -> some View {
-        font(.system(size: 44, weight: .bold)).tracking(-0.8)
+        modifier(ScaledTitle(size: 44, tracking: -0.8, style: .largeTitle))
     }
 
     /// The one line that names a full-window state: connecting, failed, nothing found.
     func screenTitle() -> some View {
-        font(.system(size: 32, weight: .bold)).tracking(-0.4)
+        modifier(ScaledTitle(size: 32, tracking: -0.4, style: .title))
+    }
+}
+
+/// A bold title at a fixed design size that still follows Dynamic Type (on the Mac the size stays as is).
+private struct ScaledTitle: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+    let tracking: CGFloat
+
+    init(size: CGFloat, tracking: CGFloat, style: Font.TextStyle) {
+        _size = ScaledMetric(wrappedValue: size, relativeTo: style)
+        self.tracking = tracking
+    }
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: size, weight: .bold)).tracking(tracking)
     }
 }
 

@@ -61,6 +61,9 @@ struct PlayConsoleIntent: AppIntent {
         guard let id = console?.id ?? library.quickPlayTarget?.id else {
             throw PlayError.noChoice
         }
+        if let c = library.console(id), c.remotePlayIsOff, library.liveStream(id) == nil {
+            throw PlayError.remotePlayOff(c.name)
+        }
         guard library.requestPlay(id) else { throw PlayError.notFound }
         return .result()
     }
@@ -69,10 +72,12 @@ struct PlayConsoleIntent: AppIntent {
 private enum PlayError: Error, CustomLocalizedStringResourceConvertible {
     case noChoice
     case notFound
+    case remotePlayOff(String)
 
     var localizedStringResource: LocalizedStringResource {
         switch self {
         case .noChoice: "Choose which PlayStation to play."
+        case .remotePlayOff(let name): "Turn on Remote Play on \(name) first."
         case .notFound: "Couldn’t find that PlayStation. Make sure it’s on and on the same Wi-Fi."
         }
     }

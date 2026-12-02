@@ -64,6 +64,8 @@ struct QuickMenu: View {
                         readout(.timing)
                         readout(.headline)
                     }
+                    // Takes its 360 before the spacer and the key guide; narrower only when the window is.
+                    .layoutPriority(1)
                     Spacer(minLength: 0)
                     #if os(macOS)
                     // Which key is which PS5 button, to match the game's own prompts. Dropped
@@ -147,7 +149,7 @@ struct QuickMenu: View {
                     .accessibilityLabel("Play with keyboard and mouse")
                     .accessibilityValue(keyboardMouse ? "On" : "Off")
                     .help(keyboardMouse
-                          ? "Keys and the mouse play the game. Option and Command give the pointer back."
+                          ? "Keys and the mouse play the game. Option-Command gives the pointer back."
                           : "Turn on to play with keys and the mouse")
                     #endif
                     glassMenu("Picture", symbol: "sparkles.tv") {
@@ -215,7 +217,11 @@ struct QuickMenu: View {
             // Dims with its neighbours when the window isn't active.
             .foregroundStyle(ink.map(AnyShapeStyle.init) ?? AnyShapeStyle(appearsActive ? .primary : .tertiary))
             .padding(.horizontal, 18)
+            #if os(iOS)
+            .frame(minHeight: 44)
+            #else
             .frame(height: 36)
+            #endif
             .contentShape(.capsule)
     }
 
@@ -252,9 +258,11 @@ private struct StreamReadout: View {
     let detail: Detail
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @ScaledMetric(relativeTo: .title) private var headlineSize: CGFloat = 30
 
     /// Brighter than the system's secondary, which washes out over a bright scene.
-    private static let labelInk = Color.white.opacity(0.72)
+    private var labelInk: Color { contrast == .increased ? .white : .white.opacity(0.72) }
     /// The cards sit `inset` inside the panel and round concentrically with it; all text,
     /// carded or not, starts on the same line.
     private static let radius: CGFloat = 28
@@ -291,7 +299,7 @@ private struct StreamReadout: View {
         .monospacedDigit()
         .foregroundStyle(.white)
         .padding(Self.inset)
-        .frame(width: 360, alignment: .leading)
+        .frame(maxWidth: 360, alignment: .leading)
 
         // Glass over the game, solid when the Mac asks for less transparency.
         if reduceTransparency {
@@ -318,7 +326,7 @@ private struct StreamReadout: View {
                         .accessibilityHidden(true)
                 }
                 Text(status)
-                    .foregroundStyle(Self.labelInk)
+                    .foregroundStyle(labelInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .font(.callout)
@@ -331,12 +339,12 @@ private struct StreamReadout: View {
         // One hue in three strengths: the order says which is which, left to right.
         let stages: [(name: String, ms: Double, ink: Color)] = [
             ("Receive", stats.receiveMs, .white),
-            ("Prepare", stats.decodeMs, .white.opacity(0.6)),
-            ("Display", stats.displayMs, .white.opacity(0.32)),
+            ("Prepare", stats.decodeMs, .white.opacity(contrast == .increased ? 0.85 : 0.6)),
+            ("Display", stats.displayMs, .white.opacity(contrast == .increased ? 0.6 : 0.32)),
         ]
         let total = stages.reduce(0) { $0 + $1.ms }
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Time spent on each frame").foregroundStyle(Self.labelInk)
+            Text("Time spent on each frame").foregroundStyle(labelInk)
             GeometryReader { geo in
                 let gap: CGFloat = 2
                 let room = geo.size.width - gap * CGFloat(stages.count - 1)
@@ -358,7 +366,7 @@ private struct StreamReadout: View {
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(spacing: 5) {
                             Circle().fill(stage.ink).frame(width: 7, height: 7)
-                            Text(stage.name).foregroundStyle(Self.labelInk)
+                            Text(stage.name).foregroundStyle(labelInk)
                         }
                         Text(milliseconds(stage.ms)).padding(.leading, 12)
                     }
@@ -418,13 +426,13 @@ private struct StreamReadout: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(label)
                 .font(.callout)
-                .foregroundStyle(Self.labelInk)
+                .foregroundStyle(labelInk)
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(measured ? value : "–")
-                    .font(.system(size: 30, weight: .semibold, design: .rounded))
+                    .font(.system(size: headlineSize, weight: .semibold, design: .rounded))
                 Text(unit)
                     .font(.system(.callout, design: .rounded, weight: .medium))
-                    .foregroundStyle(Self.labelInk)
+                    .foregroundStyle(labelInk)
             }
             .lineLimit(1)
             .minimumScaleFactor(0.7)
@@ -449,6 +457,7 @@ private struct StreamReadout: View {
     private struct LabeledRow<Value: View>: View {
         let label: String
         let value: Value
+        @Environment(\.colorSchemeContrast) private var contrast
 
         init(_ label: String, @ViewBuilder value: () -> Value) {
             self.label = label
@@ -457,7 +466,7 @@ private struct StreamReadout: View {
 
         var body: some View {
             HStack(spacing: 12) {
-                Text(label).foregroundStyle(StreamReadout.labelInk)
+                Text(label).foregroundStyle(contrast == .increased ? Color.white : Color.white.opacity(0.72))
                 value
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -475,8 +484,9 @@ private struct KeyGuide: View {
     let map: ButtonMap
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
-    private static let labelInk = Color.white.opacity(0.72)
+    private var labelInk: Color { contrast == .increased ? .white : .white.opacity(0.72) }
     private static let panelShape = RoundedRectangle(cornerRadius: 28, style: .continuous)
 
     struct Row: Hashable {
@@ -525,7 +535,7 @@ private struct KeyGuide: View {
                     .font(.title2.weight(.semibold))
                 Text("Change them in Settings › Buttons")
                     .font(.subheadline)
-                    .foregroundStyle(Self.labelInk)
+                    .foregroundStyle(labelInk)
             }
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
                 ForEach(Self.rows(for: map), id: \.self) { row in
@@ -538,7 +548,7 @@ private struct KeyGuide: View {
                                 .accessibilityHidden(true)
                             Text(row.button)
                         }
-                        .foregroundStyle(Self.labelInk)
+                        .foregroundStyle(labelInk)
                         Text(row.inputs)
                             .fontWeight(.semibold)
                     }
@@ -548,11 +558,13 @@ private struct KeyGuide: View {
             .font(.callout)
             Text("Option-Command gives the pointer back")
                 .font(.subheadline)
-                .foregroundStyle(Self.labelInk)
+                .foregroundStyle(labelInk)
         }
         .foregroundStyle(.white)
         .lineLimit(1)
-        .padding(28)
+        .padding(.horizontal, 28)
+        .padding(.top, 20)
+        .padding(.bottom, 28)
         .fixedSize()
         // Same glass as the stream figures beside it.
         Group {

@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension ScreenStep {
-    static let power = ScreenStep(symbol: "power", text: "Turn your PlayStation on, or leave it in rest mode.")
+    static let power = ScreenStep(symbol: "power", text: "Turn your PlayStation on, or leave it asleep (rest mode).")
     static let remotePlay = ScreenStep(
         symbol: "gearshape",
         text: "On your PS5, turn on Enable Remote Play in Settings ›\u{00A0}System ›\u{00A0}Remote Play.")
@@ -67,7 +67,7 @@ struct FindingView: View {
             progress: "Still looking…",
             steps: [.power, .remotePlay, .network] + (signedOut ? [.signIn] : []),
             primary: ScreenAction(title: "Search Again") { Task { await library.searchAgain() } },
-            secondary: ScreenAction(title: "Add by IP Address…") { library.isAddingConsole = true },
+            secondary: ScreenAction(title: "Add PlayStation…") { library.isAddingConsole = true },
             tertiary: signedOut ? ScreenAction(title: "Sign In…") { library.isSigningIn = true } : nil,
             note: VPN.notice(vpnOn: VPN.shared.isOn, situation: .searchFoundNothing))
     }

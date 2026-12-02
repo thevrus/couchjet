@@ -242,7 +242,7 @@ enum LANEngineError: LocalizedError {
     case notYet
 
     var errorDescription: String? {
-        "Couchjet can find your PlayStation, but playing isn’t ready yet. It’s still being built."
+        "Couchjet doesn’t have the setup for this PlayStation anymore. Set it up again to play."
     }
 }
 

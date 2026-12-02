@@ -164,7 +164,7 @@ struct TouchLayout: Equatable {
         // The middle of the pad, low and centred: Create, the touchpad, Options, and PS above.
         let mid = size.width / 2
         let row = bottom - 40 * k
-        let spread = min(150 * k, size.width * 0.17)
+        let spread = max(120 * k, min(150 * k, size.width * 0.17))
         put(.touchpad, mid, row, 176 * k, 50 * k)
         put(.create, mid - spread, row, 48 * k)
         put(.options, mid + spread, row, 48 * k)

@@ -160,7 +160,7 @@ private struct Sidebar: View {
     var body: some View {
         @Bindable var library = library
         List(selection: $library.selection) {
-            Section("Consoles") {
+            Section("PlayStations") {
                 // Consoles slide in as discovery finds them, one by one.
                 ForEach(library.consoles) { console in
                     ConsoleRow(console: console)
@@ -200,7 +200,7 @@ private struct Sidebar: View {
             Button {
                 library.isAddingConsole = true
             } label: {
-                Label("Add Console", systemImage: "plus")
+                Label("Add PlayStation…", systemImage: "plus")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.rect)
             }
@@ -277,8 +277,8 @@ struct ConsoleActions: View {
         // Only the list entry; setup stays, and the console comes back if it answers a search.
         Button("Remove from List", role: .destructive) { library.remove(console.id) }
             .disabled(!library.canRemove(console.id))
-        // Reachable here when the sidebar, and its Add Console button, is hidden.
+        // Reachable here when the sidebar, and its Add PlayStation button, is hidden.
         Divider()
-        Button("Add Console…") { library.isAddingConsole = true }
+        Button("Add PlayStation…") { library.isAddingConsole = true }
     }
 }

@@ -14,13 +14,20 @@ struct CouchjetApp: App {
     #endif
 
     init() {
-        // Real consoles by default. COUCHJET_MOCK (any value) swaps in fake data for UI work.
+        // Real consoles by default. COUCHJET_MOCK (any value; debug builds only) swaps in fake data for UI work.
+        #if DEBUG
         let mode = ProcessInfo.processInfo.environment["COUCHJET_MOCK"]
         let mock = mode != nil
+        let engine: any RemotePlayEngine = mock ? MockEngine() : LANEngine()
+        #else
+        let mode: String? = nil
+        let mock = false
+        let engine: any RemotePlayEngine = LANEngine()
+        #endif
         // Fake consoles are never remembered, so they can't show up among the real ones. The
         // mock also stays off the network; `welcome` and `nonetwork` show those two states.
         let library = Library(
-            engine: mock ? MockEngine() : LANEngine(), memory: mock ? nil : .standard,
+            engine: engine, memory: mock ? nil : .standard,
             network: LocalNetworkAccess(isLive: !mock, initiallyDenied: mode == "nonetwork"),
             startsFresh: mode == "welcome")
         let controllers = Controllers()
@@ -97,6 +104,7 @@ struct CouchjetApp: App {
                     .environment(library)
                     .environment(controllers)
                     .preferredColorScheme(.dark)
+                    .frame(minWidth: 320, minHeight: 180)
             }
         }
         .windowStyle(.hiddenTitleBar)
@@ -110,6 +118,7 @@ struct CouchjetApp: App {
                 .environment(library)
                 .environment(controllers)
                 .environment(updater)
+                .preferredColorScheme(.dark)
         }
         .windowResizability(.contentSize)
         #endif
@@ -122,12 +131,12 @@ private struct AppCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("Add Console…") { library.isAddingConsole = true }
+            Button("Add PlayStation…") { library.isAddingConsole = true }
                 .keyboardShortcut("n")
         }
         CommandMenu("Game") { StreamMenu(library: library) }
         CommandGroup(after: .sidebar) {
-            Button("Search for Consoles") { Task { await library.scan() } }
+            Button("Search for PlayStations") { Task { await library.scan() } }
                 .keyboardShortcut("r")
                 .disabled(library.isScanning || library.needsWelcome)
         }
@@ -142,7 +151,12 @@ private struct StreamMenu: View {
         let controls = library.streamControls
         Button("Stop Playing") { controls?.end() }
             .keyboardShortcut(".")
+            #if os(macOS)
+            // ⌘. cancels in the library (a sheet, a search), so it must not end a game behind it.
+            .disabled(controls?.canEnd != true || library.isLibraryFrontmost)
+            #else
             .disabled(controls?.canEnd != true)
+            #endif
         Button("Stop and Turn Off \(controls?.consoleName ?? "Console")") { controls?.endAndRest() }
             .keyboardShortcut(".", modifiers: [.command, .shift])
             .disabled(controls?.canTurnOff != true)

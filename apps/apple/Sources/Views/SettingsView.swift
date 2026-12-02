@@ -436,7 +436,7 @@ private struct AccountPage: View {
                     } else if onlineID == nil {
                         // A sign-in from before the name was kept. Nothing else can fetch it:
                         // the sign-in keeps no token to ask Sony with.
-                        Text("Sign in again once to show your PSN name here.")
+                        Text("Sign in again once to show your PlayStation Network name here.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                         Button("Sign In Again…", action: signIn)
@@ -606,7 +606,7 @@ private struct PicturePage: View {
                 Toggle(isOn: $pictureInPicture) {
                     Text("Picture in Picture")
                     #if os(macOS)
-                    Text("When you switch to another app, the game keeps playing in a small window on top, and your controller still works. ⌥⌘P does it anytime.")
+                    Text("When you switch to another app, the game keeps playing in a small window on top, and your controller still works. Option-Command-P does it anytime.")
                     #else
                     Text("When you go to another app, the game keeps showing in a small window, so you can watch a cutscene or a download. iPadOS doesn’t let the controller play from there. Closing the small window ends the game.")
                     #endif
@@ -771,7 +771,7 @@ private struct KeyboardMouseRows: View {
         Section {
             Toggle(isOn: $enabled) {
                 Text("Play with keyboard and mouse")
-                Text("In a game, the mouse looks around and the pointer hides; with a controller connected, click the game first. Press Option and Command together to get the pointer back. The quick menu (Command-K) turns it on or off mid-game and lists the keys.")
+                Text("In a game, the mouse looks around and the pointer hides; with a controller connected, click the game first. Press Option-Command to get the pointer back. The quick menu (Command-K) turns it on or off mid-game and lists the keys.")
             }
             .padToggle("buttons.keyboardMouse", $enabled)
             Slider(value: speedStep, in: -2...2) {
@@ -997,8 +997,11 @@ enum LinkCheck {
         return "Slow Wi-Fi (\(speed)). Games may look blurry or stutter. \(tip)"
         #else
         // iPadOS doesn't tell apps the Wi-Fi speed or signal, so all it can say is how you're connected.
-        for await path in NWPathMonitor() where path.usesInterfaceType(.wifi) {
-            return "Connected by Wi-Fi. Staying close to your router helps the picture stay sharp."
+        // First path update only, like isWired(): filtering with `where` would wait forever off Wi-Fi.
+        for await path in NWPathMonitor() {
+            return path.usesInterfaceType(.wifi)
+                ? "Connected over Wi-Fi. Staying close to your router helps the picture stay sharp."
+                : "This iPad isn’t connected to Wi-Fi or a cable."
         }
         return "This iPad isn’t connected to Wi-Fi or a cable."
         #endif
@@ -1139,7 +1142,7 @@ private struct ControllerStatus: View {
             return "Turn it on. For a new controller, hold PS + Create until the light flashes, then choose it in Bluetooth settings."
         }
         if pad.charging { return "Charging" }
-        return pad.isDualSense ? "Ready" : "Ready · some features need a DualSense"
+        return pad.isDualSense ? "Ready" : "Ready · Some features need a DualSense"
     }
 }
 

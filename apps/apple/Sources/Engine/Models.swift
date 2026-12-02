@@ -392,6 +392,8 @@ enum EngineError: LocalizedError, Equatable {
     /// Over the internet: PlayStation Network didn't answer, turned the request down or answered
     /// oddly; the detail names the step and status, for a bug report.
     case psnRefused(detail: String)
+    /// The engine failed to start the game for a reason the person can't act on; the raw text goes to the log.
+    case startFailed(String)
     /// Over the internet: the console answered, but this network lets no direct connection through.
     case noPath(String)
     /// Over the internet: the game was up and the connection dropped. The engine can't
@@ -417,7 +419,8 @@ enum EngineError: LocalizedError, Equatable {
             "Remote Play is turned off on \(name). On your PS4, go to Settings ›\u{00A0}Remote Play Connection Settings and turn on Enable Remote Play."
         case .signInNeeded: "Your PlayStation Network sign-in has run out. Sign in again, then try again."
         case .psnUnavailable: "PlayStation Network isn’t answering right now. Check your internet connection and try again in a moment."
-        case .psnRefused(let detail): "PlayStation Network couldn’t start this connection. Check your internet connection and try again in a moment. (Details: \(detail))"
+        case .psnRefused: "PlayStation Network couldn’t start this connection. Check your internet connection and try again in a moment."
+        case .startFailed(let name): "\(name) stopped the game. Try again. If it keeps happening, restart the console."
         case .noPath(let name):
             "Couldn’t find a path to \(name) from this network. Some networks, like hotel or office Wi-Fi, don’t let games through. Try another network or your phone’s hotspot."
         case .localNetworkOff:

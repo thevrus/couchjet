@@ -43,6 +43,7 @@ extension RemotePlayEngine {
     func changePicture(_ id: Console.ID, _ options: StreamOptions) async -> Bool { false }
 }
 
+#if DEBUG
 /// Mock data. `COUCHJET_MOCK` options: `empty` (no consoles, not signed in), `welcome` (the same,
 /// opening on the first-launch page), `nonetwork` (the same, with Local Network turned off),
 /// `late` (the same, until a console that isn't set up answers 12 s after launch), `away` (no consoles
@@ -220,3 +221,4 @@ struct MockEngine: RemotePlayEngine {
         }
     }
 }
+#endif
