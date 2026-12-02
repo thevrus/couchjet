@@ -1740,6 +1740,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-bench"
+version = "0.1.0"
+dependencies = [
+ "rp-core",
+ "rp-proto",
+]
+
+[[package]]
 name = "rp-cli"
 version = "0.1.0"
 dependencies = [

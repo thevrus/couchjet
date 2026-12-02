@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/rp-proto", "crates/rp-cli", "crates/rp-psn", "crates/rp-net", "crates/rp-media", "crates/rp-mic", "crates/rp-ffi", "crates/rp-core", "crates/rp-audio"]
+members = ["crates/rp-proto", "crates/rp-cli", "crates/rp-psn", "crates/rp-net", "crates/rp-media", "crates/rp-mic", "crates/rp-ffi", "crates/rp-core", "crates/rp-audio", "crates/rp-bench"]
 
 [workspace.package]
 edition = "2024"

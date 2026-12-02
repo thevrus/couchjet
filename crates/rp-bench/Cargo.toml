@@ -1,0 +1,11 @@
+[package]
+name = "rp-bench"
+description = "Replays stream recordings through rp-core's media half and reports its counters"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+rp-core = { path = "../rp-core" }
+rp-proto = { path = "../rp-proto" }

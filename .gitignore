@@ -22,3 +22,7 @@ docs/sony-baseline.md
 # scripts/release-mac.sh output
 /build/
 /dist/
+
+# stream recordings (rp play --record): the user's decrypted game video and audio, never committed
+*.rprec
+/recordings/
