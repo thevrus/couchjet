@@ -18,6 +18,8 @@ struct DiagnosticsLog: Sendable {
     static let limit = 1000
 
     struct Session: Sendable, Equatable {
+        /// Names this game: a stopped game's late events must not land in the next one's report.
+        var id = UUID()
         var started: Date
         var model: String
         var firmware: String
@@ -39,25 +41,30 @@ struct DiagnosticsLog: Sendable {
     private(set) var session: Session?
     private(set) var entries: [Entry] = []
 
-    mutating func begin(_ console: Console, options: StreamOptions, overInternet: Bool, at now: Date = .now) {
+    /// Starts a new report and returns its id, which every later call passes back.
+    @discardableResult
+    mutating func begin(_ console: Console, options: StreamOptions, overInternet: Bool, at now: Date = .now) -> UUID {
         let asked = "\(options.resolution)p, \(options.fps) fps, HDR \(options.hdr ? "on" : "off"), "
             + "more bitrate \(options.highQuality ? "on" : "off"), microphone \(options.microphone ? "on" : "off")"
-        session = Session(
+        let session = Session(
             started: now, model: console.model.rawValue, firmware: console.firmware, overInternet: overInternet,
             asked: asked, secrets: [console.name, console.id, console.address, console.internetID ?? ""])
+        self.session = session
         entries = []
+        return session.id
     }
 
-    mutating func note(_ line: String, at now: Date = .now) {
+    mutating func note(_ line: String, for id: UUID, at now: Date = .now) {
+        guard session?.id == id else { return }
         entries.append(Entry(at: now, line: line))
         let oldest = now.addingTimeInterval(-Self.window)
         if let keep = entries.firstIndex(where: { $0.at >= oldest }), keep > 0 { entries.removeFirst(keep) }
         if entries.count > Self.limit { entries.removeFirst(entries.count - Self.limit) }
     }
 
-    mutating func picture(_ summary: String) { session?.picture = summary }
-    mutating func netCheck(_ advice: String) { session?.netCheck = advice }
-    mutating func end(_ how: String) { session?.ending = how }
+    mutating func picture(_ summary: String, for id: UUID) { if session?.id == id { session?.picture = summary } }
+    mutating func netCheck(_ advice: String, for id: UUID) { if session?.id == id { session?.netCheck = advice } }
+    mutating func end(_ how: String, for id: UUID) { if session?.id == id { session?.ending = how } }
 }
 
 /// This device's side of the report, read when the report is made.
@@ -72,8 +79,6 @@ struct DiagnosticsDevice: Sendable, Equatable {
 
 enum DiagnosticsReport {
     static let log = OSAllocatedUnfairLock(initialState: DiagnosticsLog())
-
-    static func note(_ line: String) { log.withLock { $0.note(line) } }
 
     /// The report as plain text, ready to paste into an issue.
     static func text(_ log: DiagnosticsLog, device: DiagnosticsDevice) -> String {
@@ -114,15 +119,18 @@ enum DiagnosticsReport {
     /// from a line. Engine lines shouldn't carry any; this is the second lock on the door.
     static func redact(_ line: String, secrets: [String]) -> String {
         var text = line
-        // Longest first, so a name that contains the address is cut whole.
+        // Longest first, so a name that contains the address is cut whole. Whole words only: a
+        // console named "Net" must not eat `fps_net`.
         for secret in secrets.sorted(by: { $0.count > $1.count }) where secret.count >= 3 {
-            text = text.replacingOccurrences(of: secret, with: "<console>", options: .caseInsensitive)
+            let word = "(?<![A-Za-z0-9_])" + NSRegularExpression.escapedPattern(for: secret) + "(?![A-Za-z0-9_])"
+            text = text.replacingOccurrences(of: word, with: "<console>", options: [.regularExpression, .caseInsensitive])
         }
+        let hex = "[0-9A-Fa-f]{1,4}"
         let patterns = [
             (#"\b\d{1,3}(?:\.\d{1,3}){3}\b"#, "<address>"),
-            (#"\b(?:[0-9A-Fa-f]{1,4}:){3,7}[0-9A-Fa-f]{1,4}\b"#, "<address>"),
-            (#"\b(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?"#, "<address>"),
-            (#"\b[0-9A-Fa-f]{16,}\b"#, "<key>"),
+            // IPv6 and MAC: four or more groups, or any form with "::".
+            ("(?<![0-9A-Za-z:])(?:(?:\(hex):){3,7}\(hex)|(?:\(hex):)*(?:\(hex))?::(?:\(hex):)*(?:\(hex))?)(?![0-9A-Za-z:])", "<address>"),
+            ("(?<![0-9A-Fa-f])[0-9A-Fa-f]{16,}(?![0-9A-Fa-f])", "<key>"),
         ]
         for (pattern, replacement) in patterns {
             text = text.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)

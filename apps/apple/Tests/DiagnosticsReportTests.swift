@@ -8,15 +8,16 @@ struct DiagnosticsReportTests {
         app: "1.0 (7) on Mac", system: "Version 26.1", hardware: "Mac16,1", controllers: ["DualSense"],
         settings: ["stream.quality=auto"])
 
-    private func console() -> Console {
-        Console(id: "0011223344556677", name: "Den PS5", model: .ps5, address: "192.168.1.20", firmware: "10.01",
-                state: .ready, runningApp: nil, isPaired: true, link: nil)
+    private func console(name: String = "Den PS5", address: String = "192.168.1.20") -> Console {
+        Console(id: "ab12cd34", name: name, model: .ps5, address: address, firmware: "10.01",
+                state: .ready, runningApp: nil, isPaired: true, link: nil,
+                internet: InternetConsole(id: "psn-console-77", name: name, remotePlay: true))
     }
 
-    private func began() -> DiagnosticsLog {
+    private func began(_ console: Console? = nil) -> (DiagnosticsLog, UUID) {
         var log = DiagnosticsLog()
-        log.begin(console(), options: StreamOptions(), overInternet: false, at: start)
-        return log
+        let id = log.begin(console ?? self.console(), options: StreamOptions(), overInternet: false, at: start)
+        return (log, id)
     }
 
     @Test func saysSoWhenNothingWasPlayed() {
@@ -27,23 +28,23 @@ struct DiagnosticsReportTests {
     }
 
     @Test func keepsOnlyTheLastMinute() {
-        var log = began()
-        for second in 0..<200 { log.note("line \(second)", at: start.addingTimeInterval(Double(second))) }
+        var (log, id) = began()
+        for second in 0..<200 { log.note("line \(second)", for: id, at: start.addingTimeInterval(Double(second))) }
         #expect(log.entries.first?.line == "line 139")
         #expect(log.entries.last?.line == "line 199")
     }
 
     @Test func neverGrowsPastTheLimit() {
-        var log = began()
-        for n in 0..<(DiagnosticsLog.limit + 50) { log.note("line \(n)", at: start) }
+        var (log, id) = began()
+        for n in 0..<(DiagnosticsLog.limit + 50) { log.note("line \(n)", for: id, at: start) }
         #expect(log.entries.count == DiagnosticsLog.limit)
         #expect(log.entries.last?.line == "line \(DiagnosticsLog.limit + 49)")
     }
 
     @Test func aNewGameReplacesTheLastOne() {
-        var log = began()
-        log.note("old", at: start)
-        log.end("stopped")
+        var (log, id) = began()
+        log.note("old", for: id, at: start)
+        log.end("stopped", for: id)
         log.begin(console(), options: StreamOptions(), overInternet: true, at: start.addingTimeInterval(500))
         #expect(log.entries.isEmpty)
         #expect(log.session?.ending == nil)
@@ -51,17 +52,24 @@ struct DiagnosticsReportTests {
     }
 
     @Test func leavesOutTheConsoleAddressesAndKeys() {
-        var log = began()
-        log.netCheck("Great: wired, 2 ms")
-        log.note("connect to 192.168.1.20 failed", at: start.addingTimeInterval(1))
-        log.note("peer fe80::1c2a:3bff:fe4d:5e6f mac a4:83:e7:12:34:56", at: start.addingTimeInterval(2))
-        log.note("key 00112233445566778899aabbccddeeff for DEN PS5", at: start.addingTimeInterval(3))
-        log.end("other(message: \"host 10.0.0.7:9295 refused\")")
+        var (log, id) = began()
+        log.netCheck("Great: wired, 2 ms", for: id)
+        log.note("connect to 192.168.1.20 failed", for: id, at: start.addingTimeInterval(1))
+        log.note("peer fe80::1c2a:3bff:fe4d:5e6f mac a4:83:e7:12:34:56", for: id, at: start.addingTimeInterval(2))
+        log.note("key 00112233445566778899aabbccddeeff for DEN PS5", for: id, at: start.addingTimeInterval(3))
+        log.end("other(message: \"host 10.0.0.7:9295 refused\")", for: id)
+        log.note("id ab12cd34 psn psn-console-77 key 0x00112233445566778899aabbccddeeff", for: id, at: start.addingTimeInterval(4))
+        log.note("loopback ::1 and fe80::1 answered", for: id, at: start.addingTimeInterval(5))
         let text = DiagnosticsReport.text(log, device: device)
-        for secret in ["192.168.1.20", "10.0.0.7", "fe80", "a4:83", "00112233", "Den PS5", "DEN PS5"] {
+        let secrets = ["192.168.1.20", "10.0.0.7", "fe80", "a4:83", "00112233", "Den PS5", "DEN PS5", "ab12cd34",
+                       "psn-console-77", "::1"]
+        for secret in secrets {
             #expect(!text.contains(secret), "\(secret) is in the report")
         }
         #expect(text.contains("connect to <console> failed"))
+        #expect(text.contains("peer <address> mac <address>"))
+        #expect(text.contains("loopback <address> and <address> answered"))
+        #expect(text.contains("id <console> psn <console> key 0x<key>"))
         #expect(text.contains("Ended: other(message: \"host <address>:9295 refused\")"))
         #expect(text.contains("Connection check: Great: wired, 2 ms"))
     }
@@ -74,11 +82,41 @@ struct DiagnosticsReportTests {
     }
 
     @Test func timesAreSinceTheGameStarted() {
-        var log = began()
-        log.note("connecting", at: start.addingTimeInterval(2.5))
+        var (log, id) = began()
+        log.note("connecting", for: id, at: start.addingTimeInterval(2.5))
         let text = DiagnosticsReport.text(log, device: device)
         #expect(text.contains("    2.5s connecting"))
         #expect(text.contains("Console: PS5, system software 10.01"))
         #expect(text.contains("Ended: still playing"))
+    }
+
+    @Test func aConsoleFoundByNameIsLeftOutToo() {
+        var (log, id) = began(console(address: "ps5-den.local"))
+        log.note("not an IP address: ps5-den.local", for: id, at: start)
+        #expect(DiagnosticsReport.text(log, device: device).contains("not an IP address: <console>"))
+    }
+
+    @Test func aShortConsoleNameDoesNotEatTheStats() {
+        var (log, id) = began(console(name: "Net"))
+        log.note("stats fps_net=60.0 for Net", for: id, at: start)
+        #expect(DiagnosticsReport.text(log, device: device).contains("stats fps_net=60.0 for <console>"))
+    }
+
+    @Test func aStoppedGamesLateEventsStayOutOfTheNextReport() {
+        var (log, old) = began()
+        let new = log.begin(console(), options: StreamOptions(), overInternet: false, at: start.addingTimeInterval(10))
+        log.note("ended: stopped", for: old, at: start.addingTimeInterval(11))
+        log.end("stopped", for: old)
+        log.picture("old picture", for: old)
+        log.netCheck("old check", for: old)
+        #expect(log.entries.isEmpty)
+        #expect(log.session?.ending == nil && log.session?.picture == nil && log.session?.netCheck == nil)
+        log.note("connecting", for: new, at: start.addingTimeInterval(12))
+        #expect(log.entries.map(\.line) == ["connecting"])
+    }
+
+    @Test func rustPathsAndClockTimesSurvive() {
+        let line = "io::Error at 12:30 in rp_core::engine: timed out"
+        #expect(DiagnosticsReport.redact(line, secrets: []) == line)
     }
 }
