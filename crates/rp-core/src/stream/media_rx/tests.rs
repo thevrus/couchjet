@@ -475,7 +475,7 @@ fn h265_after_each_real_drop_only_the_frame_that_uses_the_lost_picture_is_skippe
 }
 
 #[test]
-fn h265_a_dependent_chain_is_skipped_whole_and_asks_for_one_idr_after_150_ms() {
+fn h265_a_dependent_chain_is_skipped_whole_and_asks_for_one_idr() {
     let (mut m, mut io) = (media_h265(false, None), ScriptIo::default());
     let aus = h265_setup(&mut m, &mut io);
     io.take();
@@ -494,10 +494,12 @@ fn h265_a_dependent_chain_is_skipped_whole_and_asks_for_one_idr_after_150_ms() {
     assert_eq!(got.len(), order.len() - chain.len());
     let tail: Vec<u16> = frames[frames.len() - 8..].iter().map(|f| f.0.frame_index).collect();
     assert_eq!(got[got.len() - 8..], tail, "the IDR and what follows it");
-    // The ask goes out once the run has lasted 150 ms: 9 frames after AU 101, not before.
+    // The ask goes out with AU 108, the first picture more than 8 POCs past the last delivered
+    // one (AU 99): from there only an IRAP can pass, so it is asked at once, before the 150 ms
+    // run bound (AU 110).
     let (mut m, mut io) = (media_h265(false, None), ScriptIo::default());
     h265_setup(&mut m, &mut io);
-    let at = first + 9;
+    let at = first + 7;
     assert!(!play(&mut m, &mut io, t0, &frames[..at]).contains(&Ask::Idr));
     assert_eq!(play(&mut m, &mut io, t0 + at as u64 * FRAME_US, &frames[at..at + 1]), [Ask::Idr]);
 }

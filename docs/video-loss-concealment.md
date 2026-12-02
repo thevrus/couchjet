@@ -62,7 +62,8 @@ modification are not parsed). It can hold back a frame that would have decoded c
 
 What holds: while tracking is on, no frame passes unless every short-term picture in its RPS
 used set was delivered, and its POC is one the decoder derives the same way. That rests on one
-frame index per picture and on the first slice's RPS standing for the whole picture (the
+frame index per picture, on a single temporal layer (the console's stream is all TemporalId 0;
+with sub-layers the decoder's prevTid0Pic would differ from the last delivered picture), and on the first slice's RPS standing for the whole picture (the
 standard requires every slice of a picture to carry the same RPS). It does not cover long-term
 references before any loss (not resolved to POCs), or frames that pass while tracking is off
 and no loss was reported, for example a picture lost without a gap in frame indexes.

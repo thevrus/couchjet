@@ -102,10 +102,10 @@ impl RefGate {
         match pic {
             Ok(p) if p.irap => {
                 self.last_poc = Some(p.poc);
-                if p.starts_sequence || self.blind {
-                    // Pictures before it are no reference for anything after it.
-                    (self.len, self.next) = (0, 0);
-                }
+                // Pictures before an IRAP are no reference for the trailing pictures after it, and
+                // a stale entry could match an aliased POC (RASL pictures, which may reference
+                // them, are then skipped: the safe side).
+                (self.len, self.next) = (0, 0);
                 self.blind = false;
                 self.intra(now_us);
                 self.deliver(p.poc);
@@ -131,8 +131,10 @@ impl RefGate {
                 let half = i64::from(p.max_poc_lsb / 2);
                 let decoder_poc_ok = self.last_delivered.is_some_and(|d| p.poc - d > -half && p.poc - d <= half);
                 if !decoder_poc_ok {
+                    // POC only grows while coherent, so nothing but an IRAP can pass from here:
+                    // ask for the IDR at once.
                     self.lost = true;
-                    self.skip(now_us, false);
+                    self.skip(now_us, true);
                     return false;
                 }
                 let refs_here = p.used_st.as_slice().iter().all(|r| self.delivered[..self.len].contains(r));
