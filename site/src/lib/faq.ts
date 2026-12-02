@@ -24,7 +24,7 @@ export const faqItems: FaqItem[] = [
   },
   {
     q: "What is Smoother motion?",
-    a: "Smoother motion adds a new frame between every two the console sends, so a 30 frames-per-second game looks like 60. It adds a little delay, so leave it off for fast competitive games. The <a href=\"/guides/gta-6-60-fps-remote-play\">GTA 6 guide</a> shows what it fixes and what it costs.",
+    a: "Smoother motion adds a new frame between every two the console sends, so a 30 frames-per-second game looks like 60. It adds a little delay, so leave it off for fast competitive games. It works on a Mac or iPad on version 26 that supports Apple's built-in frame interpolation, and is new on Android. It needs a screen at 60 Hz or more and HDR turned off. The switch only appears in Settings when your device can do it. The <a href=\"/guides/gta-6-ps5-60-fps\">GTA 6 guide</a> shows what it fixes and what it costs.",
   },
   {
     q: "Which controllers work?",

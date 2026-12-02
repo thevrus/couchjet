@@ -11,6 +11,7 @@ Rules for the Couchjet website in `site/` (landing page, guides). Each one comes
 - **Use only the `--text-*` size tokens. Caption (14px) is the smallest text; UI is 16px; body is 18px. Never write an arbitrary size such as `text-[1.25rem]`.**
   Why (*inferred*): smaller text was hard to read.
   <!-- 2026-11-30: "decrease letter spacings more, and bump lil font sizes" -->
+  <!-- 2026-12-02: "bump section titles font size lil bit on desktop" (h2 max 3rem to 3.5rem); "for headings decrease lil bit letter spacing and line height" (tracking -0.005em tighter on each heading token, h2 line-height 1.1 to 1.05, display 1.05 to 1.02, h3 1.2 to 1.15) -->
 
 - **Body and lead paragraphs are regular weight. Never bold or semibold a paragraph for emphasis; shorten the copy instead.**
   Why (*inferred*): a bold paragraph competes with its heading.
@@ -22,7 +23,7 @@ Rules for the Couchjet website in `site/` (landing page, guides). Each one comes
   Why: "so easy to read".
   <!-- 2026-11-30: "make thin fonts lil darker so easy to read"; "lil darker"; "make sure other fonts also darker" -->
 
-- **`--color-orange` marks only Couchjet's wins: the "60" in the Play heading, and Couchjet's comparison column (head, checks, tint). Never use blue for that, and never use orange for anything else.**
+- **`--color-orange` marks only Couchjet's wins: Couchjet's comparison column (head, checks, tint). Never use blue for that, and never use orange for anything else.**
   Why (*inferred*): blue reads as PlayStation, so the win needs its own color.
   <!-- 2026-11-30: "60 on your Mac. use orange color here"; "use orange here too"; "make the column tint orange too"; "make sure couchjet looking way more winning" -->
 
@@ -66,8 +67,8 @@ Rules for the Couchjet website in `site/` (landing page, guides). Each one comes
 - **Motion is small and slow enough to be almost unnoticed. Decorative props never move on their own: no entrance, no loop (the Apple Pencil on the iPad frame sits still). A small response to the pointer is allowed (the pencil lifts a hair off its magnets on hover and clicks back).**
   Why: "non distracting".
   <!-- 2026-11-30: "add animation to LP, but keep em minimal non disctracting"; 2026-12-01: "less aggressive tilt, smooth almost unnoticable"; "dont animate apple pencil" (its scroll-in snap); later 2026-12-01: "add small magnetic animation when hover on Apple pencil" -->
-  The footer COUCHJET wordmark stays in ink tones; no colored or animated gradient on it.
-  <!-- 2026-12-02: "can we paint footer couchjet with gta 6 animated gradient"; later 2026-12-02: "undo footer gradient coloring" -->
+  Exception: the "60 on your Mac" line uses `text-sunset`, the GTA 6 sunset as three soft radial lights (not a linear ramp), held still. The footer COUCHJET wordmark stays in ink tones; no colored or animated gradient on it.
+  <!-- 2026-12-02: "can we paint footer couchjet with gta 6 animated gradient"; "60 on your Mac. let's paint this with gta 6 gradient also"; "but make not default linear"; later: "undo footer gradient coloring"; "60 on your Mac. keep gradient here" -->
 
 ## Copy
 

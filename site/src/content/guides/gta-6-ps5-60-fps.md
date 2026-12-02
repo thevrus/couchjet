@@ -2,7 +2,7 @@
 order: 2
 title: "Can you play GTA 6 at 60 fps on PS5? What works in 2026"
 h1: "How to play GTA 6 at 60 fps on PS5"
-description: "GTA 6 has no 60 fps mode on PS5 or PS5 Pro. Why, what makes its 30 fps feel better, and how streaming the PS5 to a Mac can show 60 fps."
+description: "GTA 6 has no 60 fps mode on PS5 or PS5 Pro. Why, what makes its 30 fps feel better, and how streaming it to a Mac, iPad or Android shows 60."
 published: 2026-12-02
 modified: 2026-12-02
 draft: false
@@ -20,7 +20,7 @@ You can't get a real 60 fps out of GTA 6 on a PS5. The game runs at 30 fps on PS
 | PS5 Pro | 30, close to locked | A new console |
 | Tune motion blur | 30, smoother-looking or sharper | A minute in Settings |
 | VRR or 120 Hz on your TV | 30, no change on PS5 | None, and no gain |
-| Stream with Couchjet, Smoother motion on | 60 on screen, game still updates at 30 | About 20 ms more delay, up to 33 ms; M-series Mac |
+| Stream with Couchjet, Smoother motion on | 60 on screen, game still updates at 30 | About 20 ms more delay, up to 33 ms; a supported Mac, iPad or Android |
 
 ## Why GTA 6 has no 60 fps mode on PS5
 
@@ -44,9 +44,19 @@ According to [GTA BOOM's summary of Digital Foundry](https://www.gtaboom.com/dig
 
 ## Option 4: stream the PS5 and draw in-between frames
 
-This is the only way we know to see 60 fps from a PS5 copy of GTA 6. Remote Play sends whatever the console renders, so the stream is 30 fps too. [Couchjet](/) has a setting called **Smoother motion**: your Mac draws a frame halfway between each pair the console sends, so the screen shows 60 pictures a second while the game still updates 30 times a second. Camera pans and driving should look noticeably smoother.
+This is the only way we know to see 60 fps from a PS5 copy of GTA 6. [Couchjet](/) streams at 60 fps, but Remote Play can only send what the console renders, so GTA 6 still arrives at 30. Couchjet's **Smoother motion** setting fills the gap: the device you play on draws a frame halfway between each pair the console sends, so the screen shows 60 pictures a second while the game still updates 30 times a second. Camera pans and driving should look noticeably smoother. Games that already run at 60 are left alone.
 
-The cost is delay. To draw the in-between frame, Couchjet has to wait for the next real one: about 20 ms by Couchjet's Settings, and up to one 30 fps frame (33 ms) until we publish a measured figure. You need an M-series Mac on macOS 26 or later. Couchjet on iPad and Android has the same switch, but we have only tested the Mac. Steps, and where it guesses wrong, are in [How to play GTA 6 at 60 fps on Mac with Remote Play](/guides/gta-6-60-fps-remote-play).
+The cost is delay. To draw the in-between frame, Couchjet has to wait for the next real one: about 20 ms by Couchjet's Settings, and up to one 30 fps frame (33 ms) until we publish a measured figure.
+
+Where it works:
+
+| Device | Smoother motion |
+|---|---|
+| Mac on macOS 26 or later | Yes, where Apple's built-in frame interpolation is supported |
+| iPad on iPadOS 26 or later | Yes, on the same condition |
+| Android phone, tablet or TV | New: Couchjet draws the frames on the GPU itself; not yet tried on a real device |
+
+The switch only shows up in Settings when your device and screen can do it. The screen has to refresh at 60 Hz or more. It also works only on a 1080p picture without HDR, so turn **Brighter colors (HDR)** off; with HDR on, the picture passes through at 30. Steps for the Mac, and where it guesses wrong, are in [How to play GTA 6 at 60 fps on Mac with Remote Play](/guides/gta-6-60-fps-remote-play).
 
 Smoother motion can't fix a bad connection. If the stream stutters before you turn it on, work through the [lag checklist](/guides/ps5-remote-play-lag-checklist) first.
 
@@ -60,7 +70,7 @@ Nothing announced. Rockstar's stated reason is the hardware, not unfinished code
 
 ## What we have and haven't tested
 
-Couchjet's 60 fps stream on Mac dropped no frames in our test run, against one PS5. Smoother motion has passed automated checks but not broad hands-on play, and we have not yet played GTA 6 with it or measured its delay in this game. The console frame rates above are Digital Foundry's, reported second-hand; we did not test PS5 against PS5 Pro ourselves.
+Couchjet's 60 fps stream on Mac dropped no frames in our test run, against one PS5. On Mac and iPad, Smoother motion uses Apple's frame interpolation and has passed automated checks but not broad hands-on play. On Android it compiles and its maths is tested, but it had not run on a device as of November 29. We have not yet played GTA 6 with it or measured its delay in this game. The console frame rates above are Digital Foundry's, reported second-hand; we did not test PS5 against PS5 Pro ourselves.
 
 ## Related
 

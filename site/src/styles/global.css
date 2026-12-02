@@ -24,7 +24,7 @@
   --font-display: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, "Segoe UI", Roboto, sans-serif;
 
   /* One type scale, each step larger than the last: caption 14, ui 16, body 18, lead 18 to 22, h3 24, h2 30 to 48, display 40 to 80.
-     Each size carries its line-height: display 1.05, headings 1.1 to 1.3, reading text 1.5. */
+     Each size carries its line-height: display 1.02, headings 1.05 to 1.3, reading text 1.5. */
   --text-caption: 0.875rem;
   --text-caption--line-height: 1.5;
   --text-ui: 1rem;
@@ -36,16 +36,16 @@
   --text-title: 1.25rem;
   --text-title--line-height: 1.3;
   --text-h3: 1.5rem;
-  --text-h3--line-height: 1.2;
-  --text-h2: clamp(1.875rem, 3.4vw, 3rem);
-  --text-h2--line-height: 1.1;
+  --text-h3--line-height: 1.15;
+  --text-h2: clamp(1.875rem, 3.9vw, 3.5rem);
+  --text-h2--line-height: 1.05;
   --text-display: clamp(2.5rem, 6vw, 5rem);
-  --text-display--line-height: 1.05;
+  --text-display--line-height: 1.02;
   --text-logo: 1.75rem;
   --text-logo--line-height: 1;
-  --tracking-display: -0.04em;
-  --tracking-heading: -0.03em;
-  --tracking-title: -0.015em;
+  --tracking-display: -0.045em;
+  --tracking-heading: -0.035em;
+  --tracking-title: -0.02em;
   --tracking-logo: 0.02em;
 }
 
@@ -56,6 +56,22 @@
   margin-inline: auto;
 }
 @utility band { padding-block: clamp(4rem, 10vh, 7rem); }
+
+/* Type painted with the GTA 6 key art's sunset: three soft lights (peach sun, pink haze, violet sky) over a deep violet, not one flat linear ramp.
+   Held still. Every stop clears 3:1 on white for large text. */
+@utility text-sunset {
+  color: transparent;
+  background:
+    radial-gradient(closest-side, #e8613f, transparent),
+    radial-gradient(closest-side, #c63f95, transparent),
+    radial-gradient(closest-side, #7a4fd0, transparent),
+    #4a33a6;
+  background-size: 120% 220%, 140% 240%, 160% 260%;
+  background-position: 0% 30%, 100% 70%, 50% 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+}
 
 html {
   background: var(--color-paper);

@@ -4,7 +4,7 @@ title: "How to play GTA 6 at 60 fps on Mac with Remote Play"
 h1: "How to play GTA 6 at 60 fps on Mac with Remote Play"
 description: "GTA 6 runs at 30 fps on PS5. Turn on Smoother motion in Couchjet and your Mac draws the frames in between. Steps, the delay it adds, and when to skip it."
 published: 2026-11-30
-modified: 2026-11-30
+modified: 2026-12-02
 draft: false
 ---
 
@@ -16,11 +16,11 @@ GTA 6 runs at 30 fps on PS5, and Remote Play passes that through, so the stream 
 
 1. Set up Remote Play on your Mac with Couchjet. If you haven't, follow [PS5 Remote Play on Mac](/guides/ps5-remote-play-on-mac).
 2. Open Settings and set **Frame rate** to **60 frames a second**. This applies the next time you play.
-3. Turn on **Smoother motion**. If the switch is missing, your Mac or display can't do it. Couchjet needs an M-series Mac.
+3. Turn off **Brighter colors (HDR)**, then turn on **Smoother motion**. It works only on a 1080p picture without HDR. If the switch is missing, your Mac or display can't do it.
 4. Start GTA 6 from the console picker and play. Camera pans and driving should look twice as fluid.
 5. If a fight feels late, open Settings and switch Smoother motion off.
 
-The same switch exists in Couchjet on iPad and Android; we have only described the Mac steps here.
+The same switch exists in Couchjet on iPad, where it works the same way as on the Mac, and on Android, where it is new and has not yet been tried on a real device. These steps are for the Mac.
 
 ## Why GTA 6 looks choppy over Remote Play
 
@@ -46,7 +46,7 @@ It guesses motion. It guesses badly at scene cuts, where no halfway picture exis
 
 ## What you need
 
-An M-series Mac on macOS 26 or later, and a stable link. Sony asks for at least 5 Mbps up and down and recommends 15 Mbps for a better experience ([Sony](https://www.playstation.com/en-us/support/games/playstation-remote-play-on-pc-and-mac/)). If the picture stutters, work through the [lag checklist](/guides/ps5-remote-play-lag-checklist) first: Smoother motion cannot fix a bad network.
+A Mac on macOS 26 or later that supports Apple's built-in frame interpolation, a display that refreshes at 60 Hz or more, HDR turned off, and a stable link. Couchjet only shows the Smoother motion switch when your Mac and display qualify. Apple doesn't publish a list of supported chips, so the switch is the test. Sony asks for at least 5 Mbps up and down and recommends 15 Mbps for a better experience ([Sony](https://www.playstation.com/en-us/support/games/playstation-remote-play-on-pc-and-mac/)). If the picture stutters, work through the [lag checklist](/guides/ps5-remote-play-lag-checklist) first: Smoother motion cannot fix a bad network.
 
 ## What we have and have not tested
 
