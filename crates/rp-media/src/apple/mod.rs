@@ -96,7 +96,8 @@ mod still;
 pub mod window;
 
 use Ordering::{Relaxed, SeqCst};
-use present::Presenter;
+use policy::{Decision, Event};
+use present::{Presenter, Presenting};
 use still::Newest;
 
 /// FourCC of the decoder output for 8-bit streams (`'420v'`, NV12, video range).
@@ -214,6 +215,11 @@ impl VtMetalSink {
         let now = Instant::now();
         let display_link = presenter.as_ref().is_some_and(Presenter::uses_display_link);
         let flight = presenter.as_ref().map(Presenter::flight);
+        // A headless sink has no drawables, but hides all the same.
+        let presenting = presenter.as_ref().map_or_else(
+            || Presenting::new(ledger::DrawableLedger::depth(None, false)),
+            Presenter::presenting,
+        );
         let framegen = (presenter.is_some() && !display_link)
             .then(framegen::FrameGen::new)
             .flatten();
@@ -230,8 +236,7 @@ impl VtMetalSink {
             display_link,
             mailbox: Mutex::new(None),
             present_stop: AtomicBool::new(false),
-            hidden: Mutex::new(Hidden::default()),
-            present_paused: AtomicBool::new(false),
+            presenting,
             newest: Arc::new(Newest::new()),
             framegen,
         });
@@ -348,7 +353,7 @@ impl VtMetalSink {
         // Off screen with Picture in Picture: the system draws the picture from our copy, and
         // our own decoder may not run in the background. Its reference chain breaks here, so it
         // waits for an IDR once the picture is back, asked for only then.
-        let mirror_only = mirrored && shared.present_paused.load(Relaxed);
+        let mirror_only = mirrored && shared.hidden();
         if mirror_only && self.session.take().is_some() {
             self.waiting_idr = true;
         }
@@ -554,21 +559,20 @@ impl VideoSink for VtMetalSink {
 
     fn set_presenting(&mut self, on: bool) {
         let shared = &self.shared;
-        shared.present_paused.store(!on, Relaxed);
-        // The decode callback reads `off` under this lock. The kept frame is shown after the
-        // lock is released: showing can wait for a drawable, and the callback must not queue
-        // behind that. So a newer frame decoded meanwhile may be shown first, and the kept one
-        // covers it for one frame interval. Accepted: it happens once, on becoming visible.
-        // Showing can block this thread (up to 1 s in `nextDrawable`); call it off the main
-        // thread.
-        if on && let Some(flight) = &shared.flight {
-            // Visible again: the layer gets a fresh try.
-            flight.step(shared.us(Instant::now()), policy::Event::Visible);
-        }
+        // The decode callback asks the policy under this lock whether to keep its frame. The
+        // kept frame is shown after the lock is released: showing can wait for a drawable, and
+        // the callback must not queue behind that. So a newer frame decoded meanwhile may be
+        // shown first, and the kept one covers it for one frame interval. Accepted: it happens
+        // once, on becoming visible. Showing can block this thread (up to 1 s in
+        // `nextDrawable`); call it off the main thread.
+        let event = if on { Event::Visible } else { Event::Hidden };
         let kept = {
-            let mut hidden = lock(&shared.hidden);
-            hidden.off = !on;
-            if on { hidden.newest.take() } else { None }
+            let mut presenting = lock(&shared.presenting);
+            let step = presenting.policy.step(shared.us(Instant::now()), event);
+            match step.decision {
+                Decision::ShowKept => presenting.kept.take(),
+                _ => None,
+            }
         };
         if let Some(mut frame) = kept {
             // Shown late on purpose: presented, but kept out of the latency sums.
@@ -595,7 +599,8 @@ impl Drop for VtMetalSink {
             framegen.stop();
         }
         lock(&self.shared.mailbox).take();
-        lock(&self.shared.hidden).newest = None;
+        let kept = lock(&self.shared.presenting).kept.take();
+        drop(kept);
         if let Some(flight) = &self.shared.flight {
             flight.clear();
         }
@@ -627,10 +632,10 @@ struct Shared {
     mailbox: Mutex<Option<Frame>>,
     /// Tells the display-link thread to wind up.
     present_stop: AtomicBool,
-    /// `set_presenting(false)` state.
-    hidden: Mutex<Hidden>,
-    /// Mirror of `hidden.off` for the display-link thread.
-    present_paused: AtomicBool,
+    /// The present policy, which also says whether the sink is hidden (`set_presenting`), and
+    /// the newest frame kept while it is. The presenter's flight shares it; a headless sink has
+    /// its own.
+    presenting: Arc<Mutex<Presenting>>,
     /// The newest decoded frame, hidden or not, for [`VideoSink::last_frame`].
     newest: Arc<Newest>,
     /// Generated frames: while they are asked for, decoded frames go through this thread on
@@ -675,6 +680,11 @@ impl Shared {
         self.counters.decode_errors.fetch_add(1, Relaxed);
         self.decode_failed.store(true, Relaxed);
         self.raise_idr();
+    }
+
+    /// Not presenting: between `set_presenting(false)` and `set_presenting(true)`.
+    fn hidden(&self) -> bool {
+        lock(&self.presenting).policy.snapshot().hidden
     }
 
     /// Hands a decoded frame to whichever present path this sink uses.
@@ -837,13 +847,6 @@ struct FrameTimes {
     ready: u64,
 }
 
-/// What `set_presenting(false)` leaves behind: the flag, and the newest frame decoded since.
-#[derive(Default)]
-struct Hidden {
-    off: bool,
-    newest: Option<Frame>,
-}
-
 /// A decoded frame waiting for the display.
 struct Frame {
     image: CFRetained<CVImageBuffer>,
@@ -969,22 +972,30 @@ unsafe fn decoded(
         times,
         queued: Instant::now(),
     });
-    {
-        // Read under the lock `set_presenting` flips it under, so no frame can be left behind
-        // in `newest` once presenting has resumed.
-        let mut hidden = lock(&shared.hidden);
-        if hidden.off {
-            // Decoded, so later frames still have their references, but not drawn: no drawable
-            // is taken. The newest one is kept for the moment presenting resumes.
-            let passed_over = match frame {
-                Some(frame) => hidden.newest.replace(frame).is_some(),
-                None => true,
-            };
-            if passed_over {
-                counters.skipped_hidden.fetch_add(1, Relaxed);
+    // Asked under the lock `set_presenting` sends `Visible` under, so no frame can be left
+    // kept once presenting has resumed. While hidden the frame is decoded, so later frames
+    // still have their references, but not drawn: no drawable is taken. The newest one is
+    // kept for the moment presenting resumes.
+    let mut frame = frame;
+    let (passed_over, evicted) = {
+        let mut presenting = lock(&shared.presenting);
+        let keepable = frame.is_some();
+        match presenting.policy.step(decoded_us, Event::Decoded { keepable }).decision {
+            Decision::Keep { replaced } => {
+                let evicted = std::mem::replace(&mut presenting.kept, frame.take());
+                debug_assert_eq!(replaced, evicted.is_some(), "the policy tracks the kept frame");
+                (Some(replaced), evicted)
             }
-            return;
+            Decision::PassOver => (Some(true), None),
+            _ => (None, None),
         }
+    };
+    drop(evicted); // released outside the lock
+    if let Some(passed_over) = passed_over {
+        if passed_over {
+            counters.skipped_hidden.fetch_add(1, Relaxed);
+        }
+        return;
     }
     match frame {
         None => Counters::record(

@@ -361,7 +361,7 @@ impl FrameGen {
                         at,
                         now,
                         epoch_ok: self.epoch.load(Relaxed) == epoch,
-                        paused: strong.present_paused.load(Relaxed),
+                        paused: strong.hidden(),
                         stopping: strong.present_stop.load(Relaxed),
                     }
                     .verdict();

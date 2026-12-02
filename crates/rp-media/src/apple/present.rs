@@ -326,12 +326,31 @@ pub(super) struct Presenter {
     on_presented: Option<PresentedBlock>,
 }
 
+/// The present policy and the one frame its adapter keeps while the sink is hidden, under one
+/// lock: a decode callback that finds the sink hidden keeps its frame under the same lock
+/// `Visible` takes it out under, so no frame can be left behind once presenting resumes. A
+/// frame taken out is dropped after the lock is released.
+pub(super) struct Presenting {
+    pub(super) policy: PresentPolicy,
+    pub(super) kept: Option<Frame>,
+}
+
+impl Presenting {
+    pub(super) fn new(depth: usize) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            policy: PresentPolicy::new(depth),
+            kept: None,
+        }))
+    }
+}
+
 /// Tracks drawables between "presented" and "on screen".
 pub(super) struct Flight {
     /// The layer, for taking drawables without the presenter lock.
     layer: Retained<CAMetalLayer>,
-    /// When frames draw, wait or are given up: the drawable ledger and the layer's stuck state.
-    policy: Mutex<PresentPolicy>,
+    /// When frames draw, wait or are given up, and the frame kept while hidden. Shared with
+    /// [`Shared`], which keeps its own for a headless sink.
+    presenting: Arc<Mutex<Presenting>>,
     /// The next [`FrameId`].
     next_id: AtomicU64,
     /// A recovery probe thread is running.
@@ -439,7 +458,7 @@ impl Presenter {
 
         let flight = Arc::new(Flight {
             layer: layer.clone(),
-            policy: Mutex::new(PresentPolicy::new(max_drawables)),
+            presenting: Presenting::new(max_drawables),
             next_id: AtomicU64::new(0),
             decoded_at: Default::default(),
             claimed_at: Default::default(),
@@ -472,6 +491,11 @@ impl Presenter {
             flight,
             on_presented: None,
         })
+    }
+
+    /// The policy's lock, which the sink shares.
+    pub(super) fn presenting(&self) -> Arc<Mutex<Presenting>> {
+        Arc::clone(&self.flight.presenting)
     }
 
     pub(super) fn flight(&self) -> Arc<Flight> {
@@ -828,11 +852,11 @@ impl Flight {
 
     /// Feeds `event`, which happened at `now` (µs since the sink's epoch), to the policy.
     pub(super) fn step(&self, now: Us, event: Event) -> Step {
-        lock(&self.policy).step(now, event)
+        lock(&self.presenting).policy.step(now, event)
     }
 
     pub(super) fn snapshot(&self) -> Snapshot {
-        lock(&self.policy).snapshot()
+        lock(&self.presenting).policy.snapshot()
     }
 
     fn next_id(&self) -> FrameId {
@@ -975,7 +999,12 @@ pub(super) fn on_frame_within(
             false
         }
         // Frame and Poll answer only Draw, Wait or Skip.
-        Decision::Idle | Decision::Wait => false,
+        Decision::Idle
+        | Decision::Wait
+        | Decision::Show
+        | Decision::Keep { .. }
+        | Decision::PassOver
+        | Decision::ShowKept => false,
     }
 }
 
@@ -1384,7 +1413,7 @@ pub(super) fn run_display_link(shared: &Arc<Shared>) {
         // `invalidate` below, on the same thread.
         unsafe { link.addToRunLoop_forMode(&run_loop, mode) };
         while !shared.present_stop.load(Relaxed) {
-            let paused = shared.present_paused.load(Relaxed);
+            let paused = shared.hidden();
             if link.isPaused() != paused {
                 link.setPaused(paused); // hidden: no callbacks, no drawables
             }
@@ -1425,7 +1454,7 @@ mod tests {
     fn flight(drawables: usize) -> Flight {
         Flight {
             layer: CAMetalLayer::new(),
-            policy: Mutex::new(PresentPolicy::new(drawables)),
+            presenting: Presenting::new(drawables),
             next_id: AtomicU64::new(0),
             decoded_at: Default::default(),
             claimed_at: Default::default(),

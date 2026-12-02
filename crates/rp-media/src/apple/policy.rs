@@ -9,6 +9,9 @@
 //! thread: the thread polls ([`Event::Poll`]) until a drawable is free or the frame's own
 //! `hold_us` has passed. Several frames may wait or draw at once (the decode callback, the
 //! frame-generation thread and the caller of `set_presenting` each bring their own).
+//!
+//! It also decides what a decoded frame does while the sink is hidden (`set_presenting(false)`):
+//! the newest is kept for the moment presenting resumes, and any it replaces is passed over.
 
 use core::time::Duration;
 
@@ -34,8 +37,16 @@ pub(super) enum Kind {
 pub(super) enum Event {
     /// New stream parameters: the layer gets a fresh try.
     Configure,
-    /// The sink presents again: the layer gets a fresh try.
+    /// The sink presents again: the layer gets a fresh try, and the frame kept while hidden is
+    /// shown ([`Decision::ShowKept`]).
     Visible,
+    /// The sink stops presenting (`set_presenting(false)`): decoded frames are kept or passed
+    /// over instead of shown. The layer's stuck state and frames already on their way are left
+    /// as they are.
+    Hidden,
+    /// The decoder output a frame, before it goes to any present path. `keepable`: the adapter
+    /// can keep it while hidden (false without a presenter, where there is no image).
+    Decoded { keepable: bool },
     /// A frame wants a drawable. It may wait up to `hold_us` for one and may claim `extra`
     /// drawables beyond the usual limit (see [`DrawableLedger::claim`]).
     Frame {
@@ -74,6 +85,15 @@ pub(super) enum Decision {
     /// The frame is given up for this reason (already [`Skip::GeneratedLate`] for a generated
     /// frame); its claim, if it had one, is given back.
     Skip(Skip),
+    /// A decoded frame goes on to the present path.
+    Show,
+    /// Hidden: keep the decoded frame for [`Event::Visible`]. `replaced`: it takes the place of
+    /// a kept one, which is passed over (`skipped_hidden`).
+    Keep { replaced: bool },
+    /// Hidden, and the decoded frame cannot be kept: passed over (`skipped_hidden`).
+    PassOver,
+    /// Presenting resumed: show the frame kept while hidden.
+    ShowKept,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -87,6 +107,8 @@ pub(super) struct Step {
 /// What the stats and the recovery probe read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Snapshot {
+    /// Not presenting: the display link pauses, frame generation gives due frames up.
+    pub hidden: bool,
     /// Closed by a slow `nextDrawable`: only a shown drawable, a probe or a fresh try re-opens.
     pub slow: bool,
     /// `nextDrawable` calls made by recovery probes (`SinkStats::layer_probes`).
@@ -136,6 +158,10 @@ pub(super) struct PresentPolicy {
     ledger: DrawableLedger,
     gate: Gate,
     pending: Vec<Pending>,
+    /// Between [`Event::Hidden`] and [`Event::Visible`].
+    hidden: bool,
+    /// The adapter keeps a decoded frame for [`Event::Visible`].
+    kept: bool,
     probes: u64,
     recoveries: u64,
 }
@@ -147,6 +173,8 @@ impl PresentPolicy {
             ledger: DrawableLedger::new(depth),
             gate: Gate::Open,
             pending: Vec::with_capacity(PENDING),
+            hidden: false,
+            kept: false,
             probes: 0,
             recoveries: 0,
         }
@@ -154,6 +182,7 @@ impl PresentPolicy {
 
     pub(super) fn snapshot(&self) -> Snapshot {
         Snapshot {
+            hidden: self.hidden,
             slow: self.gate == Gate::Slow,
             probes: self.probes,
             recoveries: self.recoveries,
@@ -163,10 +192,30 @@ impl PresentPolicy {
     pub(super) fn step(&mut self, now: Us, event: Event) -> Step {
         let mut probe = false;
         let decision = match event {
-            Event::Configure | Event::Visible => {
+            Event::Configure => {
                 self.gate = Gate::Open;
                 Decision::Idle
             }
+            Event::Visible => {
+                self.gate = Gate::Open;
+                self.hidden = false;
+                if core::mem::take(&mut self.kept) {
+                    Decision::ShowKept
+                } else {
+                    Decision::Idle
+                }
+            }
+            Event::Hidden => {
+                self.hidden = true;
+                Decision::Idle
+            }
+            Event::Decoded { keepable } => match (self.hidden, keepable) {
+                (false, _) => Decision::Show,
+                (true, false) => Decision::PassOver,
+                (true, true) => Decision::Keep {
+                    replaced: core::mem::replace(&mut self.kept, true),
+                },
+            },
             Event::Frame {
                 id,
                 kind,
@@ -357,6 +406,7 @@ mod tests {
         assert_eq!(
             p.snapshot(),
             Snapshot {
+                hidden: false,
                 slow: false,
                 probes: 2,
                 recoveries: 1
@@ -370,6 +420,7 @@ mod tests {
         assert_eq!(
             p.snapshot(),
             Snapshot {
+                hidden: false,
                 slow: false,
                 probes: 3,
                 recoveries: 1
@@ -526,6 +577,47 @@ mod tests {
     #[should_panic(expected = "Asked for unknown frame")]
     fn asked_for_a_frame_it_does_not_know_is_a_bug() {
         PresentPolicy::new(3).step(0, asked(9, 1, true));
+    }
+
+    fn decoded(p: &mut PresentPolicy) -> Decision {
+        p.step(0, Event::Decoded { keepable: true }).decision
+    }
+
+    #[test]
+    fn hidden_keeps_the_newest_decoded_frame_and_visible_shows_it() {
+        let mut p = PresentPolicy::new(3);
+        assert_eq!(decoded(&mut p), Decision::Show);
+        assert_eq!(p.step(0, Event::Visible).decision, Decision::Idle, "nothing kept");
+        p.step(0, Event::Hidden);
+        assert!(p.snapshot().hidden);
+        assert_eq!(decoded(&mut p), Decision::Keep { replaced: false });
+        assert_eq!(decoded(&mut p), Decision::Keep { replaced: true });
+        assert_eq!(decoded(&mut p), Decision::Keep { replaced: true });
+        p.step(0, Event::Hidden);
+        assert_eq!(decoded(&mut p), Decision::Keep { replaced: true }, "hiding twice keeps it");
+        assert_eq!(p.step(0, Event::Visible).decision, Decision::ShowKept);
+        assert!(!p.snapshot().hidden);
+        assert_eq!(decoded(&mut p), Decision::Show);
+        assert_eq!(p.step(0, Event::Visible).decision, Decision::Idle, "shown once");
+        // Nothing to keep without a presenter: every hidden frame is passed over.
+        p.step(0, Event::Hidden);
+        let headless = Event::Decoded { keepable: false };
+        assert_eq!(p.step(0, headless).decision, Decision::PassOver);
+        assert_eq!(p.step(0, Event::Visible).decision, Decision::Idle);
+    }
+
+    #[test]
+    fn hiding_leaves_the_layer_state_and_frames_in_flight_alone() {
+        let mut p = PresentPolicy::new(3);
+        p.step(0, frame(0));
+        p.step(0, asked(0, 30_000, true)); // slow: closed until shown, probed, or Visible
+        p.step(0, Event::Drawn { id: FrameId(0) });
+        p.step(0, Event::Hidden);
+        assert!(p.snapshot().slow, "still closed, so the probe keeps running");
+        p.step(1, Event::Shown);
+        assert!(!p.snapshot().slow && p.snapshot().hidden, "a late shown re-opens, not unhides");
+        // A frame already on its way while hidden is decided as before.
+        assert_eq!(p.step(2, frame(1)).decision, Decision::Draw);
     }
 
     // ---- traces: today's behaviour, pinned ----
@@ -855,7 +947,11 @@ mod tests {
                     self.out.skips[why as usize] += 1;
                     self.end(t, i);
                 }
-                Decision::Idle => panic!("frame {i} got Idle"),
+                Decision::Idle
+                | Decision::Show
+                | Decision::Keep { .. }
+                | Decision::PassOver
+                | Decision::ShowKept => panic!("frame {i} got {:?}", step.decision),
             }
         }
 
@@ -974,7 +1070,9 @@ mod tests {
 
         fn snapshot(&self) -> Snapshot {
             let slow = self.stuck_until_us == Self::SLOW;
+            // Hidden lived outside the presenter then; the traces never hide.
             Snapshot {
+                hidden: false,
                 slow,
                 probes: self.probes,
                 recoveries: self.recoveries,
@@ -1044,6 +1142,9 @@ mod tests {
                     Decision::Idle
                 }
                 Event::Poll { .. } | Event::Asked { .. } | Event::Refused { .. } => Decision::Idle,
+                Event::Hidden | Event::Decoded { .. } => {
+                    unreachable!("hidden lived outside the presenter then; the traces never hide")
+                }
             };
             Step { decision, probe }
         }
