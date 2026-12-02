@@ -38,7 +38,7 @@ Rules for the Couchjet website in `site/` (landing page, guides). Each one comes
 
 - **Panels that float over the hero (the download menu) are dark liquid glass: backdrop `brightness(0.85)`. Never light frost.**
   Why (*inferred*): white text is hard to read on light glass.
-  <!-- 2026-11-30: "make this liquid glass"; 2026-12-01: "make glass in dropdown menu darker" -->
+  <!-- 2026-11-30: "make this liquid glass"; 2026-12-01: "make glass in dropdown menu darker"; 2026-12-02: "too transparent, make it more blurred/glassier" (blur 40px frost, blur before the refraction filter) -->
 
 - **Icons come from `@lucide/astro`, all in the same outline style. Never hand-draw an icon. Brand marks (the PS logo) are the only inline-SVG exception.**
   Why (*inferred*): hand-drawn icons broke the single style.

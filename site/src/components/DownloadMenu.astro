@@ -1,4 +1,5 @@
 ---
+import { ChevronDown } from "@lucide/astro";
 import { downloads } from "../config";
 const { class: cls = "", align = "right" } = Astro.props;
 ---
@@ -6,16 +7,16 @@ const { class: cls = "", align = "right" } = Astro.props;
 <details class:list={["dl group relative", cls]} data-track="download_menu_open" data-track-on="toggle">
   <summary class="dl-btn relative inline-flex h-11 cursor-pointer list-none items-center gap-2 overflow-hidden rounded-full px-5 text-ui font-semibold text-ink focus-visible:outline-white [&::-webkit-details-marker]:hidden">
     Download for free
-    <svg class="dl-chev" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
+    <ChevronDown class="dl-chev" size={16} stroke-width={2.25} aria-hidden="true" />
   </summary>
   <ul
-    class:list={["absolute z-20 w-52 glass-panel overflow-hidden rounded-2xl p-1.5 text-left", align === "right" ? "top-full right-0 mt-2 origin-top-right" : "top-full left-1/2 mt-2 -translate-x-1/2 origin-top"]}
+    class:list={["absolute z-20 w-max min-w-full glass-panel overflow-hidden rounded-2xl p-1.5 text-left", align === "right" ? "top-full right-0 mt-2 origin-top-right" : "top-full left-1/2 mt-2 -translate-x-1/2 origin-top"]}
   >
     {
       downloads.map((d) => (
         <li>
           {d.url ? (
-            <a href={d.url} data-track="download_click" data-track-platform={d.name} class="flex items-center justify-between rounded-xl px-3.5 py-2.5 text-ui font-medium text-white transition-colors hover:bg-white/12 focus-visible:outline-white">{d.name}</a>
+            <a href={d.url} data-track="download_click" data-track-platform={d.name} class="flex items-center justify-between rounded-xl px-3.5 py-2.5 text-ui font-medium text-white hover:bg-white/12 focus-visible:outline-white">{d.name}</a>
           ) : (
             <span class="flex items-center justify-between rounded-xl px-3.5 py-2.5 text-ui font-medium text-white/80">
               {d.name}
@@ -47,17 +48,19 @@ const { class: cls = "", align = "right" } = Astro.props;
     background: linear-gradient(180deg, rgb(255 255 255 / 0.9), rgb(255 255 255 / 0));
     pointer-events: none;
   }
+  /* Not enough room below (set by the script): the panel opens above the button instead. */
+  .dl.up > ul { top: auto; bottom: 100%; margin-top: 0; margin-bottom: 0.5rem; transform-origin: bottom; }
   /* Hover, press and the chevron are animated in Motion (script below). */
   /* Liquid glass over the hero shader. Fallback (Safari, Firefox): frost only. Where the browser takes an SVG filter in backdrop-filter (Chromium):
-     the backdrop is bent at the rim by the #lg-refract SVG filter with a little chromatic split.
+     the backdrop is frosted first, then bent at the rim by the #lg-refract SVG filter (refracting first lets sharp text through) with a little chromatic split.
      Light comes from the top-left: bright lip on top, a rim stroke that fades along the diagonal, one tight tinted shadow. */
   .glass-panel {
     /* Thick frosted slab: a milky fill that is brighter at the top where the light lands, heavy frost so the hero only shows through as colour. */
     background:
       linear-gradient(180deg, rgb(255 255 255 / 0.12) 0%, rgb(255 255 255 / 0.04) 38%, rgb(255 255 255 / 0.02) 100%),
-      rgb(6 12 30 / 0.55);
-    backdrop-filter: blur(22px) saturate(1.6) brightness(0.85);
-    -webkit-backdrop-filter: blur(22px) saturate(1.6) brightness(0.85);
+      rgb(6 12 30 / 0.68);
+    backdrop-filter: blur(40px) saturate(1.8) brightness(0.85);
+    -webkit-backdrop-filter: blur(40px) saturate(1.8) brightness(0.85);
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / 0.55),
       inset 1px 0 0 rgb(255 140 190 / 0.1),
@@ -68,7 +71,7 @@ const { class: cls = "", align = "right" } = Astro.props;
       0 12px 24px -10px rgb(10 30 90 / 0.45);
   }
   @supports (backdrop-filter: url(#lg-refract)) {
-    .glass-panel { backdrop-filter: url(#lg-refract) blur(16px) saturate(1.6) brightness(0.85); }
+    .glass-panel { backdrop-filter: blur(36px) url(#lg-refract) saturate(1.8) brightness(0.85); }
   }
   /* Gloss: one soft sheet of light across the top lip, fading out before the middle. */
   .glass-panel::after {
@@ -112,9 +115,21 @@ const { class: cls = "", align = "right" } = Astro.props;
     pressable(btn, "translateY(1px) scale(0.985)", "translateY(0px) scale(1)");
     turnOnToggle(d, d.querySelector(".dl-chev"));
     const panel = d.querySelector<HTMLElement>("ul")!;
+    // Open upward when the panel would be clipped by the hero or run into the scroll hint (short screens, phones).
+    const place = () => {
+      d.classList.remove("up");
+      const hero = d.closest(".overflow-hidden") ?? document.documentElement;
+      const hint = document.querySelector(".scroll-hint");
+      const floor = Math.min(hero.getBoundingClientRect().bottom, window.innerHeight, hint?.checkVisibility() ? hint.getBoundingClientRect().top : Infinity) - 8;
+      if (panel.getBoundingClientRect().bottom > floor) d.classList.add("up");
+    };
     d.addEventListener("toggle", () => {
-      if (d.open) go(panel, { opacity: [0, 1], transform: ["scale(0.97)", "scale(1)"] }, { duration: 0.18, ease: ease.ui });
+      if (!d.open) return;
+      place();
+      go(panel, { opacity: [0, 1], transform: ["scale(0.97)", "scale(1)"] }, { duration: 0.18, ease: ease.ui });
     });
+    // A phone turned or a window resized while the menu is open.
+    window.addEventListener("resize", () => d.open && place());
   });
 
   // Close on outside click or Escape.
@@ -124,6 +139,12 @@ const { class: cls = "", align = "right" } = Astro.props;
     });
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") document.querySelectorAll<HTMLDetailsElement>("details.dl[open]").forEach((d) => (d.open = false));
+    if (e.key !== "Escape") return;
+    document.querySelectorAll<HTMLDetailsElement>("details.dl[open]").forEach((d) => {
+      // Keyboard users land back on the button they opened the menu from.
+      const inside = d.contains(document.activeElement);
+      d.open = false;
+      if (inside) d.querySelector("summary")?.focus();
+    });
   });
 </script>
