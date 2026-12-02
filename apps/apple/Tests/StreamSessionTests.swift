@@ -278,6 +278,20 @@ struct InternetPlayTests {
         #expect(await LANEngine.route(for: home, hasKeys: true, overInternet: true) { true } == .thisNetwork)
     }
 
+    /// A Play Over the Internet that no new game window took (one was already open) lapses:
+    /// a later Play goes the usual way.
+    @Test func anUntakenInternetRequestLapses() async {
+        let library = await searched(AccountEngine(found: [home], linked: [atHome]))
+        let here = library.consoles.first { $0.name == "Living Room" }!
+        #expect(library.canPlayOverInternet(here))
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        library.requestPlayOverInternet(here.id, now: t0)
+        #expect(library.takeInternetRequest(here.id, now: t0.addingTimeInterval(1)))
+        #expect(!library.takeInternetRequest(here.id, now: t0.addingTimeInterval(2)), "taken once")
+        library.requestPlayOverInternet(here.id, now: t0)
+        #expect(!library.takeInternetRequest(here.id, now: t0.addingTimeInterval(Library.internetRequestLifetime + 1)))
+    }
+
     /// Names are all that tie a console here to one on the account. Two of a name on either
     /// side can't be told apart, so the account's consoles are listed on their own instead.
     @Test func consolesThatShareANameAreNotMatchedToTheAccount() async {

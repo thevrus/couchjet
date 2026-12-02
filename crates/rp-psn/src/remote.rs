@@ -327,7 +327,7 @@ impl Remote {
         let probe = Probe { hashed_id_local: self.hashed_id, hashed_id_console: conn.hashed_id, sid_local: self.sid_local, sid_console };
         let selected = check(&socket, probe, &probe_targets(&conn.candidates, *public.ip()), &ours, stop)?;
         socket.connect(selected.peer).map_err(|_| Error::Remote(UNREACHABLE))?;
-        let same_network = selected.candidate.kind == holepunch::CandidateKind::Local;
+        let same_network = same_network(&selected.candidate, *public.ip());
 
         // From here the console probes the chosen path from its side and wants answers, before
         // and a little after the accept. They are answered alongside the accept exchange, so
@@ -429,6 +429,12 @@ fn answer_probes(socket: &UdpSocket, probe: &Probe, peer: SocketAddrV4, stop: &A
             last_request = Instant::now();
         }
     }
+}
+
+/// The console answered behind our own public address: on its LAN address, or on its public
+/// one when the router sends that back inside. Either way the game stays on this network.
+fn same_network(answered: &Candidate, our_public: Ipv4Addr) -> bool {
+    answered.kind == holepunch::CandidateKind::Local || answered.addr == our_public.to_string()
 }
 
 /// The console's candidates worth probing. Its LAN addresses only mean something when it
@@ -655,7 +661,8 @@ mod tests {
         let ctrl = remote.punch(&AtomicBool::new(false)).unwrap();
         assert_eq!(ctrl.peer, console_at);
         assert_eq!(ctrl.socket.peer_addr().unwrap(), SocketAddr::V4(console_at), "connected to the console");
-        assert!(!ctrl.same_network, "the console answered on its public (STATIC) candidate: over the internet");
+        // The fake console and our STUN answer are both on loopback: one public address.
+        assert!(ctrl.same_network, "behind the same public address: this network");
 
         // The console offers again for the stream socket.
         psn.console_offer();
@@ -691,6 +698,16 @@ mod tests {
         let error = Remote::open(Box::new(psn.clone()), channel, &console(), Some(vec![])).err().unwrap();
         assert_eq!(error.to_string(), "PSN ended the session");
         assert_eq!(psn.sent.lock().unwrap().clone(), ["create", "start", "leave"]);
+    }
+
+    #[test]
+    fn same_network_means_behind_our_public_address() {
+        let at = |kind, addr: &str| Candidate { kind, addr: addr.into(), mapped_addr: "0.0.0.0".into(), port: 9303, mapped_port: 0 };
+        let ours = Ipv4Addr::new(203, 0, 113, 7);
+        assert!(same_network(&at(CandidateKind::Local, "192.168.1.20"), ours), "its LAN address answered");
+        assert!(same_network(&at(CandidateKind::Static, "203.0.113.7"), ours), "its public address, looped back by the router");
+        assert!(!same_network(&at(CandidateKind::Static, "198.51.100.4"), ours), "another network's public address");
+        assert!(!same_network(&at(CandidateKind::Stun, "100.64.3.9"), ours), "carrier-grade NAT is not home");
     }
 
     #[test]

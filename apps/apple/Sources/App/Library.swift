@@ -430,23 +430,29 @@ final class Library {
 
     /// Offered when the console plays on this network but the account can also reach it:
     /// a way to try the internet path from home.
+    /// Not while that console's game is on: it would only come forward.
     func canPlayOverInternet(_ console: Console) -> Bool {
         console.internetID != nil && !console.playsOverInternet && console.internet?.remotePlay != false
+            && liveStream(console.id) == nil
     }
 
-    /// The next game on this console goes through PlayStation Network. Taken by the game's window.
-    private(set) var internetRequest: Console.ID?
+    /// The next game on this console goes through PlayStation Network. Taken by the game's window
+    /// as it opens; a request no window took (one was already open) lapses, so a later Play
+    /// doesn't inherit it.
+    private(set) var internetRequest: (id: Console.ID, at: Date)?
+    static let internetRequestLifetime: TimeInterval = 5
 
-    func requestPlayOverInternet(_ id: Console.ID) {
+    func requestPlayOverInternet(_ id: Console.ID, now: Date = .now) {
         guard let c = console(id), canPlayOverInternet(c) else { return }
-        internetRequest = id
+        internetRequest = (id, now)
         requestPlay(id)
     }
 
     /// Whether the game starting for `id` was asked to go over the internet; asks only once.
-    func takeInternetRequest(_ id: Console.ID) -> Bool {
+    func takeInternetRequest(_ id: Console.ID, now: Date = .now) -> Bool {
         defer { internetRequest = nil }
-        return internetRequest == id
+        guard let request = internetRequest else { return false }
+        return request.id == id && now.timeIntervalSince(request.at) < Self.internetRequestLifetime
     }
 
     /// One entry point for the PS button and Shortcuts. Unpaired consoles go to setup instead.
@@ -456,13 +462,14 @@ final class Library {
         selection = id
         // Already playing (a Shortcut, or the library while the game is in another Space).
         if let live = liveStream(id) {
+            internetRequest = nil
             live.show()
             return true
         }
         // Nothing to start until Remote Play is turned on at the console; its page says so.
         if c.remotePlayIsOff { return false }
         // Over the internet needs no setup here: the account vouches for this device.
-        guard c.isPaired || c.playsOverInternet || internetRequest == id else {
+        guard c.isPaired || c.playsOverInternet || internetRequest?.id == id else {
             pairingTarget = c
             return true
         }
