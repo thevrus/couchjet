@@ -1,9 +1,9 @@
 //! The stream's one seam to the outside world ([`StreamIo`]) and the network facts it hands
 //! over ([`NetSample`]).
 //!
-//! This is the part [`super::media_rx::MediaRx`] calls: frames, audio, haptics, decoder
-//! configuration and session events. The rest of the seam (transmit, connected, closing, mic,
-//! sample, needs_idr) lands with Link and `Stream::step`.
+//! This is the part [`super::media_rx::MediaRx`] and [`super::link::Link`] call: datagrams to
+//! the console, frames, audio, haptics, decoder configuration and session events. The rest of
+//! the seam (connected, closing, mic, sample, needs_idr) lands with `Stream::step`.
 
 use crate::{Counters, SessionEvent};
 use rp_proto::frame::Frame;
@@ -14,6 +14,8 @@ use rp_proto::stream::{AUDIO_HEADER_SIZE, Codec};
 pub(crate) trait StreamIo {
     // Out, per packet or per frame. No implementation may allocate, lock or log here.
 
+    /// One datagram to the console. A failed send is the adapter's to count, not an error.
+    fn transmit(&mut self, datagram: &[u8]);
     /// A complete access unit, borrowed from the assembler. `first_unit_us` is on the step clock.
     fn frame(&mut self, f: &Frame<'_>);
     fn audio(&mut self, frame_index: u16, opus: &[u8]);

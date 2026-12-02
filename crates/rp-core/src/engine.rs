@@ -7,6 +7,7 @@ use crate::mic::MicCmd;
 use crate::netcheck::{self, Link, NetCheck};
 use crate::pipeline::{PipeStats, Pipeline};
 use crate::stream::io::{NetSample, StreamIo};
+use crate::stream::link::{self, LinkConfig, LinkEvent};
 use crate::stream::media_rx::{Ask, MediaConfig, MediaRx};
 #[cfg(test)]
 use crate::stream::media_rx::NetMeter;
@@ -21,15 +22,16 @@ use rp_proto::controller::{FeedbackSender, OutgoingFeedback, StateVersion};
 use rp_proto::ctrl::{self, Ctrl, CtrlConfig, CtrlEvent};
 use rp_proto::discovery::{self, Console, Host, HostState};
 use rp_proto::ecdh::Ecdh;
-use rp_proto::feedback::{Rumble, TriggerEffects};
 use rp_proto::gkcrypt::GkCrypt;
 use rp_proto::mic::MicPacketizer;
 use rp_proto::rpcrypt::RpCrypt;
 use rp_proto::session::{self, InitResult};
-use rp_proto::stream::{
-    self, Codec as ProtoCodec, DataMessage, HandshakeConfig, LaunchSpec, StreamError, StreamEvent, StreamHandshake,
-};
-use rp_proto::takion::{CongestionControl, DataType, FeedbackTx, Takion, TakionConfig, TakionError, TakionEvent, TakionSink};
+use rp_proto::stream::{self, Codec as ProtoCodec, LaunchSpec};
+#[cfg(test)]
+use rp_proto::stream::StreamError;
+use rp_proto::takion::{FeedbackTx, TakionEvent, TakionSink};
+#[cfg(test)]
+use rp_proto::takion::{Takion, TakionConfig, TakionError};
 use rp_proto::target::Target;
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
@@ -39,8 +41,6 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// Default for the reported packet loss cap. INFERRED.
-const PACKET_LOSS_MAX: f64 = 0.05;
 const SECOND_US: u64 = 1_000_000;
 /// Takion connect + BIG -> BANG -> STREAMINFO must finish within this.
 const HANDSHAKE_TIMEOUT_US: u64 = 10 * SECOND_US;
@@ -918,79 +918,6 @@ fn run_opened(
     r
 }
 
-/// Work recorded during `handle_datagram` (whose events borrow the datagram) and done after it.
-enum Pending {
-    Connected,
-    Disconnected(TakionError),
-    Data(Vec<u8>),
-    /// What MediaRx asked for, queued in the order it decided.
-    Ask(Ask),
-}
-
-/// The rx side: the socket, the stream's media half and the live adapter it delivers to.
-/// Doubles as the Takion sink.
-struct Rx<'a> {
-    sock: UdpSocket,
-    /// Failed sends on `sock`, counted for the session's report.
-    send_errors: Arc<SendErrors>,
-    now_us: u64,
-    media: MediaRx,
-    io: LiveIo<'a>,
-    pending: Vec<Pending>,
-}
-
-impl Rx<'_> {
-    /// Queues what MediaRx asked for behind the work already pending, so asks keep their
-    /// place among the Takion events of the same datagram.
-    fn take_asks(&mut self) {
-        self.pending.extend(self.media.asks().map(Pending::Ask));
-    }
-
-    /// This stream's network facts at `now_us`, with the sends `takion` cannot resend.
-    fn sample(&mut self, now_us: u64, stream_end: bool, takion: &Takion<GkCrypt>) -> NetSample {
-        self.media.sample(now_us, stream_end, takion.untracked())
-    }
-}
-
-impl TakionSink for Rx<'_> {
-    fn transmit(&mut self, datagram: &[u8]) {
-        self.send_errors.send(&self.sock, datagram);
-    }
-
-    fn event(&mut self, event: TakionEvent<'_>) {
-        match event {
-            TakionEvent::Connected => self.pending.push(Pending::Connected),
-            TakionEvent::Disconnected(e) => self.pending.push(Pending::Disconnected(e)),
-            TakionEvent::Data { data_type: DataType::Protobuf, data, .. } => self.pending.push(Pending::Data(data.to_vec())),
-            TakionEvent::Data { data_type: DataType::Rumble, data, .. } => {
-                if let Some(r) = Rumble::parse(data) {
-                    self.io.event(SessionEvent::Rumble(r));
-                }
-            }
-            TakionEvent::Data { data_type: DataType::TriggerEffects, data, .. } => {
-                if let Some(t) = TriggerEffects::parse(data) {
-                    self.io.event(SessionEvent::Triggers(t));
-                }
-            }
-            TakionEvent::Data { .. } => {}
-            TakionEvent::DataAck { seq_num } => self.media.net().acked(seq_num, self.now_us),
-            TakionEvent::Av { header, data } => {
-                self.media.av(self.now_us, &header, data, &mut self.io);
-                self.take_asks();
-            }
-        }
-    }
-}
-
-/// One data message; its seq.
-///
-/// A full resend buffer is not an error: Takion sends the message once without filing it for
-/// resend and counts it in [`Takion::untracked`]. A link that really is dead ends through
-/// `LINK_SILENT_US` or the loss watch.
-fn send(takion: &mut Takion<GkCrypt>, rx: &mut Rx<'_>, now: u64, m: &DataMessage) -> Result<u32, End> {
-    takion.send_data(now, m.chunk_flags, m.channel, &m.payload, rx).map_err(|err| End::Send { what: "takion send", err })
-}
-
 /// Transmit-only Takion sink for the input thread.
 struct SockSink {
     sock: UdpSocket,
@@ -1118,24 +1045,16 @@ fn stream(
             break e;
         }
     };
-    let hs = StreamHandshake::new(HandshakeConfig {
-        session_id,
-        launch_spec: LaunchSpec {
-            target,
-            width,
-            height,
-            max_fps: fps,
-            codec,
-            bw_kbps_sent: bitrate,
-            mtu: net.mtu_in,
-            rtt_ms: (net.rtt_us / 1000).max(1) as u32,
-        },
-        handshake_key,
-        ecdh,
-        rpcrypt,
-        enable_dualsense: true,
-        verify_bang_sig: true,
-    });
+    let launch_spec = LaunchSpec {
+        target,
+        width,
+        height,
+        max_fps: fps,
+        codec,
+        bw_kbps_sent: bitrate,
+        mtu: net.mtu_in,
+        rtt_ms: (net.rtt_us / 1000).max(1) as u32,
+    };
 
     let via_psn = cx.remote.is_some();
     let sock = match cx.remote.as_mut() {
@@ -1163,9 +1082,19 @@ fn stream(
     let tag: [u8; 4] = random()?;
     let takion_version = stream::takion_version(target);
     // Owned by this (receive) thread; the input thread gets a `feedback_tx` handle.
-    let mut takion: Takion<GkCrypt> = match Takion::new(TakionConfig::new(u32::from_le_bytes(tag) | 1, takion_version as u8)) {
-        Ok(t) => t,
-        Err(e) => return End::Setup(format!("takion: {e}")).into_result(),
+    let mut link = match link::Link::new(LinkConfig {
+        session_id,
+        launch_spec,
+        rpcrypt,
+        handshake_key,
+        ecdh,
+        tag: u32::from_le_bytes(tag),
+        takion_version: takion_version as u8,
+        path_mtu: path_mtu as usize,
+        verbose: v,
+    }) {
+        Ok(l) => l,
+        Err(end) => return end.into_result(),
     };
     let feedback_version = if target.is_ps5() || takion_version > 9 { StateVersion::V12 } else { StateVersion::V9 };
 
@@ -1176,18 +1105,13 @@ fn stream(
     let pipe = cx.pipe;
     let deadline_us = cx.tuning.deadline_us.unwrap_or(2 * SECOND_US / fps as u64);
     cx.meter.stream_started();
+    let input_sink = SockSink { sock: input_sock, errors: cx.meter.send_errors() };
     let path = PathFacts { probe_rtt_ms: probe.map(|r| r.rtt_us as f32 / 1000.0), mtu: path_mtu, through_vpn: vpn.is_some(), link: Link::Unknown };
     let actuators = if cx.tuning.no_audio { HapticsOut::off() } else { HapticsOut::open(cx.inner.audio.clone()) };
-    let mut rx = Rx {
-        sock,
-        send_errors: cx.meter.send_errors(),
-        now_us: start_us,
-        media: MediaRx::new(MediaConfig { codec, fps, deadline_us, start_us, verbose: v }),
-        io: LiveIo::new(pipe, base, &mut *cx.audio, actuators, &mut cx.meter, path, inner.clone(), &mut cx.streaming_at, v),
-        pending: vec![],
-    };
+    let mut io = LiveIo::new(&sock, pipe, base, &mut *cx.audio, actuators, &mut cx.meter, path, inner.clone(), &mut cx.streaming_at, v);
+    let media = MediaRx::new(MediaConfig { codec, fps, deadline_us, start_us, verbose: v });
     log!(v, "stream: {width}x{height}@{fps} {codec:?} {bitrate} kbps");
-    takion.connect(now(), &mut rx);
+    link.connect(now(), &mut io);
 
     let watchdog = Watchdog::new(now(), HANDSHAKE_TIMEOUT_US, LINK_SILENT_US);
     let next_stats = now() + STATS_US;
@@ -1195,34 +1119,35 @@ fn stream(
     let mut s = StreamLoop {
         v,
         base,
-        start_us,
-        width,
-        height,
-        codec,
-        path_mtu,
         feedback_version,
         lan: cx.remote.is_none(),
-        // Only with a lower level to go to, and a login that restarts unattended.
-        step_down: !cx.passcode_login && cx.remote.is_none() && resilience::lower(level).is_some(),
         ctrl_done,
         inner,
         pipe,
         packetizer: &mut cx.packetizer,
-        streaming: false,
-        first_profile: None,
-        takion,
-        hs,
-        rx,
-        cc: None,
-        watchdog,
-        next_hb: None,
+        sock: &sock,
+        link,
+        io,
+        up: Upper {
+            width,
+            height,
+            codec,
+            base,
+            pipe,
+            // Only with a lower level to go to, and a login that restarts unattended.
+            step_down: !cx.passcode_login && cx.remote.is_none() && resilience::lower(level).is_some(),
+            media,
+            watchdog,
+            watch: None,
+            streaming: false,
+            first_profile: None,
+        },
         next_stats,
-        watch: None,
         read_timeout: ReadTimeout::default(),
         buf: [0u8; 2048],
         mic_frames: Vec::with_capacity(crate::mic::MIC_QUEUE),
         input,
-        input_sock: Some(input_sock),
+        input_sink: Some(input_sink),
     };
     let end = loop {
         if let Err(end) = s.pass() {
@@ -1238,42 +1163,91 @@ struct StreamLoop<'a> {
     v: bool,
     /// The session clock's base.
     base: Instant,
-    /// When this stream's Takion started (µs, session clock).
-    start_us: u64,
-    width: u32,
-    height: u32,
-    codec: ProtoCodec,
-    /// min(mtu_in, mtu_out): BIG is fragmented to it.
-    path_mtu: u32,
     feedback_version: StateVersion,
     /// The stream runs on the LAN, not through PSN.
     lan: bool,
-    /// A loss watch runs once connected.
-    step_down: bool,
     ctrl_done: &'a AtomicBool,
     inner: Arc<Inner>,
     pipe: &'a Pipeline,
     packetizer: &'a mut MicPacketizer,
+    /// The stream socket: the loop receives on it, `io` sends on it.
+    sock: &'a UdpSocket,
+    link: link::Link,
+    io: LiveIo<'a>,
+    up: Upper<'a>,
+    /// The next 0.5 s sample.
+    next_stats: u64,
+    read_timeout: ReadTimeout,
+    buf: [u8; 2048],
+    mic_frames: Vec<[u8; 40]>,
+    input: InputGuard,
+    /// The input thread's socket, until the stream connects and the thread starts.
+    input_sink: Option<SockSink>,
+}
+
+/// What the link's events reach: MediaRx, the deadlines, the loss watch and the `Streaming`
+/// announcement.
+struct Upper<'a> {
+    width: u32,
+    height: u32,
+    codec: ProtoCodec,
+    base: Instant,
+    pipe: &'a Pipeline,
+    /// A loss watch runs once connected.
+    step_down: bool,
+    media: MediaRx,
+    watchdog: Watchdog,
+    /// Loss watch from the stream connecting.
+    watch: Option<LossWatch>,
     /// `Streaming` went out for this stream. Once per attempt only because `attempt` runs one
     /// stream (and resets `streaming_at`); two streams in one attempt would send it twice.
     streaming: bool,
     /// Size of STREAMINFO's first profile, announced at connect up to 1080p.
     first_profile: Option<(u32, u32)>,
-    takion: Takion<GkCrypt>,
-    hs: StreamHandshake,
-    rx: Rx<'a>,
-    cc: Option<CongestionControl>,
-    watchdog: Watchdog,
-    next_hb: Option<u64>,
-    /// The next 0.5 s sample.
-    next_stats: u64,
-    /// Loss watch from the stream connecting.
-    watch: Option<LossWatch>,
-    read_timeout: ReadTimeout,
-    buf: [u8; 2048],
-    mic_frames: Vec<[u8; 40]>,
-    input: InputGuard,
-    input_sock: Option<UdpSocket>,
+}
+
+impl Upper<'_> {
+    /// One of the link's events at `t`. The asks it raises go in `asks`, for the link to send.
+    fn on_link(&mut self, t: u64, ev: LinkEvent<'_>, io: &mut LiveIo<'_>, asks: &mut Vec<Ask>) {
+        match ev {
+            LinkEvent::StreamInfo(si) => {
+                self.first_profile = si.video_profiles.first().map(|p| (p.width, p.height));
+                self.media.configure(si, io);
+            }
+            LinkEvent::Connected => self.connected(t, io, asks),
+            LinkEvent::Av { header, data } => {
+                self.media.av(t, header, data, io);
+                asks.extend(self.media.asks());
+            }
+            LinkEvent::Rumble(r) => io.event(SessionEvent::Rumble(r)),
+            LinkEvent::Triggers(e) => io.event(SessionEvent::Triggers(e)),
+            LinkEvent::Acked { seq } => self.media.net().acked(seq, t),
+            LinkEvent::Sending(Ask::Idr) => self.media.net().idr_requested(),
+            LinkEvent::Sending(Ask::Corrupt { .. }) => {}
+        }
+    }
+
+    /// The stream handshake finished.
+    fn connected(&mut self, t: u64, io: &mut LiveIo<'_>, asks: &mut Vec<Ask>) {
+        self.watchdog.connected(t, (self.height > 1080).then_some(NO_VIDEO_US));
+        if self.step_down {
+            self.watch = Some(LossWatch::new(t));
+        }
+        self.pipe.mark_connected(self.base + Duration::from_micros(t));
+        // MediaRx asks for an IDR now instead of waiting ~1.5 s for the first.
+        self.media.connected(t);
+        asks.extend(self.media.asks());
+        if self.height <= 1080 && !self.streaming {
+            let (w, h) = self.first_profile.unwrap_or((self.width, self.height));
+            self.announce(w, h, io);
+        }
+    }
+
+    /// `Streaming`, once per stream. The live adapter stamps when it went out.
+    fn announce(&mut self, width: u32, height: u32, io: &mut LiveIo<'_>) {
+        self.streaming = true;
+        io.event(SessionEvent::Streaming { width, height, codec: to_public(self.codec), hdr: self.codec == ProtoCodec::H265Hdr });
+    }
 }
 
 impl StreamLoop<'_> {
@@ -1284,48 +1258,39 @@ impl StreamLoop<'_> {
         let base = self.base;
         let now = || us_since(base);
         let t = now();
-        self.rx.now_us = t;
+        let connected = self.link.is_connected();
         if self.ctrl_done.load(Ordering::Acquire) {
-            return Err(End::CtrlEnded { connected: self.watchdog.is_connected() });
+            return Err(End::CtrlEnded { connected });
         }
-        if self.rx.media.first_video().is_some() {
-            self.watchdog.video();
+        if self.up.media.first_video().is_some() {
+            self.up.watchdog.video();
         }
-        if let Some(trip) = self.watchdog.check(t) {
+        if let Some(trip) = self.up.watchdog.check(t) {
             return Err(self.tripped(trip));
         }
         if self.inner.stop.load(Ordering::SeqCst) {
             log!(v, "stop requested; ending stream");
-            return Err(End::Stopped { connected: self.watchdog.is_connected() });
+            return Err(End::Stopped { connected });
         }
         if self.lan && self.inner.picture.pending() {
             log!(v, "picture change requested; restarting the stream");
             return Err(End::NewPicture);
         }
-        if self.takion.poll_timeout().is_some_and(|d| t >= d) {
-            self.takion.handle_timeout(t, &mut self.rx);
-        }
+        self.link.poll(t, &mut self.io)?;
         // The assembly deadline, and once connected an IDR at most every 250 ms while the
-        // decoder side wants one.
-        self.rx.media.poll(t, self.pipe.needs_idr(), &mut self.rx.io);
-        self.rx.take_asks();
-        if let Some(c) = self.cc.as_mut()
-            && let Some(p) = self.rx.media.congestion(t, c)
+        // decoder side wants one. Its asks go out after the recv, with the datagram's work.
+        self.up.media.poll(t, self.pipe.needs_idr(), &mut self.io);
+        self.link.queue(self.up.media.asks());
+        let media = &mut self.up.media;
+        if let Some(loss) = self.link.congestion(&mut self.io, |cc| media.congestion(t, cc))
+            && self.up.watch.as_mut().is_some_and(|w| w.feed(t, loss.lost, loss.received))
         {
-            let (lost, received) = (p.lost as u64, p.received as u64);
-            self.takion.send_congestion(&p, &mut self.rx);
-            if self.watch.as_mut().is_some_and(|w| w.feed(t, lost, received)) {
-                return Err(End::StepDown);
-            }
+            return Err(End::StepDown);
         }
-        if let Some(hb) = self.next_hb
-            && t >= hb
-        {
-            let seq = send(&mut self.takion, &mut self.rx, t, &stream::heartbeat())?;
-            self.rx.media.net().heartbeat_sent(seq, t);
-            self.next_hb = Some(hb + SECOND_US);
+        if let Some(seq) = self.link.heartbeat(t, &mut self.io)? {
+            self.up.media.net().heartbeat_sent(seq, t);
         }
-        if self.watchdog.is_connected() {
+        if connected {
             // Mic: drain what the app pushed, sealed here on the Takion thread. Closed, the
             // queue is empty (muting clears it, pushes are refused), so skip its lock.
             self.inner.mic.drain_into(&mut self.mic_frames);
@@ -1333,48 +1298,42 @@ impl StreamLoop<'_> {
                 if self.inner.mic.is_open()
                     && let Some(p) = self.packetizer.push(&f)
                 {
-                    self.takion.send_mic(p, &mut self.rx);
+                    self.link.mic(p, &mut self.io);
                 }
             }
         }
         if t >= self.next_stats {
-            let s = self.rx.sample(t, false, &self.takion);
-            self.rx.io.sample(&s);
+            let s = self.up.media.sample(t, false, self.link.untracked());
+            self.io.sample(&s);
             self.next_stats += STATS_US;
         }
 
         // Sleep in recv until the earliest timer.
-        let mut wake = [
-            self.takion.poll_timeout(),
-            self.rx.media.next_deadline(),
-            self.cc.as_ref().map(|c| c.next_timeout()),
-            self.next_hb,
-            self.watchdog.next_deadline(),
-            Some(self.next_stats),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(t + 100_000);
-        if self.watchdog.is_connected() && self.inner.mic.is_open() {
+        let mut wake = [self.link.next_wake(), self.up.media.next_deadline(), self.up.watchdog.next_deadline(), Some(self.next_stats)]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(t + 100_000);
+        if connected && self.inner.mic.is_open() {
             wake = wake.min(t + 5_000);
         }
         // Everything pushed since the last pass goes out before the loop sleeps in recv.
-        self.rx.io.flush();
+        self.io.flush();
         let wait = wake.saturating_sub(now()).clamp(ReadTimeout::FLOOR_US, 100_000);
         if let Some(d) = self.read_timeout.update(wait) {
-            self.rx.io.read_timeout_set();
-            self.rx.sock.set_read_timeout(Some(d)).map_err(|e| End::Shell(e.to_string()))?;
+            self.io.read_timeout_set();
+            self.sock.set_read_timeout(Some(d)).map_err(|e| End::Shell(e.to_string()))?;
         }
-        let got = self.rx.sock.recv(&mut self.buf);
+        let got = self.sock.recv(&mut self.buf);
+        let up = &mut self.up;
         match got {
             Ok(n) => {
-                self.rx.now_us = now();
-                self.watchdog.datagram(self.rx.now_us);
-                self.takion.handle_datagram(self.rx.now_us, &mut self.buf[..n], &mut self.rx);
+                let t = now();
+                up.watchdog.datagram(t);
+                self.link.datagram(t, &mut self.buf[..n], &mut self.io, &mut |ev, io, asks| up.on_link(t, ev, io, asks));
             }
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                if let Some(trip) = self.watchdog.idle(now()) {
+                if let Some(trip) = up.watchdog.idle(now()) {
                     if let Trip::LinkSilent { quiet_us } = trip {
                         log!(v, "nothing from the console for {} ms; link lost", quiet_us / 1000);
                     }
@@ -1383,155 +1342,53 @@ impl StreamLoop<'_> {
             }
             Err(e) => {
                 log!(v, "udp receive: {e}");
-                return Err(End::RecvFailed { msg: e.to_string(), connected: self.watchdog.is_connected() });
+                return Err(End::RecvFailed { msg: e.to_string(), connected: self.link.is_connected() });
             }
         }
 
         // Act on what the datagram produced; set_crypt can add more (postponed AV).
-        while !self.rx.pending.is_empty() {
-            let t = now();
-            for p in std::mem::take(&mut self.rx.pending) {
-                match p {
-                    Pending::Connected => {
-                        log!(v, "takion connected; sending BIG");
-                        let big = self.hs.start().map_err(End::BigBuild)?;
-                        self.takion
-                            .send_data_fragmented(t, self.path_mtu as usize, big.channel, &big.payload, &mut self.rx)
-                            .map_err(|err| End::Send { what: "send BIG", err })?;
-                        self.cc = Some(CongestionControl::new(t, PACKET_LOSS_MAX));
-                    }
-                    Pending::Disconnected(err) => {
-                        log!(v, "takion disconnected: {err}");
-                        return Err(End::TakionClosed { err, connected: self.watchdog.is_connected() });
-                    }
-                    Pending::Ask(ask) => self.send_ask(t, ask)?,
-                    Pending::Data(d) => self.on_data(t, &d)?,
-                }
-            }
-        }
-        // Above 1080p: Streaming goes out with the first frame, so a silent fallback never shows the refused size.
-        if let Some((w, h)) = self.rx.media.first_video()
-            && !self.streaming
+        let t = now();
+        let up = &mut self.up;
+        self.link.work(t, &mut self.io, &mut |ev, io, asks| up.on_link(t, ev, io, asks))?;
+        if self.link.is_connected()
+            && let Some(sink) = self.input_sink.take()
         {
-            self.announce(w, h);
-        }
-        Ok(())
-    }
-
-    /// `Streaming`, once per stream. The live adapter stamps when it went out.
-    fn announce(&mut self, width: u32, height: u32) {
-        self.streaming = true;
-        self.rx.io.event(SessionEvent::Streaming { width, height, codec: to_public(self.codec), hdr: self.codec == ProtoCodec::H265Hdr });
-    }
-
-    /// One of MediaRx's asks, sent as its stream DATA message.
-    fn send_ask(&mut self, t: u64, ask: Ask) -> Result<(), End> {
-        let m = match ask {
-            Ask::Corrupt { from, to } => stream::corrupt_frame(from as u32, to as u32),
-            Ask::Idr => {
-                self.rx.media.net().idr_requested();
-                stream::idr_request()
-            }
-        };
-        send(&mut self.takion, &mut self.rx, t, &m)?;
-        Ok(())
-    }
-
-    /// One protobuf message from the console: the stream handshake's input.
-    fn on_data(&mut self, t: u64, d: &[u8]) -> Result<(), End> {
-        let v = self.v;
-        let evs = match self.hs.handle_data(d) {
-            Ok(evs) => evs,
-            Err(StreamError::RemoteDisconnect(reason)) => {
-                log!(v, "console disconnected the stream: {reason}");
-                return Err(End::ConsoleClosed { reason, connected: self.watchdog.is_connected() });
-            }
-            Err(e) => return Err(End::Handshake(e)),
-        };
-        // Profiles first, so AV released by set_crypt can be assembled. The
-        // decoder is configured now, before the first frame, so its session is
-        // ready when the IDR arrives.
-        for ev in &evs {
-            if let StreamEvent::StreamInfo(si) = ev {
-                self.first_profile = si.video_profiles.first().map(|p| (p.width, p.height));
-                self.rx.media.configure(si, &mut self.rx.io);
-            }
-        }
-        for ev in evs {
-            match ev {
-                StreamEvent::Send(m) => {
-                    send(&mut self.takion, &mut self.rx, t, &m)?;
-                }
-                StreamEvent::CryptReady { local, remote } => {
-                    log!(v, "BANG accepted; crypto installed");
-                    self.takion.set_crypt(*local, *remote, &mut self.rx);
-                }
-                StreamEvent::StreamInfo(_) => {}
-                StreamEvent::Connected => self.on_connected(t)?,
-                // Heartbeats (3) are routine; log the rest.
-                StreamEvent::Other(m) if m.r#type == 3 => {}
-                StreamEvent::Other(m) => log!(v, "stream message type {}", m.r#type),
-            }
-        }
-        Ok(())
-    }
-
-    /// The stream handshake finished.
-    fn on_connected(&mut self, t: u64) -> Result<(), End> {
-        let v = self.v;
-        log!(v, "stream connected at {} ms after takion start", t.saturating_sub(self.start_us) / 1000);
-        self.watchdog.connected(t, (self.height > 1080).then_some(NO_VIDEO_US));
-        if self.step_down {
-            self.watch = Some(LossWatch::new(t));
-        }
-        self.pipe.mark_connected(self.base + Duration::from_micros(t));
-        self.next_hb = Some(t + SECOND_US);
-        // MediaRx asks for an IDR now instead of waiting ~1.5 s for the first. It goes out at
-        // once, ahead of the rest of this datagram's work.
-        self.rx.media.connected(t);
-        let asks: Vec<Ask> = self.rx.media.asks().collect();
-        for ask in asks {
-            self.send_ask(t, ask)?;
-        }
-        if self.height <= 1080 && !self.streaming {
-            let (w, h) = self.first_profile.unwrap_or((self.width, self.height));
-            self.announce(w, h);
-        }
-        if let Some(s) = self.input_sock.take() {
             // Controller feedback; without it the stream still plays.
-            let sink = SockSink { sock: s, errors: self.rx.send_errors.clone() };
-            match spawn_input(self.takion.feedback_tx(), sink, self.inner.clone(), self.feedback_version, self.base, self.input.stop.clone()) {
+            match spawn_input(self.link.feedback_tx(), sink, self.inner.clone(), self.feedback_version, self.base, self.input.stop.clone()) {
                 Ok(h) => self.input.h = Some(h),
                 Err(e) => log!(v, "input thread: {e}"),
             }
+        }
+        // Above 1080p: Streaming goes out with the first frame, so a silent fallback never shows the refused size.
+        if let Some((w, h)) = self.up.media.first_video()
+            && !self.up.streaming
+        {
+            self.up.announce(w, h, &mut self.io);
         }
         Ok(())
     }
 
     fn tripped(&self, trip: Trip) -> End {
         match trip {
-            Trip::HandshakeTimeout => End::HandshakeTimeout(self.takion.state()),
+            Trip::HandshakeTimeout => End::HandshakeTimeout(self.link.state()),
             Trip::NoVideo => End::NoVideo,
             Trip::LinkSilent { quiet_us } => End::LinkSilent { quiet_us },
         }
     }
 
     /// The teardown, on every end: stop the input thread, a best-effort DISCONNECT when one is
-    /// owed (even after a drop, so the console does not hold a stale session of ours and answer
-    /// the reconnect with "in use"), close Takion, count, flush.
+    /// owed, close Takion, count, flush.
     fn close(mut self, end: End) -> Result<(), Fail> {
         drop(self.input);
-        if end.owes_disconnect(self.watchdog.is_connected()) {
-            let t = us_since(self.base);
-            let _ = send(&mut self.takion, &mut self.rx, t, &stream::disconnect());
+        if self.link.disconnect(us_since(self.base), &end, &mut self.io) {
             thread::sleep(Duration::from_millis(50));
         }
-        self.takion.close();
+        self.link.close();
         // The stream's last counts; a `stream_end` sample composes into nothing.
-        let s = self.rx.sample(us_since(self.base), true, &self.takion);
-        self.rx.io.sample(&s);
-        // Dropping `rx` would flush too; this makes the order before `run`'s next push explicit.
-        self.rx.io.flush();
+        let s = self.up.media.sample(us_since(self.base), true, self.link.untracked());
+        self.io.sample(&s);
+        // Dropping `io` would flush too; this makes the order before `run`'s next push explicit.
+        self.io.flush();
         end.into_result()
     }
 }

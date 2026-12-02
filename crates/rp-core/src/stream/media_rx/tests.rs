@@ -36,6 +36,7 @@ impl ScriptIo {
 }
 
 impl StreamIo for ScriptIo {
+    fn transmit(&mut self, _: &[u8]) {}
     fn frame(&mut self, f: &rp_proto::frame::Frame<'_>) {
         self.calls.push(Call::Frame { index: f.frame_index, idr: f.is_idr, data: f.data.to_vec(), first_unit_us: f.first_unit_us });
     }
@@ -274,6 +275,7 @@ struct CountIo {
 }
 
 impl StreamIo for CountIo {
+    fn transmit(&mut self, _: &[u8]) {}
     fn frame(&mut self, _: &rp_proto::frame::Frame<'_>) {
         self.frames += 1;
     }

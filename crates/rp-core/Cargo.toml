@@ -11,3 +11,7 @@ rp-proto = { path = "../rp-proto" }
 rp-net = { path = "../rp-net" }
 rp-media = { path = "../rp-media" }
 rp-audio = { path = "../rp-audio" }
+
+[dev-dependencies]
+# Test peers encode and decode the console's protobuf messages, as rp-proto does.
+prost = "0.14.6"

@@ -1,9 +1,10 @@
 //! One stream attempt, from the Takion INIT to the DISCONNECT: why it ends ([`End`]), the
-//! deadlines that end it ([`Watchdog`]), its media half ([`media_rx::MediaRx`]) and the seam
-//! that half reaches the world through ([`io::StreamIo`]). The loop that drives it is still
-//! `engine::stream`.
+//! deadlines that end it ([`Watchdog`]), its transport half ([`link::Link`]), its media half
+//! ([`media_rx::MediaRx`]) and the seam both reach the world through ([`io::StreamIo`]). The
+//! loop that drives them is still `engine::stream`.
 
 pub(crate) mod io;
+pub(crate) mod link;
 pub(crate) mod media_rx;
 
 use rp_proto::stream::StreamError;
@@ -80,11 +81,6 @@ impl Watchdog {
     pub(crate) fn connected(&mut self, now_us: u64, no_video_us: Option<u64>) {
         self.connected = true;
         self.video_deadline = no_video_us.map(|d| now_us + d);
-    }
-
-    /// The stream handshake has finished.
-    pub(crate) fn is_connected(&self) -> bool {
-        self.connected
     }
 
     /// Video arrived: the no-video deadline is off.

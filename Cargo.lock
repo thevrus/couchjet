@@ -1759,6 +1759,7 @@ name = "rp-core"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
+ "prost",
  "rp-audio",
  "rp-media",
  "rp-net",

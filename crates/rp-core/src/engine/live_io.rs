@@ -1,7 +1,8 @@
 //! [`LiveIo`]: the [`StreamIo`] a live stream runs on. The one object per stream that knows
-//! there is a Pipeline, an audio sink, the pad's actuators and an event queue behind the seam.
+//! there is a socket, a Pipeline, an audio sink, the pad's actuators and an event queue behind
+//! the seam.
 
-use super::{to_media, Meter, PathFacts};
+use super::{to_media, Meter, PathFacts, SendErrors};
 use crate::events::EventBatch;
 use crate::netcheck::Link;
 use crate::pipeline::Pipeline;
@@ -9,11 +10,16 @@ use crate::stream::io::{Configure, NetSample, StreamIo};
 use crate::{Inner, SessionEvent};
 use rp_audio::{AudioSink, HapticsOut};
 use rp_proto::frame::Frame;
+use std::net::UdpSocket;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(super) struct LiveIo<'a> {
+    /// The stream socket, connected to the console.
+    sock: &'a UdpSocket,
+    /// Failed sends on `sock`, counted for the session's report.
+    send_errors: Arc<SendErrors>,
     pipe: &'a Pipeline,
     /// The session clock's base, for frame arrival instants.
     base: Instant,
@@ -36,6 +42,7 @@ pub(super) struct LiveIo<'a> {
 impl<'a> LiveIo<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
+        sock: &'a UdpSocket,
         pipe: &'a Pipeline,
         base: Instant,
         audio: &'a mut dyn AudioSink,
@@ -47,7 +54,8 @@ impl<'a> LiveIo<'a> {
         v: bool,
     ) -> Self {
         let events = inner.events.batch();
-        Self { pipe, base, audio, actuators, events, meter, path, inner, streaming_at, v }
+        let send_errors = meter.send_errors();
+        Self { sock, send_errors, pipe, base, audio, actuators, events, meter, path, inner, streaming_at, v }
     }
 
     /// Everything pushed since the last call goes to the event thread.
@@ -81,6 +89,10 @@ impl<'a> LiveIo<'a> {
 }
 
 impl StreamIo for LiveIo<'_> {
+    fn transmit(&mut self, datagram: &[u8]) {
+        self.send_errors.send(self.sock, datagram);
+    }
+
     fn frame(&mut self, f: &Frame<'_>) {
         self.pipe.frame(f.data, f.frame_index, f.is_idr, self.base + Duration::from_micros(f.first_unit_us));
     }
