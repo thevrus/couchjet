@@ -33,6 +33,7 @@
 		463FD6456A8D9332520AE0FF /* DiagnosticsReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 565FDEC6B6717608DA2ADEF5 /* DiagnosticsReport.swift */; };
 		468223951010CAE861ADD272 /* Controllers.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9CCF04B79513F835534038A /* Controllers.swift */; };
 		4B79D45D37979957F0862446 /* Pairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34FCA1F0D87F0A250556B4D6 /* Pairing.swift */; };
+		530F67FEC55D65CE7B5A9EFF /* OrientationLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80E0F3CF2BBB460AF138B9B6 /* OrientationLock.swift */; };
 		53E571CB18F4F78DC86B81F5 /* Gloss.swift in Sources */ = {isa = PBXBuildFile; fileRef = B856E5048F27D8F1ECD745E8 /* Gloss.swift */; };
 		568A602F0F4429B02C3A9380 /* QuickMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE3EC2592A8A94EB78867423 /* QuickMenu.swift */; };
 		579BB1DD263616D0460E208A /* FirstRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBB548AABDE6148731C1964E /* FirstRun.swift */; };
@@ -52,6 +53,7 @@
 		6C143B3C947E936EAA0A1472 /* LastCrash.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19CCEF2C2A1350D355ADECB6 /* LastCrash.swift */; };
 		6F619F2285EEF70D5FE29E95 /* Engine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFD0B4A1FB1BEA6940671559 /* Engine.swift */; };
 		6FB68DE98F17CD23A06E4447 /* PSNSignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1CF8FD14DC76CE6A8BBB6FB6 /* PSNSignIn.swift */; };
+		70B24485811D8AAD686F2BF2 /* OrientationLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80E0F3CF2BBB460AF138B9B6 /* OrientationLock.swift */; };
 		7102F5939F69DED3294F9C47 /* UpdatesPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 907E30C3A8B7F8287CCEB018 /* UpdatesPage.swift */; };
 		71E85BD1056209D4F3CA78F7 /* LicensesPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35E2390803B612E13C1CD125 /* LicensesPage.swift */; };
 		7397D64C0617330B3166498E /* LANEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D07B83B78EBD1FD490F0E303 /* LANEngine.swift */; };
@@ -187,6 +189,7 @@
 		76965E9C41871B60DF807351 /* CouchjetiOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = CouchjetiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		7B60C2F326C260703DE58A04 /* DiagnosticsReportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsReportTests.swift; sourceTree = "<group>"; };
 		7F77BBB50B4CE218821CC206 /* Toast.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Toast.swift; sourceTree = "<group>"; };
+		80E0F3CF2BBB460AF138B9B6 /* OrientationLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrientationLock.swift; sourceTree = "<group>"; };
 		86256E6D433F091F33337CCF /* TouchDemo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchDemo.swift; sourceTree = "<group>"; };
 		907E30C3A8B7F8287CCEB018 /* UpdatesPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdatesPage.swift; sourceTree = "<group>"; };
 		92341447E638C1DB16EB0EF3 /* LocalNetworkAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalNetworkAccess.swift; sourceTree = "<group>"; };
@@ -253,6 +256,7 @@
 				0A2D4F5C92A5D911644D86E1 /* LastFrames.swift */,
 				CCD03F7EC238CC5C3B9FFF7F /* Library.swift */,
 				92341447E638C1DB16EB0EF3 /* LocalNetworkAccess.swift */,
+				80E0F3CF2BBB460AF138B9B6 /* OrientationLock.swift */,
 				B140C059D0977A21A3021085 /* PadFocus.swift */,
 				A7AA0322A09D22B949862CBE /* Platform.swift */,
 				B4E0A5379CA34B2128B81614 /* UpdateNotice.swift */,
@@ -627,6 +631,7 @@
 				D17BDB574C99015B9DB803E7 /* MiniWindow.swift in Sources */,
 				88CA8FBF695CBF16BD5059A6 /* Models.swift in Sources */,
 				267CDDF272FDDE162FAF3D1A /* Motion.swift in Sources */,
+				70B24485811D8AAD686F2BF2 /* OrientationLock.swift in Sources */,
 				FDF7D2B8536E4BF7B602229F /* PSNSignIn.swift in Sources */,
 				02AC69DADDD4CDF605A99A37 /* PadFocus.swift in Sources */,
 				A0C51F45DE4689B6F9680761 /* Pairing.swift in Sources */,
@@ -698,6 +703,7 @@
 				C58FFEE10F3822DA9C4581FD /* MiniWindow.swift in Sources */,
 				E96C287E840A310BE25D56FE /* Models.swift in Sources */,
 				10ED235B0C876A3A7B839650 /* Motion.swift in Sources */,
+				530F67FEC55D65CE7B5A9EFF /* OrientationLock.swift in Sources */,
 				6FB68DE98F17CD23A06E4447 /* PSNSignIn.swift in Sources */,
 				7C23350B9464A47D2717B02A /* PadFocus.swift in Sources */,
 				4B79D45D37979957F0862446 /* Pairing.swift in Sources */,

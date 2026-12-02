@@ -460,6 +460,7 @@ struct StreamView: View {
             // Closed from the small window while in another app: nobody sees the game, and a
             // session left running holds the console.
             video.pip.closedInBackground = { [session] in Self.endHoldingOn(session) }
+            OrientationLock.landscape(true)
             #endif
         }
         .onDisappear {
@@ -478,6 +479,7 @@ struct StreamView: View {
             controllers.updatePlaysInBackground(window: controlsOwner, inPictureInPicture: false)
             #else
             video.pip.setEnabled(false)
+            OrientationLock.landscape(false)
             #endif
         }
     }

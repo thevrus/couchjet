@@ -10,6 +10,7 @@ struct CouchjetApp: App {
     @State private var library: Library
     @State private var controllers: Controllers
     #if os(iOS)
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var updates = UpdateNotice()
     #endif
 
