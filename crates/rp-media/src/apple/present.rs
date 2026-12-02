@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
@@ -91,9 +91,6 @@ const LINK_POLL: Duration = Duration::from_millis(50);
 /// The longest the present thread sleeps without a kick: a safety net only, every state
 /// change that gives it work wakes it.
 const PRESENT_IDLE: Duration = Duration::from_millis(100);
-
-/// How often the recovery probe tries a layer closed by a slow call ([`ledger::SLOW`]).
-const RECOVERY_PROBE: Duration = Duration::from_millis(500);
 
 /// How long a callback that draws may wait for the presenter lock (only `configure` and another
 /// draw ever hold it) before it gives the frame up.
@@ -369,7 +366,8 @@ pub(super) struct Applied {
     hand: Option<Slot>,
     /// [`Decision::ShowKept`]: the frame kept while hidden.
     pub(super) show: Option<Frame>,
-    /// [`Decision::KeepHeld`]: a kept frame the held one replaced (`skipped_hidden`).
+    /// [`Decision::KeepHeld`]: a kept frame the held one replaced; [`Decision::PassOver`] on
+    /// `Visible`: the kept frame, older than the held one (`skipped_hidden` both).
     pub(super) passed_over: Option<Frame>,
 }
 
@@ -421,6 +419,27 @@ impl Presenting {
                 };
             }
             Decision::ShowKept => applied.show = self.kept.take(),
+            Decision::HoldKept => {
+                let Event::Visible {
+                    hold_kept: Some(id),
+                } = event
+                else {
+                    unreachable!("HoldKept answers Visible with an id");
+                };
+                debug_assert!(self.held.is_none() && self.kept.is_some(), "the policy's slots");
+                self.held = self.kept.take().map(|mut frame| {
+                    // Shown late on purpose: presented, but kept out of the latency sums, and
+                    // its wait for a drawable counted from now. Once per `Visible`.
+                    frame.times.timed = false;
+                    frame.queued = Instant::now();
+                    Slot {
+                        id,
+                        kind: Kind::Real,
+                        frame,
+                    }
+                });
+            }
+            Decision::PassOver => applied.passed_over = self.kept.take(),
             Decision::KeepHeld => {
                 if let Some(slot) = self.held.take() {
                     applied.passed_over = self.kept.replace(slot.frame);
@@ -483,10 +502,6 @@ pub(super) struct Flight {
     wake: Condvar,
     /// The next [`FrameId`].
     next_id: AtomicU64,
-    /// A recovery probe thread is running.
-    probing: AtomicBool,
-    /// The sink is gone: the probe must end.
-    closed: AtomicBool,
     /// Decode-complete time of the frame in each recent drawable, by `drawableID % 8`.
     decoded_at: [AtomicU64; 8],
     /// When the drawable of each recent slot was claimed (µs since the epoch, at least 1; 0
@@ -594,8 +609,6 @@ impl Presenter {
             decoded_at: Default::default(),
             claimed_at: Default::default(),
             shown_host: AtomicU64::new(0),
-            probing: AtomicBool::new(false),
-            closed: AtomicBool::new(false),
         });
         // SAFETY: a class method that takes a valid device.
         let upscale = unsafe { MTLFXSpatialScalerDescriptor::supportsDevice(&device) };
@@ -984,7 +997,7 @@ impl Flight {
     /// Feeds `event`, which happened at `now` (µs since the sink's epoch), to the policy, with
     /// the event's own frame if it brings one, and wakes the present thread when the policy
     /// asks.
-    fn apply(&self, now: Us, event: Event, hand: Option<Slot>) -> Applied {
+    pub(super) fn apply(&self, now: Us, event: Event, hand: Option<Slot>) -> Applied {
         let applied = lock(&self.presenting).apply(now, event, hand);
         if applied.step.kick {
             self.wake.notify_one();
@@ -1013,62 +1026,22 @@ impl Flight {
         lock(&self.presenting).snapshot()
     }
 
-    fn next_id(&self) -> FrameId {
+    /// The next id the policy may know a frame by.
+    pub(super) fn next_id(&self) -> FrameId {
         FrameId(self.next_id.fetch_add(1, Relaxed))
     }
 
-    /// Starts the recovery probe for a slow-stuck layer, unless one is running. While the layer
-    /// is stuck nothing is presented, so no presented handler may ever come to re-open it; this
-    /// thread asks for a drawable every [`RECOVERY_PROBE`] instead, away from the decoder's
-    /// callback thread, and releases what it gets unpresented. `epoch`: the sink's.
-    fn spawn_probe(flight: Arc<Flight>, epoch: Instant) {
-        if flight.probing.swap(true, Relaxed) {
-            return;
-        }
-        let probe = Arc::clone(&flight);
-        let spawned = std::thread::Builder::new()
-            .name("rp-media-probe".into())
-            .spawn(move || {
-                loop {
-                    loop {
-                        std::thread::sleep(RECOVERY_PROBE);
-                        if probe.closed.load(Relaxed) || !probe.snapshot().slow {
-                            break;
-                        }
-                        let got = autoreleasepool(|_| probe.layer.nextDrawable().is_some());
-                        let now = Instant::now().saturating_duration_since(epoch);
-                        if !probe
-                            .step(now.as_micros() as u64, Event::Probed { got })
-                            .probe
-                        {
-                            break;
-                        }
-                    }
-                    probe.probing.store(false, Relaxed);
-                    // A slow call may have re-stuck the layer between the last check and the
-                    // store above, and found `probing` still set: take the probe over again.
-                    // With Relaxed ordering this can still miss it; the per-frame call in
-                    // `next_drawable` is what guarantees a probe. Keep both.
-                    if probe.closed.load(Relaxed)
-                        || !probe.snapshot().slow
-                        || probe.probing.swap(true, Relaxed)
-                    {
-                        break;
-                    }
-                }
-            });
-        if spawned.is_err() {
-            flight.probing.store(false, Relaxed);
-        }
-    }
-
-    /// Makes sure the recovery probe runs when the policy asks for it.
-    fn probe_if(step: Step, shared: &Shared) {
-        if step.probe
-            && let Some(flight) = &shared.flight
-        {
-            Flight::spawn_probe(Arc::clone(flight), shared.epoch);
-        }
+    /// The recovery probe, on the present thread when the policy answers [`Decision::Probe`]:
+    /// while the layer is closed as slow nothing is presented, so no presented handler may
+    /// come to re-open it. Asks for a drawable and releases it unpresented. `nextDrawable` can
+    /// block for a second; this thread draws nothing meanwhile, and the layer is closed anyway.
+    fn probe(&self, shared: &Shared) {
+        // A panic must not leave the policy waiting for a `Probed` that never comes.
+        let got = catch_unwind(AssertUnwindSafe(|| {
+            autoreleasepool(|_| self.layer.nextDrawable().is_some())
+        }))
+        .unwrap_or(false);
+        self.step(shared.us(Instant::now()), Event::Probed { got });
     }
 
     /// Takes the layer's next drawable for frame `id`, which holds a claim. Called without the
@@ -1086,7 +1059,6 @@ impl Flight {
         let took_us = asked.elapsed().as_nanos().div_ceil(1_000) as u64;
         let got = drawable.is_some();
         let step = self.step(shared.us(Instant::now()), Event::Asked { id, took_us, got });
-        Flight::probe_if(step, shared);
         // The whole wait of this frame: from the decode callback to here.
         shared
             .counters
@@ -1096,11 +1068,6 @@ impl Flight {
             shared.counters.skips.add(why);
         }
         drawable.filter(|_| step.decision == Decision::Draw { id })
-    }
-
-    /// Ends the recovery probe (teardown).
-    pub(super) fn clear(&self) {
-        self.closed.store(true, Relaxed);
     }
 }
 
@@ -1146,8 +1113,9 @@ pub(super) fn run_present(shared: &Weak<Shared>, flight: &Flight) {
 }
 
 impl Flight {
-    /// Draws the frame the policy holds once a drawable is shown, and gives it up when its
-    /// time is out. Sleeps on [`Flight::wake`] until a kick or the policy's `wake_at`, and
+    /// Draws the frame the policy holds once a drawable is shown (the kept frame on `Visible`
+    /// among them), gives it up when its time is out, and runs the recovery probe when the
+    /// policy says so. Sleeps on [`Flight::wake`] until a kick or the policy's `wake_at`, and
     /// ends once the sink raises `present_stop`.
     fn run_present(&self, shared: &Weak<Shared>) {
         interactive_qos();
@@ -1161,12 +1129,17 @@ impl Flight {
             }
             let now = strong.us(Instant::now());
             let applied = presenting.apply(now, Event::Poll, None);
-            if applied.draw.is_some() || applied.evicted.is_some() {
+            let probe = applied.step.decision == Decision::Probe;
+            if probe || applied.draw.is_some() || applied.evicted.is_some() {
                 drop(presenting);
                 // A panic must not end the thread: held frames would never be drawn again. A
                 // draw that unwound has already ended its frame (`Unwound`).
-                let settled =
-                    catch_unwind(AssertUnwindSafe(|| settle(&strong, self, applied, None)));
+                let settled = catch_unwind(AssertUnwindSafe(|| {
+                    settle(&strong, self, applied, None);
+                    if probe {
+                        self.probe(&strong);
+                    }
+                }));
                 if settled.is_err() {
                     eprintln!("rp-media: the present thread caught a panic and goes on");
                 }
@@ -1198,7 +1171,6 @@ fn settle(shared: &Shared, flight: &Flight, applied: Applied, own: Option<FrameI
         hand,
         ..
     } = applied;
-    Flight::probe_if(step, shared);
     if let Some((slot, why)) = evicted {
         give_up(shared, &slot.frame, why);
     }
@@ -1267,7 +1239,6 @@ fn draw_slot(shared: &Shared, flight: &Flight, slot: Slot) -> (bool, Option<Slot
         evicted,
         ..
     } = flight.apply(shared.us(Instant::now()), event, None);
-    Flight::probe_if(step, shared);
     if let Some((slot, why)) = evicted {
         give_up(shared, &slot.frame, why);
     }
@@ -1356,7 +1327,8 @@ fn presented_handler(flight: &Arc<Flight>, shared: &Shared) -> PresentedBlock {
             } else {
                 counters.glass_unreported.fetch_add(1, Relaxed);
             }
-            flight.step(now_us, Event::Shown);
+            let presented = shown_at > 0.0;
+            flight.step(now_us, Event::Shown { presented });
         }));
     })
 }
@@ -1701,13 +1673,11 @@ mod tests {
             decoded_at: Default::default(),
             claimed_at: Default::default(),
             shown_host: AtomicU64::new(0),
-            probing: AtomicBool::new(false),
-            closed: AtomicBool::new(false),
         }
     }
 
-    /// Closes the layer the way a frame does: its `nextDrawable` call is slow.
-    fn mark_slow(f: &Flight) {
+    /// Closes the layer the way a frame does at `now`: its `nextDrawable` call is slow.
+    fn mark_slow(f: &Flight, now: Us) {
         let id = f.next_id();
         let frame = Event::Frame {
             id,
@@ -1715,17 +1685,18 @@ mod tests {
             hold_us: 0,
             extra: 0,
         };
-        assert_eq!(lock(&f.presenting).policy.step(0, frame).decision, Decision::Draw { id });
+        assert_eq!(lock(&f.presenting).policy.step(now, frame).decision, Decision::Draw { id });
         let asked = f.step(
-            0,
+            now,
             Event::Asked {
                 id,
                 took_us: 30_000,
                 got: true,
             },
         );
-        assert!(asked.probe, "a slow call asks for the probe");
-        f.step(0, Event::Drawn { id });
+        assert!(asked.kick, "a slow call wakes the present thread for the probe");
+        f.step(now, Event::Drawn { id });
+        assert!(f.snapshot().slow);
     }
 
     #[test]
@@ -1745,27 +1716,31 @@ mod tests {
     }
 
     #[test]
-    fn the_probe_keeps_trying_while_stuck_and_exits_once_the_layer_reopens() {
-        // A layer with no device hands out nothing, so the probe never succeeds on its own.
-        let f = Arc::new(flight(3));
-        mark_slow(&f);
-        Flight::spawn_probe(Arc::clone(&f), Instant::now());
-        std::thread::sleep(RECOVERY_PROBE * 3 / 2);
-        assert!(
-            f.probing.load(Relaxed),
-            "still stuck: the probe keeps running"
-        );
-        assert!(f.snapshot().slow);
-        assert!(f.snapshot().probes >= 1);
-        f.step(0, Event::Visible);
-        std::thread::sleep(RECOVERY_PROBE * 3 / 2);
-        assert!(!f.probing.load(Relaxed), "re-opened: the probe has exited");
-        assert_eq!(
-            f.snapshot().recoveries,
-            0,
-            "re-opened by Visible, not by the probe"
-        );
-        assert_eq!(Arc::strong_count(&f), 1, "and released the flight");
+    fn the_present_thread_probes_while_stuck_and_stops_once_the_layer_reopens() {
+        // A layer with no size hands out nothing, so the probe never succeeds on its own.
+        let layer = CAMetalLayer::new();
+        // SAFETY: a live layer; the sink takes its own reference.
+        let sink = unsafe { super::super::VtMetalSink::with_layer(Retained::as_ptr(&layer) as _) }
+            .expect("a sink with a Metal device");
+        let shared = Arc::clone(&sink.shared);
+        let f = shared.flight.clone().expect("a presenter has a flight");
+        let probe = Duration::from_micros(super::super::policy::RECOVERY_PROBE_US);
+        mark_slow(&f, shared.us(Instant::now()));
+        // Probes are due at 0.5, 1.0, 1.5 and 2.0 s: asking for two leaves a second of slack.
+        std::thread::sleep(probe * 4);
+        let stuck = f.snapshot();
+        assert!(stuck.slow, "still stuck");
+        assert!(stuck.probes >= 2, "the probe keeps running: {stuck:?}");
+        f.step(shared.us(Instant::now()), Event::Visible { hold_kept: None });
+        let reopened = f.snapshot().probes;
+        // A probe already under way may still report; one that kept going would add two or
+        // more in this time.
+        std::thread::sleep(probe * 2);
+        let after = f.snapshot().probes;
+        assert!(after <= reopened + 1, "re-opened: no more probes ({reopened}, then {after})");
+        assert_eq!(f.snapshot().recoveries, 0, "re-opened by Visible, not by the probe");
+        drop((f, shared));
+        drop(sink); // joins the present thread
     }
 
     /// The present thread's wake: from `notify_one` on the flight's condvar (as the presented
@@ -1843,7 +1818,7 @@ mod tests {
                 },
             );
             f.step(now, Event::Drawn { id });
-            f.step(now, Event::Shown);
+            f.step(now, Event::Shown { presented: true });
         }
         let per_event = start.elapsed().as_nanos() as f64 / (frames * 4) as f64;
         println!("policy step under its mutex: {per_event:.1} ns per event, 4 events per frame");

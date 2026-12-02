@@ -1,8 +1,10 @@
 # Existing architectural debt suppressed by `deslop-please --allow`.
 # Fixing an entry here never fails CI; new issues not listed here fail.
 module-cycle rp_psn::account,rp_psn::http,rp_psn::remote
-# kept until PresentPolicy PR 6: PR 5 changed this tangle's members (draw_claimed went,
-# the present thread's settle/draw_slot/Unwound came), not its shape: Shared <-> Flight.
+# kept after PresentPolicy PR 6 (which removed spawn_probe/probe_if, not a tie): Shared <-> Flight
+# is 41 ties over 3 modules. Flight, settle, draw_slot and presented_handler read Shared's counters,
+# clock and presenter; Presenter::render and framegen (FrameGen, Slot) take &Shared too. Breaking it
+# means a sink context the present path gets instead of Shared: its own change, not narrow methods.
 tangle rp_media::apple::Shared,rp_media::apple::framegen::FrameGen,rp_media::apple::framegen::Report,rp_media::apple::framegen::Slot,rp_media::apple::present::Flight,rp_media::apple::present::Presenter,rp_media::apple::present::Unwound,rp_media::apple::present::draw_slot,rp_media::apple::present::give_up,rp_media::apple::present::on_frame,rp_media::apple::present::on_frame_within,rp_media::apple::present::presented_handler,rp_media::apple::present::settle
 field-leak rp_core::Inner::cmd_tx
 field-leak rp_core::Inner::controller

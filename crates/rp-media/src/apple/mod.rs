@@ -157,7 +157,8 @@ pub struct VtMetalSink {
     waiting_idr: bool,
     synchronous: bool,
     /// The present thread (`rp-media-present`): the display link's, or the one that draws
-    /// held frames in `direct` mode.
+    /// held frames (the kept one on `Visible` among them) and runs the recovery probe in
+    /// `direct` mode.
     present_thread: Option<JoinHandle<()>>,
     /// Picture in Picture's copy of the stream ([`pip`]).
     mirror: pip::Mirror,
@@ -564,20 +565,32 @@ impl VideoSink for VtMetalSink {
 
     fn set_presenting(&mut self, on: bool) {
         let shared = &self.shared;
-        // The decode callback asks the policy under this lock whether to keep its frame. The
-        // kept frame is shown after the lock is released. So a newer frame decoded meanwhile
-        // may be shown first, and the kept one covers it for one frame interval. Accepted: it
-        // happens once, on becoming visible. Showing draws on this thread when a drawable is
-        // free (a `nextDrawable` call, which can block up to 1 s on a stuck layer) and is
-        // otherwise held for the present thread; call it off the main thread. Hiding makes a
-        // held frame the kept one.
-        let event = if on { Event::Visible } else { Event::Hidden };
-        let applied = lock(&shared.presenting).apply(shared.us(Instant::now()), event, None);
+        // Never draws on this thread. Showing settles the gate (one drawable in flight until a
+        // frame reaches the glass); the frame kept while hidden becomes the held frame, in the
+        // same step under the policy's lock, and the present thread draws it, so no newer frame
+        // decoded meanwhile can be covered by it. Under the display link the kept frame goes
+        // to the mailbox. Hiding makes a held frame the kept one.
+        let hold_kept = match &shared.flight {
+            Some(flight) if on && !shared.display_link => Some(flight.next_id()),
+            _ => None,
+        };
+        let event = if on {
+            Event::Visible { hold_kept }
+        } else {
+            Event::Hidden
+        };
+        let now = shared.us(Instant::now());
+        let applied = match &shared.flight {
+            Some(flight) => flight.apply(now, event, None),
+            None => lock(&shared.presenting).apply(now, event, None),
+        };
         if applied.passed_over.is_some() {
             shared.counters.skipped_hidden.fetch_add(1, Relaxed);
         }
         if let Some(why) = applied.evicted_reason() {
-            shared.counters.skips.add(why); // a held generated frame, given up on hiding
+            // A held generated frame given up on hiding, or a held frame older than the kept
+            // one on showing (`Settling`).
+            shared.counters.skips.add(why);
         }
         if let Some(mut frame) = applied.show {
             // Shown late on purpose: presented, but kept out of the latency sums.
@@ -609,9 +622,6 @@ impl Drop for VtMetalSink {
         lock(&self.shared.mailbox).take();
         let frames = lock(&self.shared.presenting).take_frames();
         drop(frames);
-        if let Some(flight) = &self.shared.flight {
-            flight.clear();
-        }
     }
 }
 

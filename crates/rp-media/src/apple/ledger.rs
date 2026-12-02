@@ -1,6 +1,6 @@
 //! The drawable ledger: the pure count of Metal drawables in flight, and the rules for a layer
 //! that stops handing them out. `policy::PresentPolicy` owns the ledger and the stuck state that
-//! these verdicts set; `present::Flight` calls `nextDrawable` and spawns the probe.
+//! these verdicts set; `present::Flight` calls `nextDrawable` and runs the probe.
 //! Nothing here reads a clock, takes a lock or touches the layer.
 
 use std::time::Duration;
@@ -85,15 +85,20 @@ impl DrawableLedger {
         }
     }
 
-    /// Claims a drawable if one is free (or the "shown" callbacks are overdue). `extra` allows
-    /// that many more on their way to the screen than the layer's count says are free;
-    /// `nextDrawable` may then have to wait for one to come back. False: none is free yet.
-    pub(super) fn claim(&mut self, now_us: u64, extra: u32) -> bool {
-        let limit = self.busy + extra;
-        if self.count >= limit && now_us.saturating_sub(self.since_us) > PRESENT_STALE_US {
+    /// How many drawables may be on their way to the screen at once for a frame allowed
+    /// `extra` beyond the layer's count; `nextDrawable` may then have to wait for one to come
+    /// back.
+    pub(super) fn cap(&self, extra: u32) -> u32 {
+        self.busy + extra
+    }
+
+    /// Claims a drawable if fewer than `cap` are claimed (or the "shown" callbacks are
+    /// overdue). False: none is free yet.
+    pub(super) fn claim(&mut self, now_us: u64, cap: u32) -> bool {
+        if self.count >= cap && now_us.saturating_sub(self.since_us) > PRESENT_STALE_US {
             self.count = 0; // stop waiting for callbacks that are not coming
         }
-        if self.count < limit {
+        if self.count < cap {
             self.count += 1;
             self.since_us = now_us;
             true
@@ -102,11 +107,11 @@ impl DrawableLedger {
         }
     }
 
-    /// The earliest time a claim with `extra` can succeed if no drawable is reported shown
+    /// The earliest time a claim under `cap` can succeed if no drawable is reported shown
     /// before then: 0 when one is free now, otherwise the moment the stale rule forgives the
     /// claims.
-    pub(super) fn free_at(&self, extra: u32) -> u64 {
-        if self.count < self.busy + extra {
+    pub(super) fn free_at(&self, cap: u32) -> u64 {
+        if self.count < cap {
             0
         } else {
             self.since_us.saturating_add(PRESENT_STALE_US + 1)
@@ -131,7 +136,7 @@ mod tests {
     use std::time::Duration;
 
     fn claim(l: &mut DrawableLedger, now_us: u64, extra: u32) -> bool {
-        l.claim(now_us, extra)
+        l.claim(now_us, l.cap(extra))
     }
 
     #[test]
@@ -194,14 +199,14 @@ mod tests {
     #[test]
     fn free_at_is_now_with_room_and_the_stale_time_without() {
         let mut l = DrawableLedger::new(2);
-        assert_eq!(l.free_at(0), 0);
+        assert_eq!(l.free_at(l.cap(0)), 0);
         assert!(claim(&mut l, 1_000, 0));
-        assert_eq!(l.free_at(0), 1_001 + PRESENT_STALE_US);
-        assert_eq!(l.free_at(1), 0, "an extra claim still fits");
+        assert_eq!(l.free_at(l.cap(0)), 1_001 + PRESENT_STALE_US);
+        assert_eq!(l.free_at(l.cap(1)), 0, "an extra claim still fits");
         assert!(!claim(&mut l, PRESENT_STALE_US + 1_000, 0));
         assert!(claim(&mut l, 1_001 + PRESENT_STALE_US, 0), "free at that time");
         l.release();
-        assert_eq!(l.free_at(0), 0);
+        assert_eq!(l.free_at(l.cap(0)), 0);
     }
 
     #[test]

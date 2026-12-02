@@ -27,11 +27,16 @@ pub enum Skip {
     Texture,
     /// No command buffer or render encoder.
     Commands,
+    /// Replaced by a newer frame while the window settled (after it was shown again, or a new
+    /// stream began) and before any frame reached the glass. Not a drop: the window was not
+    /// showing frames yet. Not part of [`SkipCounts::real_drops`], nor of
+    /// [`SkipCounts::log_fields`].
+    Settling,
 }
 
 impl Skip {
     /// Every reason, in the order of [`SkipCounts::iter`].
-    pub const ALL: [Skip; 9] = [
+    pub const ALL: [Skip; 10] = [
         Skip::PoolFull,
         Skip::GeneratedLate,
         Skip::LayerStuck,
@@ -41,6 +46,7 @@ impl Skip {
         Skip::StaleDrawable,
         Skip::Texture,
         Skip::Commands,
+        Skip::Settling,
     ];
 
     /// A stable snake_case name, for log lines.
@@ -55,12 +61,14 @@ impl Skip {
             Skip::StaleDrawable => "stale_drawable",
             Skip::Texture => "texture",
             Skip::Commands => "commands",
+            Skip::Settling => "settling",
         }
     }
 
-    /// The reason loses a frame of the stream (a generated frame is not one).
+    /// The reason loses a frame of the stream: not a generated frame, and not one replaced
+    /// before the window showed frames.
     pub fn is_real_drop(self) -> bool {
-        self != Skip::GeneratedLate
+        !matches!(self, Skip::GeneratedLate | Skip::Settling)
     }
 }
 
@@ -96,9 +104,12 @@ impl SkipCounts {
         out
     }
 
-    /// `skip_<name>=<count>` for every reason, space separated.
+    /// `skip_<name>=<count>` for every reason but [`Skip::Settling`], space separated. Settling
+    /// came later and log lines print it at their end, so the existing fields keep their
+    /// places.
     pub fn log_fields(&self) -> String {
         self.iter()
+            .filter(|&(r, _)| r != Skip::Settling)
             .map(|(r, n)| format!("skip_{}={n}", r.name()))
             .collect::<Vec<_>>()
             .join(" ")
@@ -133,7 +144,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn real_drops_sum_every_reason_but_generated_late() {
+    fn real_drops_sum_every_reason_but_generated_late_and_settling() {
         let c = SkipCounters::default();
         for (i, r) in Skip::ALL.into_iter().enumerate() {
             for _ in 0..=i {
@@ -143,7 +154,8 @@ mod tests {
         let s = c.snapshot();
         let total: u64 = s.iter().map(|(_, n)| n).sum();
         assert_eq!(s.get(Skip::GeneratedLate), 2);
-        assert_eq!(s.real_drops(), total - 2);
+        assert_eq!(s.get(Skip::Settling), 10);
+        assert_eq!(s.real_drops(), total - 2 - 10);
         assert_eq!(c.real_drops(), s.real_drops());
     }
 
@@ -178,12 +190,13 @@ mod tests {
     }
 
     #[test]
-    fn log_fields_name_every_reason() {
+    fn log_fields_name_every_reason_but_settling_in_their_old_order() {
         let line = SkipCounts::default().log_fields();
-        assert_eq!(line.split(' ').count(), Skip::ALL.len());
+        assert_eq!(line.split(' ').count(), Skip::ALL.len() - 1);
         assert!(
             line.starts_with("skip_pool_full=0 skip_generated_late=0 "),
             "{line}"
         );
+        assert!(line.ends_with(" skip_commands=0"), "{line}");
     }
 }
