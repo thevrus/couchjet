@@ -411,3 +411,172 @@ fn av_and_poll_allocate_nothing_after_warm_up() {
     assert_eq!(n, 0, "allocations after warm-up");
     assert!(io.frames > 50 && io.audio > 20 && io.events > 5, "the script exercised the paths: {} frames, {} audio, {} events", io.frames, io.audio, io.events);
 }
+
+// ---------------------------------------------------------------------------------------------
+// H.265 loss concealment, on the cut live capture (`ref_gate::phase0_cut`)
+
+const FRAME_US: u64 = 16_667;
+/// The capture's real drops: the frame before each of these AUs never reached the dump.
+const DROPPED_BEFORE: [usize; 2] = [121, 240];
+
+fn media_h265(idr_wait_on_loss: bool, drop_frame_every: Option<u32>) -> MediaRx {
+    MediaRx::new(MediaConfig { codec: Codec::H265, fps: 60, deadline_us: DEADLINE_US, start_us: 0, verbose: false, drop_frame_every, idr_wait_on_loss })
+}
+
+/// A connected MediaRx configured with the capture's profile header, its connect-time IDR ask
+/// drained, and the capture's AUs.
+fn h265_setup(m: &mut MediaRx, io: &mut impl StreamIo) -> Vec<Vec<u8>> {
+    let (header, aus) = crate::stream::ref_gate::phase0_cut();
+    m.configure(&StreamInfo { video_profiles: vec![VideoProfile { width: 1920, height: 1080, header }], audio_header: [9; 14] }, io);
+    m.connected(0);
+    m.asks().for_each(drop);
+    aus
+}
+
+/// `order` (indexes into `aus`) as one-unit frames: consecutive frame indexes, except that one
+/// index is left out wherever `gap_before` names the AU (a frame that never arrived).
+fn h265_frames(aus: &[Vec<u8>], order: &[usize], gap_before: &[usize]) -> Vec<(AvHeader, Vec<u8>)> {
+    let mut fi = 0u16;
+    order
+        .iter()
+        .map(|&i| {
+            fi += 1 + gap_before.contains(&i) as u16;
+            frame(fi, 0, &aus[i])
+        })
+        .collect()
+}
+
+/// Feeds `frames` one frame interval apart from `t0`, polling after each; the asks, in order.
+fn play(m: &mut MediaRx, io: &mut ScriptIo, t0: u64, frames: &[(AvHeader, Vec<u8>)]) -> Vec<Ask> {
+    let mut asked = vec![];
+    for (k, f) in frames.iter().enumerate() {
+        let t = t0 + k as u64 * FRAME_US;
+        feed(m, t, f, io);
+        m.poll(t, false, io);
+        asked.extend(m.asks());
+    }
+    asked
+}
+
+#[test]
+fn h265_after_each_real_drop_only_the_frame_that_uses_the_lost_picture_is_skipped() {
+    let (mut m, mut io) = (media_h265(false, None), ScriptIo::default());
+    let aus = h265_setup(&mut m, &mut io);
+    io.take();
+    let order: Vec<usize> = (0..aus.len()).collect();
+    let frames = h265_frames(&aus, &order, &DROPPED_BEFORE);
+    let asked = play(&mut m, &mut io, 1_000_000, &frames);
+    // AU 121 sits at frame index 123 (one gap before it), AU 240 at 243.
+    assert_eq!(asked, [Ask::Corrupt { from: 122, to: 122 }, Ask::Corrupt { from: 242, to: 242 }], "no IDR ask");
+    let want: Vec<u16> = frames.iter().map(|f| f.0.frame_index).filter(|&i| i != 123 && i != 243).collect();
+    assert_eq!(delivered(&mut io), want);
+    let s = m.sample(10_000_000, false, LinkFacts::default());
+    assert_eq!((s.net.frames, s.net.corrupt, s.net.concealed, s.asm_skipped), (258, 2, 2, 0));
+}
+
+#[test]
+fn h265_a_dependent_chain_is_skipped_whole_and_asks_for_one_idr_after_150_ms() {
+    let (mut m, mut io) = (media_h265(false, None), ScriptIo::default());
+    let aus = h265_setup(&mut m, &mut io);
+    io.take();
+    // AU 100 is lost as well. Every picture after it predicts from the one before, so 101..=118
+    // all depend on it (300 ms); then the capture's second IDR (AU 53) and the frames after it.
+    let mut order: Vec<usize> = (0..=118).filter(|&i| i != 100).collect();
+    order.extend(53..=60);
+    let frames = h265_frames(&aus, &order, &[101]);
+    let t0 = 1_000_000;
+    let asked = play(&mut m, &mut io, t0, &frames);
+    assert_eq!(asked, [Ask::Corrupt { from: 101, to: 101 }, Ask::Idr], "one IDR ask for the whole run");
+    let got = delivered(&mut io);
+    let first = order.iter().position(|&i| i == 101).unwrap();
+    let chain: Vec<u16> = frames[first..first + 18].iter().map(|f| f.0.frame_index).collect();
+    assert!(got.iter().all(|i| !chain.contains(i)), "the whole chain is held back: {got:?}");
+    assert_eq!(got.len(), order.len() - chain.len());
+    let tail: Vec<u16> = frames[frames.len() - 8..].iter().map(|f| f.0.frame_index).collect();
+    assert_eq!(got[got.len() - 8..], tail, "the IDR and what follows it");
+    // The ask goes out once the run has lasted 150 ms: 9 frames after AU 101, not before.
+    let (mut m, mut io) = (media_h265(false, None), ScriptIo::default());
+    h265_setup(&mut m, &mut io);
+    let at = first + 9;
+    assert!(!play(&mut m, &mut io, t0, &frames[..at]).contains(&Ask::Idr));
+    assert_eq!(play(&mut m, &mut io, t0 + at as u64 * FRAME_US, &frames[at..at + 1]), [Ask::Idr]);
+}
+
+#[test]
+fn h265_a_header_that_does_not_parse_passes_until_a_loss_then_waits_for_an_irap() {
+    let (mut m, mut io) = (media_h265(false, None), ScriptIo::default());
+    let aus = h265_setup(&mut m, &mut io);
+    io.take();
+    let mut frames = h265_frames(&aus, &[0, 1, 2], &[]);
+    // A TRAIL_R slice cut inside its header, frame 4: no loss yet, so it passes.
+    frames.push(frame(4, 0, &[0, 0, 0, 1, 0x02, 0x01, 0xc0]));
+    assert_eq!(play(&mut m, &mut io, 1_000_000, &frames), []);
+    assert_eq!(delivered(&mut io), [1, 2, 3, 4]);
+    // Frame 5 is lost; 6 parses fine, but tracking is off after the failure: held back, and an
+    // IDR asked at once, as before concealment. The IDR (AU 53) and what follows pass.
+    let after: Vec<_> = [3usize, 53, 54].iter().zip(6u16..).map(|(&au, fi)| frame(fi, 0, &aus[au])).collect();
+    let asked = play(&mut m, &mut io, 2_000_000, &after);
+    assert_eq!(asked, [Ask::Corrupt { from: 5, to: 5 }, Ask::Idr]);
+    assert_eq!(delivered(&mut io), [7, 8]);
+}
+
+#[test]
+fn h265_drop_frame_every_conceals_the_frames_that_use_the_dropped_one() {
+    // Non-IDR #30 is AU 30. The capture's console never heard of this drop, so every later
+    // picture still predicts from it: 31 and 32 are held back.
+    let (mut m, mut io) = (media_h265(false, Some(30)), ScriptIo::default());
+    let aus = h265_setup(&mut m, &mut io);
+    io.take();
+    let order: Vec<usize> = (0..=32).collect();
+    let asked = play(&mut m, &mut io, 1_000_000, &h265_frames(&aus, &order, &[]));
+    assert_eq!(asked, [Ask::Corrupt { from: 31, to: 31 }]);
+    assert_eq!(delivered(&mut io), (1..=30).collect::<Vec<u16>>());
+    let s = m.sample(5_000_000, false, LinkFacts::default());
+    assert_eq!((s.net.corrupt, s.net.concealed), (1, 2));
+}
+
+/// The escape hatch: H.265 with `idr_wait_on_loss` behaves as before concealment.
+#[test]
+fn h265_with_idr_wait_on_loss_asks_for_an_idr_and_skips_until_one_comes() {
+    let (mut m, mut io) = (media_h265(true, None), ScriptIo::default());
+    let aus = h265_setup(&mut m, &mut io);
+    io.take();
+    let mut order: Vec<usize> = (0..=125).collect();
+    order.extend(53..=55);
+    let frames = h265_frames(&aus, &order, &DROPPED_BEFORE);
+    let asked = play(&mut m, &mut io, 1_000_000, &frames);
+    assert_eq!(asked[..2], [Ask::Corrupt { from: 122, to: 122 }, Ask::Idr]);
+    let got = delivered(&mut io);
+    assert_eq!(got.len(), 121 + 3, "AUs 121..=125 held back by the assembler until the IDR");
+    let s = m.sample(10_000_000, false, LinkFacts::default());
+    assert_eq!((s.net.concealed, s.asm_skipped), (0, 5));
+}
+
+/// The H.265 frame path with concealment allocates nothing after warm-up either: real AUs,
+/// real drops, a dependent chain that asks for IDRs, and the IDR that ends it.
+#[test]
+fn h265_concealment_allocates_nothing_after_warm_up() {
+    let (mut m, mut io) = (media_h265(false, None), CountIo::default());
+    let aus = h265_setup(&mut m, &mut io);
+    let mut order: Vec<usize> = (0..aus.len()).filter(|&i| i != 200).collect();
+    order.extend(53..=80);
+    let frames = h265_frames(&aus, &order, &[121, 201, 240]);
+    let (mut t, mut idr_asks) = (0, 0);
+    let mut run = |m: &mut MediaRx, io: &mut CountIo, frames: &[(AvHeader, Vec<u8>)]| {
+        for (h, d) in frames {
+            t += FRAME_US;
+            m.av(t, h, d, io);
+            m.poll(t, false, io);
+            for a in m.asks() {
+                idr_asks += (a == Ask::Idr) as u32;
+            }
+        }
+    };
+    let (warm, hot) = frames.split_at(60);
+    run(&mut m, &mut io, warm);
+    let n = crate::alloc_count::counted(|| run(&mut m, &mut io, hot));
+    assert_eq!(n, 0, "allocations after warm-up");
+    let s = m.sample(t, false, LinkFacts::default());
+    assert!(idr_asks >= 2 && s.net.concealed > 50 && io.frames > 150, "{idr_asks} IDR asks, {} concealed, {} frames", s.net.concealed, io.frames);
+}
+
