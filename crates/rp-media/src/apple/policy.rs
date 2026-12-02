@@ -198,7 +198,11 @@ impl PresentPolicy {
                         self.gate = Gate::Stuck { until };
                     }
                 }
-                match self.find(id) {
+                let found = self.find(id);
+                // Only a frame answered `Draw` asks; one unknown here would be a frame that
+                // got a drawable and is counted nowhere.
+                debug_assert!(found.is_some(), "Asked for unknown frame {id:?}");
+                match found {
                     Some(_) if got => Decision::Draw,
                     Some(at) => self.give_up(at, Skip::LayerRefused),
                     None => Decision::Idle,
@@ -503,7 +507,6 @@ mod tests {
         let mut p = PresentPolicy::new(3);
         for event in [
             Event::Poll { id: FrameId(9) },
-            asked(9, 1, true),
             Event::Drawn { id: FrameId(9) },
             Event::Refused {
                 id: FrameId(9),
@@ -516,6 +519,13 @@ mod tests {
         draw(&mut p, 0, 0);
         let late = p.step(0, Event::Poll { id: FrameId(0) }).decision;
         assert_eq!(late, Decision::Idle, "already drawn");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "Asked for unknown frame")]
+    fn asked_for_a_frame_it_does_not_know_is_a_bug() {
+        PresentPolicy::new(3).step(0, asked(9, 1, true));
     }
 
     // ---- traces: today's behaviour, pinned ----
@@ -680,6 +690,8 @@ mod tests {
     struct Sim<'a> {
         trace: &'a Trace,
         p: PresentPolicy,
+        /// Today's presenter as it was before the policy, fed the same events in lockstep.
+        oracle: Oracle,
         arrivals: Vec<Arrival>,
         heap: BinaryHeap<Reverse<(Us, usize)>>,
         happenings: Vec<Happening>,
@@ -704,6 +716,7 @@ mod tests {
             let mut sim = Self {
                 trace,
                 p: PresentPolicy::new(trace.depth),
+                oracle: Oracle::new(trace.depth),
                 heap: BinaryHeap::new(),
                 happenings: Vec::new(),
                 busy: vec![false; threads],
@@ -733,6 +746,22 @@ mod tests {
             sim
         }
 
+        /// Feeds `event` to the policy and to the oracle; their answers must be the same.
+        fn step(&mut self, t: Us, event: Event) -> Step {
+            let step = self.p.step(t, event);
+            let old = self.oracle.step(t, event);
+            assert_eq!(
+                step, old,
+                "at {t} on {event:?}: the policy differs from c609d62"
+            );
+            assert_eq!(
+                self.p.snapshot(),
+                self.oracle.snapshot(),
+                "at {t} on {event:?}"
+            );
+            step
+        }
+
         fn at(&mut self, t: Us, happening: Happening) {
             self.heap.push(Reverse((t, self.happenings.len())));
             self.happenings.push(happening);
@@ -751,7 +780,7 @@ mod tests {
                             let a = self.arrivals[i];
                             let id = FrameId(i as u64);
                             let (kind, hold_us, extra) = (a.kind, a.hold_us, a.extra);
-                            let step = self.p.step(
+                            let step = self.step(
                                 t,
                                 Event::Frame {
                                     id,
@@ -764,7 +793,7 @@ mod tests {
                         }
                     }
                     Happening::Poll(i) => {
-                        let step = self.p.step(
+                        let step = self.step(
                             t,
                             Event::Poll {
                                 id: FrameId(i as u64),
@@ -774,11 +803,11 @@ mod tests {
                     }
                     Happening::Asked(i) => self.asked(t, i),
                     Happening::Shown => {
-                        self.p.step(t, Event::Shown);
+                        self.step(t, Event::Shown);
                         self.in_flight -= 1;
                     }
                     Happening::Script(k) => {
-                        self.p.step(t, self.trace.script[k].1);
+                        self.step(t, self.trace.script[k].1);
                     }
                     Happening::Probe => {
                         let got = self.trace.probe_gets;
@@ -787,7 +816,7 @@ mod tests {
                         let frames_left = self.ended.iter().any(|&e| !e);
                         if frames_left
                             && self.p.snapshot().slow
-                            && self.p.step(t, Event::Probed { got }).probe
+                            && self.step(t, Event::Probed { got }).probe
                         {
                             self.at(t + PROBE_US, Happening::Probe);
                         } else {
@@ -838,7 +867,7 @@ mod tests {
                 .iter()
                 .any(|&(a, b)| (a..b).contains(&from));
             let id = FrameId(i as u64);
-            let step = self.p.step(
+            let step = self.step(
                 t,
                 Event::Asked {
                     id,
@@ -862,7 +891,7 @@ mod tests {
             } else {
                 Event::Drawn { id }
             };
-            if let Decision::Skip(why) = self.p.step(t, event).decision {
+            if let Decision::Skip(why) = self.step(t, event).decision {
                 self.out.skips[why as usize] += 1;
                 return self.end(t, i);
             }
@@ -904,6 +933,147 @@ mod tests {
             self.busy[thread] = false;
             if let Some(next) = self.queue[thread].pop_front() {
                 self.at(t, Happening::Arrive(next));
+            }
+        }
+    }
+
+    /// The presenter's rules as they were before the policy, copied from c609d62
+    /// (`present.rs`: `Flight::{claim_soon, shown, release, next_drawable, probe_result,
+    /// unstick}` over `stuck_until_us`; `ledger.rs`: `DrawableLedger::claim`, `Asked::of`), each
+    /// call recast as the event that stands for it. It shares no code with the policy, so the
+    /// traces check every per-frame decision against the old presenter. Keep it frozen: PR 5
+    /// and PR 6 change the policy's numbers on purpose and retire this check with them.
+    struct Oracle {
+        busy: u32,
+        count: u32,
+        since_us: Us,
+        /// `ledger::OPEN` (0), a retry time, or `ledger::SLOW` (`Us::MAX`).
+        stuck_until_us: Us,
+        /// Frames between `Frame` and their end: deadline, extra, generated.
+        frames: std::collections::HashMap<u64, (Us, u32, bool)>,
+        probes: u64,
+        recoveries: u64,
+    }
+
+    impl Oracle {
+        const SLOW: Us = Us::MAX;
+
+        fn new(depth: usize) -> Self {
+            let frames = Default::default();
+            let busy = depth as u32 - 1;
+            Self {
+                busy,
+                count: 0,
+                since_us: 0,
+                stuck_until_us: 0,
+                frames,
+                probes: 0,
+                recoveries: 0,
+            }
+        }
+
+        fn snapshot(&self) -> Snapshot {
+            let slow = self.stuck_until_us == Self::SLOW;
+            Snapshot {
+                slow,
+                probes: self.probes,
+                recoveries: self.recoveries,
+            }
+        }
+
+        fn give_up(&mut self, id: u64, why: Skip) -> Decision {
+            self.count = self.count.saturating_sub(1); // `Flight::release`
+            let generated = self.frames.remove(&id).expect("known frame").2;
+            Decision::Skip(if generated { Skip::GeneratedLate } else { why })
+        }
+
+        fn step(&mut self, now: Us, event: Event) -> Step {
+            let mut probe = false;
+            let decision = match event {
+                Event::Configure | Event::Visible => {
+                    self.stuck_until_us = 0;
+                    Decision::Idle
+                }
+                Event::Frame {
+                    id,
+                    kind,
+                    hold_us,
+                    extra,
+                } => {
+                    let entry = (now + Us::from(hold_us), extra, kind == Kind::Generated);
+                    self.frames.insert(id.0, entry);
+                    self.claim(now, id.0, &mut probe)
+                }
+                // `Us::MAX`: it already holds a claim (set below).
+                Event::Poll { id } if self.frames.get(&id.0).is_some_and(|f| f.0 != Us::MAX) => {
+                    self.claim(now, id.0, &mut probe)
+                }
+                Event::Asked { id, took_us, got } if self.frames.contains_key(&id.0) => {
+                    if took_us > 20_000 {
+                        self.stuck_until_us = Self::SLOW;
+                        probe = true;
+                    } else if !got {
+                        self.stuck_until_us = now + 250_000;
+                    }
+                    if got {
+                        Decision::Draw
+                    } else {
+                        self.give_up(id.0, Skip::LayerRefused)
+                    }
+                }
+                Event::Drawn { id } => {
+                    self.frames.remove(&id.0);
+                    Decision::Idle
+                }
+                Event::Refused { id, why } if self.frames.contains_key(&id.0) => {
+                    self.give_up(id.0, why)
+                }
+                Event::Shown => {
+                    self.stuck_until_us = 0;
+                    self.since_us = now;
+                    self.count = self.count.saturating_sub(1);
+                    Decision::Idle
+                }
+                Event::Probed { got } => {
+                    self.probes += 1;
+                    if got && self.stuck_until_us == Self::SLOW {
+                        self.stuck_until_us = 0;
+                        self.recoveries += 1;
+                    }
+                    probe = self.stuck_until_us == Self::SLOW;
+                    Decision::Idle
+                }
+                Event::Poll { .. } | Event::Asked { .. } | Event::Refused { .. } => Decision::Idle,
+            };
+            Step { decision, probe }
+        }
+
+        /// One pass of `claim_soon`, then `next_drawable`'s stuck check for a granted claim.
+        fn claim(&mut self, now: Us, id: u64, probe: &mut bool) -> Decision {
+            let (deadline, extra, generated) = self.frames[&id];
+            let limit = self.busy + extra;
+            if self.count >= limit && now.saturating_sub(self.since_us) > 100_000 {
+                self.count = 0;
+            }
+            if self.count < limit {
+                self.count += 1;
+                self.since_us = now;
+                if now < self.stuck_until_us {
+                    *probe = self.stuck_until_us == Self::SLOW;
+                    return self.give_up(id, Skip::LayerStuck);
+                }
+                // Still waiting for its drawable: Asked ends it.
+                self.frames.insert(id, (Us::MAX, extra, generated));
+                Decision::Draw
+            } else if now >= deadline {
+                self.frames.remove(&id);
+                Decision::Skip(if generated {
+                    Skip::GeneratedLate
+                } else {
+                    Skip::PoolFull
+                })
+            } else {
+                Decision::Wait
             }
         }
     }
