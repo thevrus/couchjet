@@ -277,6 +277,46 @@ impl Rps {
         if negative { self.n_neg += 1 } else { self.n_pos += 1 }
         Ok(())
     }
+
+    /// The set predicted from this one (inter RPS prediction, 7-61 and 7-62): each picture
+    /// moved by `delta_rps`, plus `delta_rps` itself as entry `num_delta_pocs()`; `used` and
+    /// `use_delta` have one flag per entry of this set and one for that extra entry.
+    fn predicted(&self, delta_rps: i32, used: &[bool], use_delta: &[bool]) -> R<Rps> {
+        let mut out = Rps::EMPTY;
+        let n = self.num_delta_pocs();
+        let (nneg, npos) = (usize::from(self.n_neg), usize::from(self.n_pos));
+        let d = |j: usize| self.delta[j] + delta_rps;
+        // (7-61): negative pictures, from the reference set's positive ones nearest the current
+        // picture, then deltaRps itself, then its negative ones.
+        for j in (0..npos).rev() {
+            if d(nneg + j) < 0 && use_delta[nneg + j] {
+                out.push(d(nneg + j), used[nneg + j], true)?;
+            }
+        }
+        if delta_rps < 0 && use_delta[n] {
+            out.push(delta_rps, used[n], true)?;
+        }
+        for j in 0..nneg {
+            if d(j) < 0 && use_delta[j] {
+                out.push(d(j), used[j], true)?;
+            }
+        }
+        // (7-62): the same for positive pictures.
+        for j in (0..nneg).rev() {
+            if d(j) > 0 && use_delta[j] {
+                out.push(d(j), used[j], false)?;
+            }
+        }
+        if delta_rps > 0 && use_delta[n] {
+            out.push(delta_rps, used[n], false)?;
+        }
+        for j in 0..npos {
+            if d(nneg + j) > 0 && use_delta[nneg + j] {
+                out.push(d(nneg + j), used[nneg + j], false)?;
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// st_ref_pic_set(`idx`) (7.3.7) with `sets` the SPS's sets so far; `idx == sets.len()` in a
@@ -314,38 +354,7 @@ fn st_ref_pic_set(b: &mut Bits, idx: usize, num_sets: usize, sets: &[Rps]) -> R<
             use_delta[j] = b.flag()?;
         }
     }
-    let (nneg, npos) = (usize::from(r.n_neg), usize::from(r.n_pos));
-    let d = |j: usize| r.delta[j] + delta_rps;
-    // (7-61): negative pictures, from the reference set's positive ones nearest the current
-    // picture, then deltaRps itself, then its negative ones.
-    for j in (0..npos).rev() {
-        if d(nneg + j) < 0 && use_delta[nneg + j] {
-            out.push(d(nneg + j), used[nneg + j], true)?;
-        }
-    }
-    if delta_rps < 0 && use_delta[n] {
-        out.push(delta_rps, used[n], true)?;
-    }
-    for j in 0..nneg {
-        if d(j) < 0 && use_delta[j] {
-            out.push(d(j), used[j], true)?;
-        }
-    }
-    // (7-62): the same for positive pictures.
-    for j in (0..nneg).rev() {
-        if d(j) > 0 && use_delta[j] {
-            out.push(d(j), used[j], false)?;
-        }
-    }
-    if delta_rps > 0 && use_delta[n] {
-        out.push(delta_rps, used[n], false)?;
-    }
-    for j in 0..npos {
-        if d(nneg + j) > 0 && use_delta[nneg + j] {
-            out.push(d(nneg + j), used[nneg + j], false)?;
-        }
-    }
-    Ok(out)
+    r.predicted(delta_rps, &used[..=n], &use_delta[..=n])
 }
 
 // ---------------------------------------------------------------------------------------------
