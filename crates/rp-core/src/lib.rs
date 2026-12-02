@@ -19,6 +19,7 @@ mod passcode;
 mod pipeline;
 mod qos;
 mod regist_file;
+mod stream;
 pub mod rudp_channel;
 
 use events::EventQueue;
