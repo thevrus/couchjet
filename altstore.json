@@ -1,0 +1,37 @@
+{
+  "name": "Couchjet",
+  "identifier": "dev.couchjet.source",
+  "sourceURL": "https://thevrus.github.io/couchjet/altstore.json",
+  "website": "https://couchjet.app",
+  "iconURL": "https://thevrus.github.io/couchjet/icon.png",
+  "apps": [
+    {
+      "name": "Couchjet",
+      "bundleIdentifier": "dev.couchjet.ios",
+      "developerName": "Couchjet",
+      "subtitle": "Play your PS5 on iPad and iPhone.",
+      "localizedDescription": "Play your PS5 on iPad and iPhone over your home network or the internet.",
+      "iconURL": "https://thevrus.github.io/couchjet/icon.png",
+      "versions": [
+        {
+          "version": "0.1.1",
+          "buildVersion": "1001",
+          "date": "2026-12-02T21:37:18Z",
+          "downloadURL": "https://github.com/thevrus/couchjet/releases/download/v0.1.1/Couchjet-0.1.1.ipa",
+          "size": 18834897,
+          "sha256": "9ae051909374f215c2839679a765222dc40d06a67720c97e2ae462ce75c613c5",
+          "minOSVersion": "26.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSBluetoothAlwaysUsageDescription": "Couchjet reads your controller's battery level over Bluetooth, so it can show it while you play.",
+          "NSMicrophoneUsageDescription": "Couchjet uses the microphone only when you turn on voice chat, so friends in your party can hear you.",
+          "NSLocalNetworkUsageDescription": "Couchjet looks for PlayStation consoles on your network so you can play them on this device."
+        }
+      }
+    }
+  ],
+  "news": []
+}
