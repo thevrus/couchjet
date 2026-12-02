@@ -17,10 +17,8 @@ mod netcheck;
 mod pair;
 mod passcode;
 mod pipeline;
-mod probe;
 mod qos;
 mod regist_file;
-mod resilience;
 pub mod rudp_channel;
 
 use events::EventQueue;

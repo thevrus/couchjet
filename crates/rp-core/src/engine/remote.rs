@@ -16,7 +16,7 @@
 //! Not yet checked against a console.
 
 use super::{Ctx, Fail, LOGIN_POLL, LoginLimits, attempt, ctrl_login, fatal, other, random};
-use crate::probe::Probe;
+use super::probe::Probe;
 use crate::rudp_channel::RudpChannel;
 use crate::{Codec, Inner, SessionError, SessionEvent};
 use rp_proto::ctrl::{Ctrl, CtrlConfig, CtrlEvent, msg};

@@ -6,7 +6,7 @@
 //! time passed in, so every path is tested without a console.
 
 use super::Fail;
-use crate::resilience::{self, Level, Reconnect};
+use super::resilience::{self, Level, Reconnect};
 use crate::{Codec, Picture, SessionConfig, SessionError};
 use rp_proto::discovery::Console;
 use rp_proto::stream::Codec as ProtoCodec;
@@ -203,7 +203,7 @@ impl Policy {
 mod tests {
     use super::*;
     use crate::engine::{fatal, other};
-    use crate::resilience::RECONNECT_WAIT;
+    use super::super::resilience::RECONNECT_WAIT;
 
     const WAIT: Next = Next::Reconnect(RECONNECT_WAIT);
     const FALLBACK: Next = Next::Fallback(FALLBACK_WAIT);
