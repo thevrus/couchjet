@@ -124,6 +124,7 @@ fn run(args: &[&str], json: bool) -> Result<(), Fail> {
             s(rest_cmd::run(&r.ip.to_string(), &r.regist))
         }
         ["screenshot", rest @ ..] => {
+            args::check_collision(rest, screenshot_cmd::is_out_path, named_cmd::load_all)?;
             let spec = args::split_spec_unless(rest, screenshot_cmd::is_out_path)?;
             let opts = screenshot_cmd::parse(spec.rest())?;
             let r = args::resolve(spec, named_cmd::load_all)?;
@@ -131,6 +132,7 @@ fn run(args: &[&str], json: bool) -> Result<(), Fail> {
         }
         ["press", rest @ ..] => {
             press_cmd::gate()?;
+            args::check_collision(rest, press_cmd::is_button, named_cmd::load_all)?;
             let spec = args::split_spec_unless(rest, press_cmd::is_button)?;
             let opts = press_cmd::parse(spec.rest())?;
             let r = args::resolve(spec, named_cmd::load_all)?;

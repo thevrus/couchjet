@@ -37,6 +37,17 @@ pub fn check_name(name: &str) -> Result<(), String> {
     if bad { Err(format!("bad console name {name:?} (no spaces, not an address, not `default`)")) } else { Ok(()) }
 }
 
+/// For a console being saved now: also not a button or an output file name, which `rp press`
+/// and `rp screenshot` read as such before they read a console name. Names already in the
+/// file still load (`check_name`), and those commands refuse to guess when one collides.
+pub fn check_new_name(name: &str) -> Result<(), String> {
+    check_name(name)?;
+    if crate::press_cmd::is_button(name) || crate::screenshot_cmd::is_out_path(name) {
+        return Err(format!("bad console name {name:?} (it reads as a button or a .jpg/.jpeg file name)"));
+    }
+    Ok(())
+}
+
 impl Consoles {
     pub fn parse(text: &str) -> Result<Consoles, String> {
         let mut c = Consoles::default();
@@ -183,6 +194,16 @@ mod tests {
         c.upsert(Entry { name: "attic".into(), ip: "10.0.0.8".parse().unwrap(), regist: "/keys/attic.regist".into(), ps4: true });
         c.set_default("attic");
         c
+    }
+
+    #[test]
+    fn new_names_cannot_be_buttons_or_jpeg_paths() {
+        for bad in ["cross", "l2", "share", "ps", "a.jpg", "shot.JPEG"] {
+            assert!(check_new_name(bad).is_err(), "{bad}");
+        }
+        assert!(check_new_name("den").is_ok() && check_new_name("jpg").is_ok());
+        // An existing file with such a name still loads.
+        assert!(Consoles::parse("cross 10.0.0.7 /k/r\n").is_ok());
     }
 
     fn temp(tag: &str) -> PathBuf {

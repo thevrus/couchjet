@@ -64,6 +64,22 @@ pub fn split_spec_unless<'a>(args: &'a [&'a str], not_a_console: impl Fn(&str) -
     }
 }
 
+/// The first argument reads as a button or an output file. A saved console of that name makes
+/// it ambiguous, so say so instead of guessing. A consoles file that cannot be read is no
+/// collision: resolving the console reports that.
+pub fn check_collision(args: &[&str], not_a_console: impl Fn(&str) -> bool, load: impl FnOnce() -> Result<Consoles, Fail>) -> Result<(), Fail> {
+    let [first, ..] = args else { return Ok(()) };
+    if first.parse::<IpAddr>().is_ok() || !not_a_console(first) {
+        return Ok(());
+    }
+    match load() {
+        Ok(c) if c.get(first).is_some() => {
+            Err(Fail::usage(format!("{first} is both a saved console and a button/output file: use the address form or rename it")))
+        }
+        _ => Ok(()),
+    }
+}
+
 impl<'a> Spec<'a> {
     /// The arguments after the console, whichever form named it.
     pub fn rest(&self) -> &'a [&'a str] {
@@ -148,6 +164,20 @@ mod tests {
             Ok(Spec::Explicit { ip: "10.0.0.9", regist: "k", rest: &["a.jpg"] })
         );
         assert_eq!(split_spec(&["attic", "a.jpg"]).unwrap().rest(), &["a.jpg"]);
+    }
+
+    #[test]
+    fn a_saved_console_named_like_the_first_argument_is_refused() {
+        let is_file = |a: &str| a.ends_with(".jpg");
+        let mut c = saved();
+        c.upsert(Entry { name: "x.jpg".into(), ip: "10.0.0.9".parse().unwrap(), regist: "/k/x".into(), ps4: false });
+        let e = check_collision(&["x.jpg"], is_file, || Ok(c.clone())).unwrap_err();
+        assert_eq!(e.code, 2);
+        assert!(e.msg.contains("both a saved console and a button/output file"));
+        assert_eq!(check_collision(&["y.jpg"], is_file, || Ok(c.clone())), Ok(()));
+        assert_eq!(check_collision(&["den"], is_file, || panic!("loaded")), Ok(()));
+        assert_eq!(check_collision(&["10.0.0.9"], is_file, || panic!("loaded")), Ok(()));
+        assert_eq!(check_collision(&[], is_file, || panic!("loaded")), Ok(()));
     }
 
     #[test]

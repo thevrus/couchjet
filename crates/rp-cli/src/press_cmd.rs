@@ -15,9 +15,12 @@ and can get an account or console suspended, so set RP_ALLOW_INPUT=1 only for yo
 
 const DEFAULT_HOLD_MS: u64 = 100;
 const DEFAULT_GAP_MS: u64 = 250;
+const MAX_MS: u64 = 10_000;
 /// Time for the console to see the controller before the first press.
 const SETTLE: Duration = Duration::from_millis(500);
 /// Time for the game to draw the result of the last press before a still.
+/// Time for the final release to leave before the session stops.
+const RELEASE: Duration = Duration::from_millis(150);
 const DRAW: Duration = Duration::from_millis(700);
 
 const NAMES: &str = "cross circle square triangle up down left right l1 r1 l2 r2 l3 r3 options create share ps touchpad";
@@ -89,7 +92,10 @@ pub fn parse<'a>(rest: &[&'a str]) -> Result<Opts<'a>, Fail> {
     let mut it = rest.iter();
     while let Some(&a) = it.next() {
         let mut val = || it.next().copied().ok_or_else(|| Fail::usage(format!("{a}: missing value")));
-        let num = |v: &str| v.parse::<u64>().map_err(|e| Fail::usage(format!("{a}: {e}")));
+        let num = |v: &str| {
+            let n = v.parse::<u64>().map_err(|e| Fail::usage(format!("{a}: {e}")))?;
+            if n > MAX_MS { Err(Fail::usage(format!("{a}: at most {MAX_MS}"))) } else { Ok(n) }
+        };
         match a {
             "--hold-ms" => o.hold_ms = num(val()?)?,
             "--gap-ms" => o.gap_ms = num(val()?)?,
@@ -116,11 +122,22 @@ pub fn run(ip: IpAddr, regist: &str, o: &Opts) -> Result<(), Fail> {
     }
     let h = headless::open(ip, regist)?;
     let r = sequence(&h, o);
+    if r.is_err() {
+        // Whatever stopped the run, never leave a button held on the console.
+        h.set_controller(&ControllerState::default());
+        std::thread::sleep(RELEASE);
+    }
+    // The session is closed before the file is written, as `rp screenshot` does.
     h.close();
-    r
+    if let (Some(out), Some(jpeg)) = (o.screenshot, r?) {
+        screenshot_cmd::write_file(out, &jpeg)?;
+        eprintln!("wrote {out}");
+    }
+    Ok(())
 }
 
-fn sequence(h: &headless::Headless, o: &Opts) -> Result<(), Fail> {
+/// The presses, then the still when asked for.
+fn sequence(h: &headless::Headless, o: &Opts) -> Result<Option<Vec<u8>>, Fail> {
     h.pump(SETTLE)?;
     for (i, b) in o.buttons.iter().enumerate() {
         h.set_controller(&pressed(*b));
@@ -130,13 +147,12 @@ fn sequence(h: &headless::Headless, o: &Opts) -> Result<(), Fail> {
             h.pump(Duration::from_millis(o.gap_ms))?;
         }
     }
-    if let Some(out) = o.screenshot {
-        h.pump(DRAW)?;
-        let jpeg = h.still(Duration::from_secs(5))?;
-        std::fs::write(out, jpeg).map_err(|e| format!("write {out}: {e}"))?;
-        eprintln!("wrote {out}");
+    h.pump(RELEASE)?;
+    if o.screenshot.is_none() {
+        return Ok(None);
     }
-    Ok(())
+    h.pump(DRAW)?;
+    h.still(Duration::from_secs(5)).map(Some)
 }
 
 #[cfg(test)]
@@ -178,6 +194,13 @@ mod tests {
         assert_eq!((o.buttons.len(), o.hold_ms, o.gap_ms, o.screenshot), (2, 50, 10, Some("a.jpg")));
         let o = parse(&["ps"]).unwrap();
         assert_eq!((o.hold_ms, o.gap_ms, o.screenshot), (100, 250, None));
+    }
+
+    #[test]
+    fn times_are_capped() {
+        assert!(parse(&["cross", "--hold-ms", "10000", "--gap-ms", "10000"]).is_ok());
+        assert_eq!(parse(&["cross", "--hold-ms", "10001"]).unwrap_err().code, 2);
+        assert_eq!(parse(&["cross", "--gap-ms", "10001"]).unwrap_err().code, 2);
     }
 
     #[test]

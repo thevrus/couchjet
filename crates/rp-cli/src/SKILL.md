@@ -30,7 +30,7 @@ A typical loop is `rp screenshot`, decide, `rp press`, `rp screenshot`. Each com
 ## Rules
 
 - A console takes one client at a time. Run one `rp` session command at a time. After any client disconnects, the PS5 answers busy for 10 to 14 seconds. Wait 15 seconds before you reconnect.
-- Ask the human before `wake`, `rest`, `play` or `stream` when someone else may be using the console. Waking, resting or connecting interrupts them.
+- Ask the human before `wake`, `rest`, `play`, `stream`, `screenshot` or `press` when someone else may be using the console. Waking, resting or connecting interrupts them.
 - Never print, copy, move or edit anything in `~/.config/rp`. It holds pairing keys. `rp` itself only creates the `consoles` file there.
 - Pairing a new console needs a human to read the PIN off the console's screen. You cannot do it alone.
 - `rp wake NAME` needs a pairing file with a registration key that is hex text. Otherwise pass the key as an argument.

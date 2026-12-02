@@ -36,7 +36,7 @@ pub fn use_console(args: &[&str]) -> Result<(), Fail> {
 }
 
 fn add<'a>(all: &mut Consoles, name: &'a str, ip: &str, regist: &str, ps4: bool) -> Result<&'a str, Fail> {
-    consoles::check_name(name).map_err(Fail::usage)?;
+    consoles::check_new_name(name).map_err(Fail::usage)?;
     let ip: IpAddr = ip.parse().map_err(|e| Fail::usage(format!("bad ip: {e}")))?;
     // The path is stored, never opened here. A relative path would break from another directory.
     let path = std::path::absolute(regist).map_err(|e| format!("bad regist path: {e}"))?;

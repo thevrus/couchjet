@@ -10,6 +10,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 const DEFAULT_WAIT_MS: u64 = 10_000;
+const MAX_WAIT_MS: u64 = 60_000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Opts<'a> {
@@ -32,6 +33,9 @@ pub fn parse<'a>(rest: &[&'a str]) -> Result<Opts<'a>, Fail> {
             "--wait-ms" => {
                 let v = it.next().ok_or_else(|| Fail::usage("--wait-ms: missing value"))?;
                 wait_ms = v.parse().map_err(|e| Fail::usage(format!("--wait-ms: {e}")))?;
+                if wait_ms > MAX_WAIT_MS {
+                    return Err(Fail::usage(format!("--wait-ms: at most {MAX_WAIT_MS}")));
+                }
             }
             f if f.starts_with('-') => return Err(Fail::usage(format!("unknown flag {f}"))),
             p if out.is_none() => out = Some(p),
@@ -43,6 +47,27 @@ pub fn parse<'a>(rest: &[&'a str]) -> Result<Opts<'a>, Fail> {
         return Err(Fail::usage(format!("{out}: the output file must end in .jpg or .jpeg")));
     }
     Ok(Opts { out, wait_ms })
+}
+
+/// Writes `bytes` to `path` without following a symlink at `path`: a symlink there is refused,
+/// and the data goes to a new temporary file (`create_new`, so never through a planted link)
+/// that is renamed into place.
+pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!("{path} is a symbolic link: choose a plain file path"));
+    }
+    let tmp = format!("{path}.{}.tmp", std::process::id());
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.flush()))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    written.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("write {path}: {e}")
+    })
 }
 
 /// Width and height from a JPEG's start-of-frame marker.
@@ -85,7 +110,7 @@ pub fn run(ip: IpAddr, regist: &str, o: &Opts, json: bool) -> Result<(), Fail> {
     let app = h.app.clone();
     h.close();
     let jpeg = shot?;
-    std::fs::write(o.out, &jpeg).map_err(|e| format!("write {}: {e}", o.out))?;
+    write_file(o.out, &jpeg)?;
     let size = jpeg_size(&jpeg);
     if json {
         println!("{}", result_json(o.out, size, app.as_deref()));
@@ -117,6 +142,31 @@ mod tests {
         assert_eq!(jpeg_size(&b), Some((1920, 1080)));
         assert_eq!(jpeg_size(&b[..10]), None);
         assert_eq!(jpeg_size(&[]), None);
+    }
+
+    #[test]
+    fn wait_is_capped() {
+        assert!(parse(&["a.jpg", "--wait-ms", "60000"]).is_ok());
+        assert_eq!(parse(&["a.jpg", "--wait-ms", "60001"]).unwrap_err().code, 2);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn writes_a_plain_file_and_refuses_a_symlink() {
+        let dir = std::env::temp_dir().join(format!("rp-cli-shot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("a.jpg");
+        let out = out.to_str().unwrap();
+        write_file(out, b"one").unwrap();
+        write_file(out, b"two").unwrap();
+        assert_eq!(std::fs::read(out).unwrap(), b"two");
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        let link = dir.join("l.jpg");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        assert!(write_file(link.to_str().unwrap(), b"x").is_err());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

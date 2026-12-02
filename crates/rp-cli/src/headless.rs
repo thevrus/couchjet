@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 const SILENT: &str = "the console does not answer: it is off, or still settling into rest mode";
 const ASLEEP: &str = "the console is in rest mode, and this command does not wake it (`rp wake` first)";
+const WENT_TO_SLEEP: &str = "the console went to sleep, or stopped answering, between the check and the session start (it is not woken)";
 const AFTER: &str = "disconnected: the console answers busy for 10 to 14 s, so wait 15 s before the next session";
 
 pub struct Headless {
@@ -40,9 +41,48 @@ fn sink() -> (Box<dyn rp_media::VideoSink + Send>, Option<Arc<dyn LastFrame>>) {
     (Box::new(crate::rest_cmd::NullSink(rp_media::SinkStats::default())), None)
 }
 
+/// Ctrl-C: the first one asks for a normal stop, so the session is left cleanly and the
+/// buttons are released. A second one ends the process the usual way.
+#[cfg(unix)]
+mod interrupt {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+    pub static HIT: AtomicBool = AtomicBool::new(false);
+
+    /// Only async-signal-safe work: an atomic store and `signal`.
+    extern "C" fn on_sigint(_: libc::c_int) {
+        HIT.store(true, Relaxed);
+        // SAFETY: `signal` with a valid signal number and the default disposition.
+        unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
+    }
+
+    pub fn install() {
+        let handler = on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        // SAFETY: `on_sigint` is a valid handler for the life of the process.
+        unsafe { libc::signal(libc::SIGINT, handler) };
+    }
+
+    pub fn hit() -> bool {
+        HIT.load(Relaxed)
+    }
+}
+
+#[cfg(not(unix))]
+mod interrupt {
+    pub fn install() {}
+    pub fn hit() -> bool {
+        false
+    }
+}
+
+const INTERRUPTED: &str = "interrupted";
+/// How often waits look at the interrupt flag.
+const SLICE: Duration = Duration::from_millis(100);
+
 /// Opens the session and waits until the console streams.
 pub fn open(ip: IpAddr, regist_path: &str) -> Result<Headless, Fail> {
     let regist = RegistFile::load(regist_path.as_ref())?;
+    interrupt::install();
     // A session would wake a sleeping console, and a silent one.
     let host = discovery::probe(ip, Duration::from_secs(3)).ok().flatten();
     let app = match &host {
@@ -72,7 +112,7 @@ pub fn open(ip: IpAddr, regist_path: &str) -> Result<Headless, Fail> {
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(SessionEvent::Streaming { .. }) => break,
-            Ok(SessionEvent::Ended { error: Some(SessionError::Unreachable) }) => return Err(Fail::not_found(SILENT)),
+            Ok(SessionEvent::Ended { error: Some(SessionError::Unreachable) }) => return Err(Fail::not_found(WENT_TO_SLEEP)),
             Ok(SessionEvent::Ended { error: Some(e) }) => return Err(Fail::from(e.to_string())),
             Ok(SessionEvent::Ended { error: None }) => return Err("the session ended before it streamed".to_string().into()),
             Ok(SessionEvent::PasscodeNeeded { wrong }) => passcode.ask(wrong),
@@ -80,6 +120,10 @@ pub fn open(ip: IpAddr, regist_path: &str) -> Result<Headless, Fail> {
             Err(RecvTimeoutError::Disconnected) => return Err("session engine went away".to_string().into()),
         }
         passcode.poll(|p| session.submit_passcode(p));
+        if interrupt::hit() {
+            session.stop();
+            return Err(Fail::from(INTERRUPTED.to_string()));
+        }
     }
     Ok(Headless { session, rx, last, app })
 }
@@ -89,20 +133,23 @@ impl Headless {
         self.session.set_controller(state);
     }
 
-    /// Waits `d`, watching for the session to end.
+    /// Waits `d` in slices of at most 100 ms, watching for the session to end and for Ctrl-C.
     pub fn pump(&self, d: Duration) -> Result<(), Fail> {
         let end = Instant::now() + d;
         loop {
+            if interrupt::hit() {
+                return Err(Fail::from(INTERRUPTED.to_string()));
+            }
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Ok(());
             }
-            match self.rx.recv_timeout(left) {
+            match self.rx.recv_timeout(left.min(SLICE)) {
                 Ok(SessionEvent::Ended { error }) => {
                     return Err(Fail::from(error.map_or("the session ended".to_string(), |e| e.to_string())));
                 }
                 Ok(_) => {}
-                Err(RecvTimeoutError::Timeout) => return Ok(()),
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Err("session engine went away".to_string().into()),
             }
         }
