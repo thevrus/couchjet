@@ -764,7 +764,7 @@ struct Counters {
     skips: crate::skip::SkipCounters,
     /// [`SinkStats::max_claim_to_shown_us`].
     max_claim_to_shown_us: AtomicU64,
-    /// The same time per one-second window: [`SinkStats::claim_shown_p50_us`] and `p90`.
+    /// The same time per one-second window: [`SinkStats::claim_shown_p50_us`], `p90` and `p10`.
     claim_to_shown: crate::latency::LatencyHistogram,
     dropped_superseded: AtomicU64,
     /// Decoded frames frame generation forgets when it hands presenting back (a frame or two
@@ -772,6 +772,8 @@ struct Counters {
     /// the picture-filter governor reads that one: these are the cost of switching, not a
     /// sign that the GPU is behind.
     dropped_handover: AtomicU64,
+    /// [`SinkStats::framegen_uncounted`].
+    framegen_uncounted: AtomicU64,
     skipped_hidden: AtomicU64,
     display_ticks: AtomicU64,
     /// [`SinkStats::frames_generated`].
@@ -824,9 +826,12 @@ impl Counters {
             dropped_no_drawable,
             skips,
             max_claim_to_shown_us: self.max_claim_to_shown_us.load(Relaxed),
+            claim_shown_p10_us: self.claim_to_shown.percentile_us(now_us, 10),
             claim_shown_p50_us: self.claim_to_shown.percentile_us(now_us, 50),
             claim_shown_p90_us: self.claim_to_shown.percentile_us(now_us, 90),
             dropped_superseded,
+            dropped_handover: self.dropped_handover.load(Relaxed),
+            framegen_uncounted: self.framegen_uncounted.load(Relaxed),
             skipped_hidden: self.skipped_hidden.load(Relaxed),
             display_ticks: self.display_ticks.load(Relaxed),
             frames_generated: self.generated.load(Relaxed),

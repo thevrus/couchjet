@@ -315,7 +315,9 @@ impl FrameGen {
                     counters.dropped_superseded.fetch_add(1, Relaxed);
                 }
             }
-            Gone::Uncounted => {}
+            Gone::Uncounted => {
+                counters.framegen_uncounted.fetch_add(1, Relaxed);
+            }
         }
     }
 

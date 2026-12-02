@@ -254,6 +254,14 @@ pub struct SinkStats {
     /// Decoded frames replaced by a newer one before the display asked for a picture. Expected
     /// whenever the stream outruns the display, or the window is hidden.
     pub dropped_superseded: u64,
+    /// The part of `dropped_superseded` frame generation forgets when it hands presenting back
+    /// (Apple; 0 elsewhere).
+    pub dropped_handover: u64,
+    /// Frames on their way through frame generation that were left out and counted nowhere
+    /// else: generated frames turned away or not shown while hidden, frames of an earlier
+    /// queue, frames in the queue when the sink stopped (Apple; 0 elsewhere). Not part of
+    /// `frames_dropped`.
+    pub framegen_uncounted: u64,
     /// Frames decoded but not drawn while [`VideoSink::set_presenting`] was off. Not part of
     /// `frames_dropped`: nobody could have seen them.
     pub skipped_hidden: u64,
@@ -303,11 +311,12 @@ pub struct SinkStats {
     /// reporting it shown, in microseconds (Apple; 0 elsewhere). A running maximum like
     /// `max_drawable_wait_us`: `since` keeps the current value.
     pub max_claim_to_shown_us: u64,
-    /// Median and 90th percentile of the same time over the frames shown in the last whole
-    /// second on the sink's clock (or in the current second while no whole one has any), in
-    /// microseconds, to about 1 ms (Apple; 0 elsewhere). Windowed, not cumulative: a bad
-    /// stretch shows in the next report and leaves a second later. The window is not aligned
-    /// with the report's own interval. `since` keeps the current values.
+    /// 10th percentile, median and 90th percentile of the same time over the frames shown in
+    /// the last whole second on the sink's clock (or in the current second while no whole one
+    /// has any), in microseconds, to about 1 ms (Apple; 0 elsewhere). Windowed, not
+    /// cumulative: a bad stretch shows in the next report and leaves a second later. The
+    /// window is not aligned with the report's own interval. `since` keeps the current values.
+    pub claim_shown_p10_us: u64,
     pub claim_shown_p50_us: u64,
     pub claim_shown_p90_us: u64,
     /// Tries by the stuck-layer recovery probe to get a drawable. After a `nextDrawable` call
@@ -407,6 +416,10 @@ impl SinkStats {
             dropped_superseded: self
                 .dropped_superseded
                 .saturating_sub(earlier.dropped_superseded),
+            dropped_handover: self.dropped_handover.saturating_sub(earlier.dropped_handover),
+            framegen_uncounted: self
+                .framegen_uncounted
+                .saturating_sub(earlier.framegen_uncounted),
             skips: self.skips.since(&earlier.skips),
             skipped_hidden: self.skipped_hidden.saturating_sub(earlier.skipped_hidden),
             display_ticks: self.display_ticks.saturating_sub(earlier.display_ticks),
