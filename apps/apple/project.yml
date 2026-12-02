@@ -122,11 +122,11 @@ targets:
   # iPadOS: the same app from the same sources (Sources/App/Platform.swift and `#if os(macOS)`
   # hold the differences). No Sparkle: iPadOS lets only the App Store install apps, so the iPad
   # app only announces new versions (UpdateNotice.swift).
-  CouchjetPad:
+  CouchjetiOS:
     templates: [CouchjetApp]
     platform: iOS
     dependencies:
-      - target: CouchjetPadWidget
+      - target: CouchjetiOSWidget
     sources:
       - path: Sources
         excludes:
@@ -141,7 +141,7 @@ targets:
         SUPPORTS_MACCATALYST: NO
         # The Rust engine is built for Apple silicon simulators only (aarch64-apple-ios-sim).
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
-        PRODUCT_BUNDLE_IDENTIFIER: dev.couchjet.ipad
+        PRODUCT_BUNDLE_IDENTIFIER: dev.couchjet.ios
         # A real iPad needs a provisioning profile; Xcode makes one for this team.
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: X339Y2CT8V
@@ -189,7 +189,7 @@ targets:
         CODE_SIGN_STYLE: Manual
         ENABLE_HARDENED_RUNTIME: NO
 
-  CouchjetPadWidget:
+  CouchjetiOSWidget:
     type: app-extension
     platform: iOS
     sources:
@@ -205,7 +205,7 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.couchjet.ipad.widget
+        PRODUCT_BUNDLE_IDENTIFIER: dev.couchjet.ios.widget
         PRODUCT_NAME: CouchjetWidget
         MARKETING_VERSION: 0.1.0
         CURRENT_PROJECT_VERSION: 1

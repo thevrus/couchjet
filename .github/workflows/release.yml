@@ -93,7 +93,7 @@ jobs:
       - name: iPad (unsigned IPA)
         run: |
           rustup target add aarch64-apple-ios aarch64-linux-android
-          xcodebuild -project apps/apple/Couchjet.xcodeproj -scheme CouchjetPad -configuration Release \
+          xcodebuild -project apps/apple/Couchjet.xcodeproj -scheme CouchjetiOS -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/dd-pad \
             -disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO \
             COUCHJET_UPDATE_FEED="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/updates.json" \
