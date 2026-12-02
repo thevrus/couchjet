@@ -19,19 +19,20 @@ use rp_proto::takion::{CongestionControl, CongestionPacket};
 /// the queue is drained after every call, so it never grows past this in practice.
 const ASKS_CAPACITY: usize = 16;
 
+/// Built inside rp-core only (the engine, or [`super::recording::Media::config`] for a replay).
 pub struct MediaConfig {
-    pub codec: Codec,
-    pub fps: u32,
+    pub(crate) codec: Codec,
+    pub(crate) fps: u32,
     /// The assembler gives up on an incomplete frame this long after its first unit.
-    pub deadline_us: u64,
+    pub(crate) deadline_us: u64,
     /// When the stream's Takion started (µs, session clock), for the first-frame log line.
-    pub start_us: u64,
-    pub verbose: bool,
+    pub(crate) start_us: u64,
+    pub(crate) verbose: bool,
     /// Test knob ([`crate::Tuning::drop_frame_every`]): drop every Nth assembled non-IDR frame.
-    pub drop_frame_every: Option<u32>,
+    pub(crate) drop_frame_every: Option<u32>,
     /// [`crate::Tuning::idr_wait_on_loss`]: after a loss, wait for an IDR (the old way) even
     /// for H.265, instead of skipping only the frames that reference a lost picture.
-    pub idr_wait_on_loss: bool,
+    pub(crate) idr_wait_on_loss: bool,
 }
 
 /// What MediaRx wants sent to the console.
@@ -164,8 +165,10 @@ impl MediaRx {
         self.asm.push(now_us, h, data, &mut self.loss, &mut |ev| out.on_frame_event(now_us, ev, io));
     }
 
-    /// The assembly deadline, then IDR pacing against `needs_idr` once connected.
-    pub fn poll(&mut self, now_us: u64, needs_idr: bool, io: &mut impl StreamIo) {
+    /// The assembly deadline, then IDR pacing against `needs_idr` once connected. True when
+    /// either fired; a poll that returns false changed nothing, so a recording leaves it out.
+    pub fn poll(&mut self, now_us: u64, needs_idr: bool, io: &mut impl StreamIo) -> bool {
+        let expired = self.asm.next_deadline().is_some_and(|d| now_us >= d);
         let out = &mut self.out;
         self.asm.poll(now_us, &mut |ev| out.on_frame_event(now_us, ev, io));
         // The concealment's fallback goes through the same pacer as the decoder's requests.
@@ -175,7 +178,9 @@ impl MediaRx {
             if gate_wants && let Some(g) = self.out.gate.as_mut() {
                 g.idr_asked();
             }
+            return true;
         }
+        expired
     }
 
     /// The assembler's deadline, when a frame is in progress.

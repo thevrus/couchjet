@@ -208,7 +208,9 @@ pub struct Tuning {
     pub idr_wait_on_loss: bool,
     /// Record each stream's decrypted media for `rp-bench` (see `stream::recording`): the first
     /// stream to this path, the n-th to `<stem>-<n>.<ext>` beside it. Holds the game's video
-    /// and audio, never key material. None (the default): nothing is recorded.
+    /// and audio, never key material. None (the default): nothing is recorded. Only a `.rprec`
+    /// path: the session ends at once with an error for any other, so this can never name a
+    /// pairing file.
     pub record: Option<std::path::PathBuf>,
 }
 
@@ -444,15 +446,19 @@ impl Session {
         // Queued until ctrl has its session id (after the two MIC_TOGGLEs).
         inner.ctrl.send(mic_cmds.into_iter().map(CtrlCmd::Mic));
         let i = inner.clone();
-        let spawned = std::thread::Builder::new()
-            .name("rp-session".into())
-            .spawn(move || {
-                qos::set_current(qos::Qos::UserInteractive);
-                engine::run(cfg, video, audio, tuning, i, cmd_rx, link)
-            });
+        let spawned = match tuning.record.as_deref().map(stream::recording::check_path) {
+            Some(Err(e)) => Err(format!("Tuning::record: {e}")),
+            _ => std::thread::Builder::new()
+                .name("rp-session".into())
+                .spawn(move || {
+                    qos::set_current(qos::Qos::UserInteractive);
+                    engine::run(cfg, video, audio, tuning, i, cmd_rx, link)
+                })
+                .map_err(|e| format!("spawn: {e}")),
+        };
         if let Err(e) = spawned {
             inner.ended.store(true, Ordering::SeqCst);
-            inner.events.push(SessionEvent::Ended { error: Some(SessionError::Other(format!("spawn: {e}"))) });
+            inner.events.push(SessionEvent::Ended { error: Some(SessionError::Other(e)) });
         }
         Session { inner, remote }
     }
@@ -675,5 +681,65 @@ mod debug_redaction_tests {
         let s = format!("{cfg:?}");
         assert!(s.contains("<redacted>"));
         assert!(!s.contains("171") && !s.contains("205") && !s.to_lowercase().contains("ab, ") && !s.contains("0xab"));
+    }
+}
+
+#[cfg(test)]
+mod record_path_tests {
+    use super::*;
+
+    struct Ends(mpsc::Sender<Option<SessionError>>);
+    impl EventSink for Ends {
+        fn on_event(&self, e: SessionEvent) {
+            if let SessionEvent::Ended { error } = e {
+                let _ = self.0.send(error);
+            }
+        }
+    }
+
+    struct NoVideo;
+    impl VideoSink for NoVideo {
+        fn configure(&mut self, _: rp_media::Codec, _: &[u8]) -> rp_media::Result<rp_media::VideoFormat> {
+            Err(rp_media::Error::NotConfigured)
+        }
+        fn submit(&mut self, _: &[u8], _: u16, _: Option<bool>, _: std::time::Instant) -> rp_media::Result<()> {
+            Ok(())
+        }
+        fn request_idr(&self) -> bool {
+            false
+        }
+        fn stats(&self) -> SinkStats {
+            SinkStats::default()
+        }
+    }
+
+    /// `Tuning::record` names only a `.rprec` file: any other path ends the session before it
+    /// reaches the network, and the file it names is left as it was.
+    #[test]
+    fn a_session_refuses_a_record_path_that_is_not_rprec() {
+        let pairing = std::env::temp_dir().join(format!("rp-core-{}-session-regist.json", std::process::id()));
+        std::fs::write(&pairing, b"pairing").unwrap();
+        let cfg = SessionConfig {
+            // TEST-NET-1: never reached, the session ends first.
+            host: "192.0.2.1".parse().unwrap(),
+            regist_key: [0; 16],
+            rp_key: [0; 16],
+            height: 720,
+            fps: 60,
+            hdr: false,
+            codec_pref: Codec::H264,
+            bitrate_kbps: None,
+            high_quality: false,
+            microphone: false,
+        };
+        let (tx, rx) = mpsc::channel();
+        let tuning = Tuning { no_audio: true, no_wake: true, record: Some(pairing.clone()), ..Tuning::default() };
+        let s = Session::start_with(cfg, Arc::new(Ends(tx)), Box::new(NoVideo), tuning);
+        let error = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop(s);
+        assert_eq!(std::fs::read(&pairing).unwrap(), b"pairing");
+        let _ = std::fs::remove_file(&pairing);
+        let msg = error.map(|e| e.to_string()).unwrap_or_default();
+        assert!(msg.contains("Tuning::record") && msg.contains(".rprec"), "{msg}");
     }
 }

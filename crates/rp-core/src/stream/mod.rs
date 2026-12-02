@@ -274,7 +274,11 @@ impl Stream {
         if let Some(tap) = &mut self.up.tap {
             tap.needs_idr(now_us, needs_idr);
         }
-        self.up.media.poll(now_us, needs_idr, io);
+        if self.up.media.poll(now_us, needs_idr, io)
+            && let Some(tap) = &mut self.up.tap
+        {
+            tap.poll(now_us);
+        }
         let media = &mut self.up.media;
         if let Some(loss) = self.link.congestion(io, |cc| media.congestion(now_us, cc))
             && self.up.watch.as_mut().is_some_and(|w| w.feed(now_us, loss.lost, loss.received))

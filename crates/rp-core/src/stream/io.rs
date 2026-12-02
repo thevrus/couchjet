@@ -67,26 +67,26 @@ pub struct InputTx {
 /// teardown. Network facts only: the live adapter merges in the sink side.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NetSample {
-    pub now_us: u64,
+    pub(crate) now_us: u64,
     /// The stream's last sample, taken by the teardown: it only folds the last counts in.
-    pub stream_end: bool,
-    /// Since the previous sample.
+    pub(crate) stream_end: bool,
+    /// Since the previous sample. Public: rp-bench's synthetic live side totals it.
     pub net: Counters,
     /// The latest heartbeat round trip this stream measured.
-    pub rtt_us: Option<u64>,
+    pub(crate) rtt_us: Option<u64>,
     /// This stream so far.
-    pub idr_requests: u64,
-    pub asm_skipped: u64,
+    pub(crate) idr_requests: u64,
+    pub(crate) asm_skipped: u64,
     /// Data messages Takion sent but could not file for resend (see `Takion::untracked`).
-    pub untracked: u64,
+    pub(crate) untracked: u64,
     /// Loss % and jitter ms when the netcheck window closed in this sample.
-    pub netcheck: Option<(f32, f32)>,
+    pub(crate) netcheck: Option<(f32, f32)>,
 }
 
 /// The part of a [`NetSample`] the link measures.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LinkFacts {
-    pub rtt_us: Option<u64>,
-    pub idr_requests: u64,
-    pub untracked: u64,
+    pub(crate) rtt_us: Option<u64>,
+    pub(crate) idr_requests: u64,
+    pub(crate) untracked: u64,
 }

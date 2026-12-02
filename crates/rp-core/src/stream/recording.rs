@@ -2,15 +2,17 @@
 //!
 //! Taken where Link hands a message to [`MediaRx`]: after the MAC check, the decrypt and the AV
 //! header parse. It holds the media settings, STREAMINFO, the connect time, each decrypted AV
-//! packet, the `needs_idr` edges, the asks MediaRx raised and the live run's totals. Never raw
+//! packet, the `needs_idr` edges, the Ticks whose poll did something, the asks MediaRx raised
+//! and the live run's totals. Never raw
 //! datagrams, MACs, keys, the handshake, heartbeats, DATA messages, mic or controller input. It
 //! does hold decrypted game video and audio, so it is the user's content: made only when asked
-//! for (`Tuning::record`), never committed.
+//! for (`Tuning::record`), only to a `.rprec` path, never committed.
 //!
 //! Layout, little-endian. File header: magic `RPREC\0`, `version: u16`, `flags: u32`,
 //! `start_unix_ms: u64`. Then records: `len: u32, kind: u8, dir: u8, reserved: u16, t_us: u64,
 //! body[len]`, `t_us` from the stream's start. A reader skips a kind it does not know, so new
-//! kinds keep the version; a changed body bumps it.
+//! kinds keep the version; a changed body or replay rule bumps it. Version 2: `Poll` records
+//! (the replay polls only at those) and a `u16` profile count in `Info`.
 
 use super::io::{LinkFacts, NetSample, StreamIo};
 use super::media_rx::{Ask, MediaConfig, MediaRx};
@@ -24,7 +26,7 @@ use std::path::Path;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::{self, JoinHandle};
 
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 const MAGIC: &[u8; 6] = b"RPREC\0";
 const FILE_HEADER: usize = 6 + 2 + 4 + 8;
 const RECORD_HEADER: usize = 4 + 1 + 1 + 2 + 8;
@@ -36,6 +38,13 @@ const CHUNK: usize = 64 << 10;
 const MAX_RECORD: usize = 16 << 20;
 /// Av header fields in the file: flags, packet, frame, unit, total, fec, codec, word, stream, byte.
 const AV_HEADER: usize = 1 + 2 + 2 + 2 + 2 + 2 + 1 + 2 + 1 + 1;
+/// Bytes per video profile in `Info` before its header: width, height, header length.
+const PROFILE: usize = 4 + 4 + 4;
+// `Info` writes its profile count as a u16. A record that fits a chunk (the writer drops any
+// other) holds fewer profiles than that, so the count can never be cut short.
+const _: () = assert!(CHUNK / PROFILE <= u16::MAX as usize);
+/// The file extension a recording must have: a mistyped path can never name a pairing file.
+pub const EXTENSION: &str = "rprec";
 
 const KIND_START: u8 = 1;
 const KIND_INFO: u8 = 2;
@@ -44,6 +53,7 @@ const KIND_AV: u8 = 4;
 const KIND_NEEDS_IDR: u8 = 5;
 const KIND_ASK: u8 = 6;
 const KIND_END: u8 = 7;
+const KIND_POLL: u8 = 8;
 
 const DIR_IN: u8 = 0;
 const DIR_OUT: u8 = 1;
@@ -110,6 +120,9 @@ pub enum Record<'a> {
     Av { header: AvHeader, data: &'a [u8] },
     /// What the decoder side said, when it changed (false at the start).
     NeedsIdr(bool),
+    /// A Tick's `MediaRx::poll` fired the assembly deadline or the IDR pacer. Ticks whose poll
+    /// did nothing are not written: such a poll changes nothing.
+    Poll,
     /// What MediaRx asked the console for (out).
     Ask(Ask),
     /// Last.
@@ -124,6 +137,7 @@ impl Record<'_> {
             Record::Connected => (KIND_CONNECTED, DIR_IN),
             Record::Av { .. } => (KIND_AV, DIR_IN),
             Record::NeedsIdr(_) => (KIND_NEEDS_IDR, DIR_IN),
+            Record::Poll => (KIND_POLL, DIR_IN),
             Record::Ask(_) => (KIND_ASK, DIR_OUT),
             Record::End(_) => (KIND_END, DIR_NONE),
         }
@@ -132,16 +146,18 @@ impl Record<'_> {
     fn body_len(&self) -> usize {
         match self {
             Record::Start(_) => 1 + 4 + 8 + 4 + 1,
-            Record::Info(i) => AUDIO_HEADER_SIZE + 1 + i.video_profiles.iter().map(|p| 12 + p.header.len()).sum::<usize>(),
+            Record::Info(i) => AUDIO_HEADER_SIZE + 2 + i.video_profiles.iter().map(|p| PROFILE + p.header.len()).sum::<usize>(),
             Record::Connected => 0,
             Record::Av { data, .. } => AV_HEADER + data.len(),
             Record::NeedsIdr(_) => 1,
+            Record::Poll => 0,
             Record::Ask(_) => 5,
             Record::End(_) => 24,
         }
     }
 
-    /// Appends the record to `out`, which must have room: nothing here allocates.
+    /// Appends the record to `out`, which must have room: nothing here allocates. Only for a
+    /// record of at most [`CHUNK`] bytes (see the profile count).
     fn encode(&self, t_us: u64, out: &mut Vec<u8>) {
         let (kind, dir) = self.kind();
         out.extend_from_slice(&(self.body_len() as u32).to_le_bytes());
@@ -157,7 +173,8 @@ impl Record<'_> {
             }
             Record::Info(i) => {
                 out.extend_from_slice(&i.audio_header);
-                out.push(i.video_profiles.len() as u8);
+                // At most CHUNK / PROFILE profiles fit, which the assert above keeps under u16::MAX.
+                out.extend_from_slice(&(i.video_profiles.len() as u16).to_le_bytes());
                 for p in &i.video_profiles {
                     out.extend_from_slice(&p.width.to_le_bytes());
                     out.extend_from_slice(&p.height.to_le_bytes());
@@ -165,7 +182,7 @@ impl Record<'_> {
                     out.extend_from_slice(&p.header);
                 }
             }
-            Record::Connected => {}
+            Record::Connected | Record::Poll => {}
             Record::Av { header: h, data } => {
                 out.push(h.is_video as u8 | (h.uses_nalu_info_structs as u8) << 1 | (h.is_haptics as u8) << 2);
                 for w in [h.packet_index, h.frame_index, h.unit_index, h.units_in_frame_total, h.units_in_frame_fec] {
@@ -219,8 +236,10 @@ impl Writer {
     /// chunks. An existing file is never overwritten (`AlreadyExists`), so a mistyped path
     /// cannot truncate a pairing or any other file; on Unix the file is the owner's only
     /// (0600), as it holds the user's game video and audio. `start_unix_ms` is informational
-    /// (the caller's wall clock: no clock is read under `stream/`).
+    /// (the caller's wall clock: no clock is read under `stream/`). Only a `.rprec` path is
+    /// taken ([`check_path`]).
     pub fn create(path: &Path, ring_bytes: usize, start_unix_ms: u64) -> io::Result<Writer> {
+        check_path(path)?;
         let mut open = std::fs::OpenOptions::new();
         open.write(true).create_new(true);
         #[cfg(unix)]
@@ -249,7 +268,8 @@ impl Writer {
         Ok(Writer { full, empty, chunk: Vec::with_capacity(CHUNK), in_chunk: 0, dropped: 0, thread })
     }
 
-    /// Appends one record at `t_us`. Never allocates, blocks or logs.
+    /// Appends one record at `t_us`. Never allocates, blocks or logs. A record larger than a
+    /// chunk is dropped and counted, which also bounds `Info`'s profile count.
     pub fn push(&mut self, t_us: u64, r: &Record<'_>) {
         let need = RECORD_HEADER + r.body_len();
         if need > CHUNK {
@@ -297,6 +317,15 @@ impl Writer {
     }
 }
 
+/// Refuses (`InvalidInput`) a recording path that does not end in `.rprec`, so neither
+/// `--record` nor [`crate::Tuning::record`] can ever name a pairing file or any other file.
+pub fn check_path(path: &Path) -> io::Result<()> {
+    if path.extension().is_some_and(|e| e == EXTENSION) {
+        return Ok(());
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: a recording must end in .{EXTENSION}", path.display())))
+}
+
 /// The recorder as a stream holds it: the writer, the stream's start, the last `needs_idr`
 /// it saw, and the frame and corrupt counts for the `End` record.
 pub(crate) struct Tap {
@@ -342,6 +371,11 @@ impl Tap {
             self.needs_idr = v;
             self.w.push(self.t(now_us), &Record::NeedsIdr(v));
         }
+    }
+
+    /// The Tick's poll fired something: the replay polls here too.
+    pub(crate) fn poll(&mut self, now_us: u64) {
+        self.w.push(self.t(now_us), &Record::Poll);
     }
 
     pub(crate) fn ask(&mut self, now_us: u64, a: Ask) {
@@ -412,6 +446,11 @@ impl<R: Read> Reader<R> {
             return Err(bad("not a recording"));
         }
         let version = u16::from_le_bytes([head[6], head[7]]);
+        if version == 1 {
+            return Err(bad(format!(
+                "recording version 1 has no Poll records, so it cannot replay as it ran live; record it again (this build reads version {VERSION})"
+            )));
+        }
         if version != VERSION {
             return Err(bad(format!("recording version {version}; this build reads version {VERSION}")));
         }
@@ -436,7 +475,7 @@ impl<R: Read> Reader<R> {
             self.buf.resize(len, 0);
             self.r.read_exact(&mut self.buf)?;
             let kind = head[4];
-            if (KIND_START..=KIND_END).contains(&kind) {
+            if (KIND_START..=KIND_POLL).contains(&kind) {
                 break (kind, u64::from_le_bytes(head[8..16].try_into().unwrap_or_default()));
             }
         };
@@ -455,7 +494,7 @@ impl<R: Read> Reader<R> {
             }
             KIND_INFO => {
                 self.info.audio_header.copy_from_slice(b.take(AUDIO_HEADER_SIZE)?);
-                let n = b.u8()?;
+                let n = b.u16()?;
                 self.info.video_profiles.clear();
                 for _ in 0..n {
                     let (width, height, len) = (b.u32()?, b.u32()?, b.u32()?);
@@ -485,10 +524,12 @@ impl<R: Read> Reader<R> {
                 Record::Av { header: AvHeader { data_len: data.len(), ..header }, data }
             }
             KIND_NEEDS_IDR => Record::NeedsIdr(b.u8()? != 0),
+            KIND_POLL => Record::Poll,
             KIND_ASK => match (b.u8()?, b.u16()?, b.u16()?) {
                 (0, from, to) => Record::Ask(Ask::Corrupt { from, to }),
                 _ => Record::Ask(Ask::Idr),
             },
+            // KIND_END: the loop above skipped every other kind.
             _ => Record::End(Totals { frames: b.u64()?, corrupt: b.u64()?, recorder_dropped: b.u64()? }),
         };
         Ok(Some((t_us, r)))
@@ -551,8 +592,8 @@ impl Replay {
     }
 }
 
-/// Room for corrupt asks one side is ahead by: a deadline report is recorded when the live
-/// Tick ran, and replayed when the next record's time passes the deadline.
+/// Room for corrupt asks one side is ahead by. A live ask is recorded after the call that
+/// raised it, so the replay is ahead by at most one call's asks.
 const AHEAD: usize = 64;
 
 /// Pairs the live corrupt asks with the replayed ones, in order, as they come.
@@ -573,12 +614,11 @@ impl Asks {
 }
 
 /// Drives a [`MediaRx`] from `rec` on the recording's own time, calling `io` as a live stream
-/// would. Before each record at `t` it polls every assembly deadline at or before `t`; an `Av`
-/// is preceded by `poll(t)` too, and a `NeedsIdr` edge is followed by `poll(t)` with the new
-/// value (the Tick that read it polls next), which is the live pass order with the socket
-/// removed. No
-/// clock is read and `needs_idr` comes from the file, so a recording replays the same on any
-/// machine.
+/// did. It polls only at `Poll` records, with the last `needs_idr` edge, because live the
+/// assembly deadline and the IDR pacer fire at the next Tick, not at the deadline itself: a
+/// unit that arrives between the two still completes its frame. A poll the live run did not
+/// record did nothing, so leaving it out changes nothing. No clock is read and `needs_idr`
+/// comes from the file, so a recording replays the same on any machine.
 pub fn replay<R: Read>(rec: &mut Reader<R>, io: &mut impl StreamIo) -> io::Result<Replay> {
     let mut out = Replay::default();
     let mut asks = Asks { live: VecDeque::with_capacity(AHEAD), replay: VecDeque::with_capacity(AHEAD) };
@@ -596,24 +636,18 @@ pub fn replay<R: Read>(rec: &mut Reader<R>, io: &mut impl StreamIo) -> io::Resul
             continue;
         }
         let m = media.as_mut().ok_or_else(|| bad("recording: no Start record first"))?;
-        while let Some(d) = m.next_deadline().filter(|&d| d <= t) {
-            m.poll(d, needs_idr, io);
-            drain(m, &mut asks, &mut out);
-        }
         match r {
             Record::Start(_) => {}
             Record::Info(info) => m.configure(info, io),
             Record::Connected => m.connected(t),
             Record::Av { header, data } => {
                 out.av += 1;
-                m.poll(t, needs_idr, io);
-                drain(m, &mut asks, &mut out);
                 m.av(t, &header, data, io);
             }
-            // Live, the edge is written in the Tick that read it, right before that Tick's poll.
-            Record::NeedsIdr(v) => {
-                needs_idr = v;
-                m.poll(t, v, io);
+            // Live, the edge is written in the Tick that read it, before that Tick's `Poll`.
+            Record::NeedsIdr(v) => needs_idr = v,
+            Record::Poll => {
+                m.poll(t, needs_idr, io);
             }
             Record::Ask(a) => match a {
                 Ask::Corrupt { .. } => {

@@ -60,6 +60,7 @@ fn every_record_kind_round_trips_and_the_key_position_is_not_kept() {
     w.push(20, &Record::Connected);
     w.push(30, &Record::Av { header: header(), data: &[9, 8, 7, 6] });
     w.push(40, &Record::NeedsIdr(true));
+    w.push(45, &Record::Poll);
     w.push(50, &Record::Ask(Ask::Corrupt { from: 65535, to: 2 }));
     w.push(60, &Record::Ask(Ask::Idr));
     assert_eq!(w.finish(70, 7, 1).unwrap(), totals);
@@ -76,6 +77,7 @@ fn every_record_kind_round_trips_and_the_key_position_is_not_kept() {
         format!("20 {:?}", Record::Connected),
         format!("30 {:?}", Record::Av { header: av, data: &[9, 8, 7, 6] }),
         format!("40 {:?}", Record::NeedsIdr(true)),
+        format!("45 {:?}", Record::Poll),
         format!("50 {:?}", Record::Ask(Ask::Corrupt { from: 65535, to: 2 })),
         format!("60 {:?}", Record::Ask(Ask::Idr)),
         format!("70 {:?}", Record::End(totals)),
@@ -108,6 +110,46 @@ fn another_version_is_refused_with_both_versions_named() {
     let msg = e.to_string();
     assert!(msg.contains(&(VERSION + 1).to_string()) && msg.contains(&VERSION.to_string()), "{msg}");
     assert!(Reader::new(&b"RIFF0000000000000000"[..]).is_err(), "not a recording");
+}
+
+/// Version 1 recordings have no `Poll` records: refused with the reason, not replayed wrong.
+#[test]
+fn a_version_1_recording_is_refused_with_the_reason() {
+    let mut b = MAGIC.to_vec();
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&[0; 12]);
+    let msg = Reader::new(&b[..]).err().unwrap().to_string();
+    assert!(msg.contains("version 1") && msg.contains("Poll") && msg.contains("record it again"), "{msg}");
+}
+
+/// STREAMINFO with more than 255 profiles keeps every one: the count is not cut to a byte.
+#[test]
+fn info_with_more_than_255_profiles_round_trips() {
+    let f = TempFile::new("profiles");
+    let profiles = (0..300u32).map(|i| VideoProfile { width: i, height: i + 1, header: vec![i as u8] }).collect();
+    let info = StreamInfo { video_profiles: profiles, audio_header: [5; AUDIO_HEADER_SIZE] };
+    let mut w = Writer::create(&f.0, RING_BYTES, 0).unwrap();
+    w.push(1, &Record::Info(&info));
+    assert_eq!(w.finish(2, 0, 0).unwrap().recorder_dropped, 0);
+    let mut r = Reader::open(&f.0).unwrap();
+    assert_eq!(r.next_record().unwrap(), Some((1, Record::Info(&info))));
+}
+
+/// Only a `.rprec` path, whoever calls: nothing else is created, and an existing file of
+/// another name is left as it was.
+#[test]
+fn the_writer_takes_only_an_rprec_path() {
+    let dir = std::env::temp_dir();
+    let pairing = dir.join(format!("rp-core-{}-regist.json", std::process::id()));
+    std::fs::write(&pairing, b"pairing").unwrap();
+    for name in [pairing.clone(), dir.join(format!("rp-core-{}-run", std::process::id())), dir.join("run.rprec.bak")] {
+        let e = Writer::create(&name, RING_BYTES, 0).err().unwrap();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{}", name.display());
+        assert!(e.to_string().contains(".rprec"), "{e}");
+    }
+    assert_eq!(std::fs::read(&pairing).unwrap(), b"pairing");
+    let _ = std::fs::remove_file(&pairing);
+    assert!(!dir.join(format!("rp-core-{}-run", std::process::id())).exists());
 }
 
 /// New kinds keep the version: an old reader skips them by their length.

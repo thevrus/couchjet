@@ -572,8 +572,28 @@ mod recorded {
     /// A scripted session recorded through the tap: handshake, a video frame, audio, the
     /// decoder asking for an IDR, a stop. Returns the file's bytes and every datagram the console sent.
     fn record_a_session(path: &std::path::Path) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let (mut r, mut wire) = recorded_run(path, 33_000);
+        let d = r.console.video(1, &VIDEO_UNIT);
+        wire.push(d.clone());
+        woke(r.feed(UP + 500, d));
+        r.io.needs_idr = true;
+        for i in 0..20u16 {
+            let t = UP + 1_000 + i as u64 * 20_000;
+            let d = r.console.audio(i);
+            wire.push(d.clone());
+            woke(r.feed(t, d));
+            woke(r.tick(t + 1, false));
+        }
+        r.halt(UP + 500_000, Halt::Stop);
+        (std::fs::read(path).unwrap(), wire)
+    }
+
+    /// A stream recording to `path`, with an assembly deadline of `deadline_us`, through the
+    /// handshake and STREAMINFO (at `UP`). Returns it and the datagrams the console sent.
+    fn recorded_run(path: &std::path::Path, deadline_us: u64) -> (Run, Vec<Vec<u8>>) {
         let mut cfg = stream_config(1080);
         cfg.link.rpcrypt = RpCrypt::init_auth(Target::Ps5_1, &NONCE, &MORNING).unwrap();
+        cfg.media.deadline_us = deadline_us;
         let mut s = Stream::new(cfg).unwrap();
         s.record(Writer::create(path, recording::RING_BYTES, 0).unwrap());
         let mut r = Run { s, io: ScriptIo::default(), console: FakeConsole::new() };
@@ -591,19 +611,15 @@ mod recorded {
             wire.push(d.clone());
             woke(r.feed(t, d));
         }
-        let d = r.console.video(1, &VIDEO_UNIT);
-        wire.push(d.clone());
-        woke(r.feed(UP + 500, d));
-        r.io.needs_idr = true;
-        for i in 0..20u16 {
-            let t = UP + 1_000 + i as u64 * 20_000;
-            let d = r.console.audio(i);
-            wire.push(d.clone());
-            woke(r.feed(t, d));
-            woke(r.tick(t + 1, false));
-        }
-        r.halt(UP + 500_000, Halt::Stop);
-        (std::fs::read(path).unwrap(), wire)
+        (r, wire)
+    }
+
+    /// Stops `r` at `t`, then replays the file it recorded to `path`, which it removes.
+    fn stop_and_replay(mut r: Run, t: u64, path: &std::path::Path) -> recording::Replay {
+        r.halt(t, Halt::Stop);
+        let file = std::fs::read(path).unwrap();
+        let _ = std::fs::remove_file(path);
+        recording::replay(&mut Reader::new(&file[..]).unwrap(), &mut ScriptIo::default()).unwrap()
     }
 
     fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -666,6 +682,7 @@ mod recorded {
                     "av"
                 }
                 Record::NeedsIdr(_) => "needs_idr",
+                Record::Poll => "poll",
                 Record::Ask(_) => "ask",
                 Record::End(_) => "end",
             });
@@ -688,6 +705,43 @@ mod recorded {
         assert_eq!(out.av, 21);
         assert!(out.idr_asks >= 2, "the connect-time IDR and a paced one: {out:?}");
         assert_eq!(io.calls.iter().filter(|c| matches!(c, Call::Audio(_))).count(), 20);
+    }
+
+    /// Live, the assembly deadline fires at the next Tick, not at the deadline itself: a unit
+    /// that arrives in between still completes its frame, and the replay must agree. Unit 0 at
+    /// 1 ms, unit 1 at 18 ms, a 16 ms deadline, and the driver's Tick late at 20 ms.
+    #[test]
+    fn a_unit_after_the_deadline_but_before_the_tick_completes_its_frame_on_replay_too() {
+        let path = std::env::temp_dir().join(format!("rp-core-{}-late.rprec", std::process::id()));
+        let (mut r, _) = recorded_run(&path, 16_000);
+        let d = r.console.video_unit(1, 1, (0, 2), &VIDEO_UNIT);
+        woke(r.feed(UP + 1_000, d));
+        let d = r.console.video_unit(2, 1, (1, 2), &[0x5a; 24]);
+        woke(r.feed(UP + 18_000, d));
+        woke(r.tick(UP + 20_000, false));
+        let out = stop_and_replay(r, UP + 30_000, &path);
+        assert_eq!(out.end.map(|e| (e.frames, e.corrupt)), Some((1, 0)), "live: the frame completed");
+        out.check().unwrap();
+        assert_eq!((out.net.frames, out.net.corrupt, out.corrupt_asks), (1, 0, 0));
+    }
+
+    /// The IDR pacer fires on Ticks. In a `needs_idr` window longer than its 250 ms with no AV
+    /// at all, the replay asks as often as the live run did, at the same Ticks.
+    #[test]
+    fn idr_asks_match_through_a_long_needs_idr_window_with_no_av() {
+        let path = std::env::temp_dir().join(format!("rp-core-{}-idr-window.rprec", std::process::id()));
+        let (mut r, _) = recorded_run(&path, 33_000);
+        r.io.needs_idr = true;
+        for i in 1..=40 {
+            woke(r.tick(UP + i * 20_000, false));
+        }
+        r.io.needs_idr = false;
+        woke(r.tick(UP + 820_000, false));
+        let out = stop_and_replay(r, UP + 900_000, &path);
+        out.check().unwrap();
+        // The connect-time ask and three paced ones (at about 250, 500 and 750 ms).
+        assert_eq!((out.recorded_idr_asks, out.idr_asks), (4, 4), "{out:?}");
+        assert_eq!(out.av, 0);
     }
 
     /// ADR-2 for the recorder too: the caller passes the wall clock in.

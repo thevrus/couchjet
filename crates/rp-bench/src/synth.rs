@@ -9,7 +9,9 @@
 //! The "live" side is a [`MediaRx`] run on a live stream's schedule: a Tick at every wake (the
 //! assembly deadline, or 5 ms, as with the mic open) and each AV packet when it arrives, with
 //! the asks it raised and the decoder's `needs_idr` edges recorded as Stream's tap records
-//! them. A replay polls on its own schedule (8.4), so the comparison is a real one.
+//! them, and a `Poll` for each Tick whose poll fired. The replay polls only there, as the
+//! live Ticks did; the comparison stays real because the replay rebuilds every frame, ask
+//! and count from the records alone.
 
 use crate::CountIo;
 use rp_core::stream::io::LinkFacts;
@@ -255,7 +257,9 @@ pub fn generate_case(path: &Path, seed: u64, case: &Case) -> io::Result<()> {
             needed = n;
             w.push(t, &Record::NeedsIdr(n));
         }
-        live.poll(t, n, io);
+        if live.poll(t, n, io) {
+            w.push(t, &Record::Poll);
+        }
         asks(live, w, t);
     };
     for p in packets(seed, case) {

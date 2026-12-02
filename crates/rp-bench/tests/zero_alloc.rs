@@ -52,6 +52,7 @@ enum Step {
     Connected(u64),
     Av(u64, AvHeader, Vec<u8>),
     NeedsIdr(bool),
+    Poll(u64),
 }
 
 #[test]
@@ -67,6 +68,7 @@ fn av_and_poll_allocate_nothing_after_warm_up() {
             Record::Connected => steps.push(Step::Connected(t)),
             Record::Av { header, data } => steps.push(Step::Av(t, header, data.to_vec())),
             Record::NeedsIdr(v) => steps.push(Step::NeedsIdr(v)),
+            Record::Poll => steps.push(Step::Poll(t)),
             Record::Ask(_) | Record::End(_) => {}
         }
     }
@@ -81,13 +83,10 @@ fn av_and_poll_allocate_nothing_after_warm_up() {
             match s {
                 Step::Connected(t) => rx.connected(*t),
                 Step::NeedsIdr(v) => needs_idr = *v,
-                Step::Av(t, h, d) => {
-                    while let Some(d) = rx.next_deadline().filter(|d| d <= t) {
-                        rx.poll(d, needs_idr, io);
-                    }
+                Step::Poll(t) => {
                     rx.poll(*t, needs_idr, io);
-                    rx.av(*t, h, d, io);
                 }
+                Step::Av(t, h, d) => rx.av(*t, h, d, io),
             }
             for a in rx.asks() {
                 std::hint::black_box(a);
