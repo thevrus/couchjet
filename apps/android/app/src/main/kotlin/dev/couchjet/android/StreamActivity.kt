@@ -442,9 +442,15 @@ class StreamActivity : ComponentActivity() {
                 highQuality = picture.highQuality,
             )
         }
+        val asked = "${picture.height}p, ${picture.fps} fps, HDR ${if (picture.hdr) "on" else "off"}, " +
+            "more bitrate ${if (picture.highQuality) "on" else "off"}"
+        val report = Diagnostics.log.begin(
+            asked, overInternet = remoteConfig != null, secrets = listOfNotNull(name, address, hostId, consoleId, remote),
+        )
         val events = object : EngineEvents {
             // On an engine thread: hand over to the main thread at once.
             override fun onEvent(event: EngineEvent) {
+                Diagnostics.log.event(report, event)
                 // The end-of-session report arrives after stopStream has moved on: log it here.
                 if (event is EngineEvent.Diagnostics) {
                     event.lines.forEach { Log.i(TAG, it) }
@@ -472,11 +478,13 @@ class StreamActivity : ComponentActivity() {
                 is FfiException.Refused -> e.detail
             }
             Log.w(TAG, "start failed: $detail")
+            Diagnostics.log.end(report, "could not start: $detail")
             phase = Phase.Failed("Couldn’t connect", detail)
             return
         } catch (e: Exception) {
             // A panic in the engine arrives as InternalException.
             Log.e(TAG, "start failed", e)
+            Diagnostics.log.end(report, "could not start: ${e.javaClass.simpleName}")
             phase = Phase.Failed("Couldn’t connect", "Couldn't start the stream.")
             return
         }

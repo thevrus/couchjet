@@ -937,7 +937,7 @@ private struct HelpPage: View {
                         Text("Report a problem")
                         Text(copied
                             ? "Copied. Paste it into your report."
-                            : "Copies the app and system versions, this \(ThisDevice.name)’s model, your controller types, your picture and control settings, your console’s model and system software, and the last minute of your last game’s log. Your console’s name, network addresses and keys are left out.")
+                            : "Copies the app and system versions, this \(ThisDevice.name)’s model, your controller types, your picture and control settings, your console’s model and system software, the last minute of your last game’s log, and the last crash report if Couchjet crashed in the past 30 days. Your console’s name, network addresses and keys are left out.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

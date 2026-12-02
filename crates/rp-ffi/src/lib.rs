@@ -8,6 +8,7 @@
 
 uniffi::setup_scaffolding!();
 
+mod crash;
 mod discovery;
 mod orientation;
 mod pairing;

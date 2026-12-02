@@ -834,3 +834,11 @@ struct StreamControls {
     var inPictureInPicture: Bool
     let togglePictureInPicture: () -> Void
 }
+
+extension Library {
+    /// Every saved console's name, id and address: the diagnostics report leaves them out of the
+    /// crash section too, where no game names the console.
+    static func savedSecrets(_ defaults: UserDefaults = .standard) -> [String] {
+        KnownConsoles.decode(defaults.data(forKey: consolesKey)).flatMap { [$0.name, $0.id, $0.address] }
+    }
+}

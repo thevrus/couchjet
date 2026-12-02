@@ -64,6 +64,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Rows sit 12 dp in from the sheet's edge with round ends, like Material's drawer items. */
 internal val RowShape = RoundedCornerShape(28.dp)
@@ -321,6 +324,29 @@ private fun SettingsContent(byController: Boolean) {
                 countInstall = it
                 settings.countInstall = it
             }
+        }
+
+        Section("Help") {
+            var copied by remember { mutableStateOf(false) }
+            val scope = rememberCoroutineScope()
+            LaunchedEffect(copied) {
+                if (copied) {
+                    delay(4000)
+                    copied = false
+                }
+            }
+            Item(
+                "Report a problem",
+                Modifier.clickable(role = Role.Button) {
+                    scope.launch {
+                        Diagnostics.copy(context)
+                        copied = true
+                    }
+                },
+                ring = true,
+                supporting = if (copied) "Copied. Paste it into your report." else
+                    "Copies the app and Android versions, ${context.thisDevice}’s model, the picture you asked for, the last minute of your last game’s log, and the last crash if Couchjet crashed in the past 30 days. Your console’s name, network addresses and keys are left out.",
+            )
         }
 
         Section("About") {

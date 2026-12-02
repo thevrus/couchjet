@@ -38,13 +38,18 @@ struct CouchjetApp: App {
         AppDependencyManager.shared.add(dependency: library)
         // The anonymous install count: off with no PostHog key set, with the Settings switch off, in the
         // mock and in the unit-test host.
-        if !mock, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+        let testHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        if !mock, !testHost {
             InstallCount.start()
+        }
+        // Kept on this device for Settings › Help › Copy Report; never sent.
+        if !testHost {
+            LastCrash.start()
         }
         #if os(macOS)
         AppDelegate.library = library
         // Host of the unit tests: no window, no Dock icon, never takes focus from the person playing.
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+        if testHost {
             NSApplication.shared.setActivationPolicy(.prohibited)
         }
         #endif

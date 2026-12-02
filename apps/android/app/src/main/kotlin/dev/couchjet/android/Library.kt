@@ -423,21 +423,7 @@ class Library(private val context: Context) {
         if (if (removed) ids.add(id) else ids.remove(id)) prefs.edit().putStringSet(REMOVED, ids).apply()
     }
 
-    private fun load(): List<Console> = runCatching {
-        val arr = JSONArray(prefs.getString(CONSOLES, "[]"))
-        List(arr.length()) { i ->
-            val o = arr.getJSONObject(i)
-            Console(
-                id = o.getString("id"),
-                hostId = o.optString("hostId").takeIf { it.isNotEmpty() },
-                name = o.getString("name"),
-                address = o.getString("address"),
-                state = ConsoleState.Unreachable,
-                isPaired = o.optBoolean("paired"),
-                isPs5 = o.optBoolean("ps5", true),
-            )
-        }
-    }.getOrDefault(emptyList())
+    private fun load(): List<Console> = parse(prefs)
 
     /** What was last written; every search ends in a save, and most change nothing. */
     private var saved: String? = null
@@ -458,6 +444,32 @@ class Library(private val context: Context) {
     }
 
     companion object {
+        /**
+         * Every saved console's name, id and address: the diagnostics report leaves them out of
+         * the crash section too, where no game names the console.
+         */
+        fun savedSecrets(context: Context): List<String> =
+            parse(prefs(context)).flatMap { listOfNotNull(it.id, it.hostId, it.name, it.address) }.filter { it.isNotEmpty() }
+
+        private fun prefs(context: Context) = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+
+        /** The saved consoles, offline until they answer. Unreadable data gives an empty list. */
+        private fun parse(prefs: SharedPreferences): List<Console> = runCatching {
+            val arr = JSONArray(prefs.getString(CONSOLES, "[]"))
+            List(arr.length()) { i ->
+                val o = arr.getJSONObject(i)
+                Console(
+                    id = o.getString("id"),
+                    hostId = o.optString("hostId").takeIf { it.isNotEmpty() },
+                    name = o.getString("name"),
+                    address = o.getString("address"),
+                    state = ConsoleState.Unreachable,
+                    isPaired = o.optBoolean("paired"),
+                    isPs5 = o.optBoolean("ps5", true),
+                )
+            }
+        }.getOrDefault(emptyList())
+
         private const val CONSOLES = "consoles"
         private const val SELECTION = "selection"
         private const val REMOVED = "removed"

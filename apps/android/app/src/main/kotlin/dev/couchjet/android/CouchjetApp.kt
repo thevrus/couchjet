@@ -18,5 +18,7 @@ class CouchjetApp : Application() {
             // A library that failed to load: the rest of the app says so where it is used.
             Log.w("Couchjet", "PSN sign-in store unavailable: ${e.javaClass.simpleName}")
         }
+        // Crashes are kept on this device for Settings › Help › Copy report; never sent.
+        LastCrash.start(this)
     }
 }

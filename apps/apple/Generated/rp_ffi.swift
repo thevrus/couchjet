@@ -3857,6 +3857,19 @@ public func setPictureInPictureRenderer(renderer: UInt64)  {try! rustCall() {
 }
 }
 /**
+ * From now on a panic in the engine overwrites `path` with a few `key=value` lines (`at`, Unix
+ * seconds; `thread`; `location`; `message`) before the process ends. The app reads the file
+ * itself, and the next panic replaces it. A build that unwinds (tests, a debug build) records
+ * a panic the app survived too. Only the first call counts.
+ */
+public func keepPanics(path: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_keep_panics(
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+}
+}
+/**
  * SRCH to every console on the LAN (broadcast), or to `target` only, collecting replies for
  * the whole `timeout_ms`. Each console appears once, with its latest reply.
  */
@@ -4013,6 +4026,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.contractVersionMismatch
     }
     if (uniffi_rp_ffi_checksum_func_set_picture_in_picture_renderer() != 29120) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_keep_panics() != 43851) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_discover_consoles() != 64248) {

@@ -431,6 +431,11 @@ void uniffi_rp_ffi_fn_method_psntokenstore_clear(uint64_t ptr, RustCallStatus *_
 void uniffi_rp_ffi_fn_func_set_picture_in_picture_renderer(uint64_t renderer, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_KEEP_PANICS
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_KEEP_PANICS
+void uniffi_rp_ffi_fn_func_keep_panics(RustBuffer path, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_DISCOVER_CONSOLES
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_DISCOVER_CONSOLES
 RustBuffer uniffi_rp_ffi_fn_func_discover_consoles(RustBuffer target, uint32_t timeout_ms, RustCallStatus *_Nonnull out_status
@@ -752,6 +757,12 @@ void ffi_rp_ffi_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonn
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_SET_PICTURE_IN_PICTURE_RENDERER
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_SET_PICTURE_IN_PICTURE_RENDERER
 uint16_t uniffi_rp_ffi_checksum_func_set_picture_in_picture_renderer(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_KEEP_PANICS
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_KEEP_PANICS
+uint16_t uniffi_rp_ffi_checksum_func_keep_panics(void
     
 );
 #endif
