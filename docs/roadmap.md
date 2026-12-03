@@ -16,26 +16,24 @@ see the [README](../README.md).
 
 1. **Testing on real devices.** Many recent features pass automated checks but haven't been tried
    by hand yet (see "Needs testing" below).
-2. **Copy a diagnostics report:** one button that gathers stream stats, the connection check
-   result, your device and console model and recent logs, with pairing keys removed, to paste
-   into an issue.
-3. **Lag test against Sony's app.** A 240 fps camera, measured the same way on both. Until then
+2. **Lag test against Sony's app.** A 240 fps camera, measured the same way on both. Until then
    the README makes no "faster than Sony" claim.
-4. **First public release:** a Mac app notarized by Apple so it opens without a warning, signed
-   updates on Mac and Android, a GitHub repo and release page, and easier installs (Homebrew on
-   Mac, TestFlight on iPad, Obtainium on Android).
-5. **Play over the internet:** built on Mac and iPad, needs its first real run, then Android.
-6. **Save a screenshot** of the game.
-7. **Android catches up** with Mac and iPad: microphone, internet play, the Play widget.
-8. **Android TV:** support for older 32-bit boxes, and leaving a game with only a controller.
-9. **Smoother picture on iPad:** fewer dropped frames.
-10. **Couch co-op:** a second controller as a second player on the same stream.
-11. **Pair from your phone:** scan a code and sign in on a phone instead of typing a password on
+3. **First public release:** a Mac app notarized by Apple so it opens without a warning,
+   TestFlight on iPad and iPhone, and Obtainium on Android. Until then, every GitHub release
+   carries the Mac, iPad/iPhone and Android apps, installable with Homebrew on Mac and an
+   AltStore or SideStore source on iPad and iPhone.
+4. **Play over the internet:** built on Mac, iPad, iPhone and Android, and the app shows whether
+   a game goes over the home network or the internet. Needs its first real run.
+5. **Save a screenshot** of the game from the apps. The `rp` command line can already.
+6. **Android catches up** with Mac and iPad: microphone and the Play widget.
+7. **Android TV:** support for older 32-bit boxes, and leaving a game with only a controller.
+8. **Smoother picture on iPad:** fewer dropped frames.
+9. **Couch co-op:** a second controller as a second player on the same stream.
+10. **Pair from your phone:** scan a code and sign in on a phone instead of typing a password on
     a TV.
 
 ## Later
 
-- **iPhone app.**
 - **Apple TV app.**
 - **Windows app**, with frame generation on NVIDIA graphics cards.
 - **Linux app.**
@@ -47,7 +45,11 @@ These are built and pass automated checks, but nobody has tried them by hand yet
 
 - **Mac:** keyboard and mouse in a game, Picture in Picture, the Play widget.
 - **iPad:** button remapping, holding Menu as the PS button, the microphone.
-- **Android:** Smoother motion, stream stats, a DualSense controller.
+- **iPhone:** the iPad app now runs on iPhone too, locked to landscape while you play. Only tried
+  in the simulator.
+- **Android:** Smoother motion, stream stats, a DualSense controller, even pacing on 90 and
+  120 Hz screens.
+- **Diagnostics report** (Settings › Help) on every app, and the last crash it now includes.
 - **Android TV:** installing and playing on a real TV or SHIELD.
 - **PS4:** everything. Only a PS5 has been tested.
 - **Internet play** on any device.
