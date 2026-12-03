@@ -62,6 +62,7 @@
 		7C23350B9464A47D2717B02A /* PadFocus.swift in Sources */ = {isa = PBXBuildFile; fileRef = B140C059D0977A21A3021085 /* PadFocus.swift */; };
 		7F955C1056FE08AFDEF0B212 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 2AA4FE322AAD66559977EC6C /* Sparkle */; };
 		80E6D38FFBBCAAFA1CD3383A /* ConsoleDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = D74BD623E62BAB0484758BA2 /* ConsoleDetail.swift */; };
+		835B734A69E955E7DEDF71CA /* AppIcon-Dev.icon in Resources */ = {isa = PBXBuildFile; fileRef = E3A6F6B9F88C86680EE54BAC /* AppIcon-Dev.icon */; };
 		83DF78F915A9013BEC486628 /* InstallCount.swift in Sources */ = {isa = PBXBuildFile; fileRef = C74E510CFCE2EC8E5F60368D /* InstallCount.swift */; };
 		8500F24EE93335269FB24A56 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCD03F7EC238CC5C3B9FFF7F /* Library.swift */; };
 		8525F8FE13E93B72A8A29C5A /* LocalNetworkAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92341447E638C1DB16EB0EF3 /* LocalNetworkAccess.swift */; };
@@ -81,6 +82,7 @@
 		C1E39AC2C7F8A4D28E920212 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 94A6CBAE4ABEAB2DC991E85E /* AppIcon.icon */; };
 		C58FFEE10F3822DA9C4581FD /* MiniWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4362AD6DD0E2B7CD95B0B3B6 /* MiniWindow.swift */; };
 		C6E549636E4DC764A108194C /* VPN.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14C4D29E6414F4427EEB66ED /* VPN.swift */; };
+		C81ED2514D60D4F3BF70F00B /* AppIcon-Dev.icon in Resources */ = {isa = PBXBuildFile; fileRef = E3A6F6B9F88C86680EE54BAC /* AppIcon-Dev.icon */; };
 		C91B7FFEEE572E63E68D05A6 /* Engine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFD0B4A1FB1BEA6940671559 /* Engine.swift */; };
 		CC20C2EDD2166D2AC15C7312 /* DiagnosticsReportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B60C2F326C260703DE58A04 /* DiagnosticsReportTests.swift */; };
 		CC3DBFAB1D215944B2C4AFF3 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60A347B6CD0981C13192847 /* LibraryView.swift */; };
@@ -214,6 +216,7 @@
 		D74BD623E62BAB0484758BA2 /* ConsoleDetail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsoleDetail.swift; sourceTree = "<group>"; };
 		D9CCF04B79513F835534038A /* Controllers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Controllers.swift; sourceTree = "<group>"; };
 		DE3F1757E2A6660162EF9CC0 /* ButtonMapTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ButtonMapTests.swift; sourceTree = "<group>"; };
+		E3A6F6B9F88C86680EE54BAC /* AppIcon-Dev.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = "AppIcon-Dev.icon"; sourceTree = "<group>"; };
 		E4FB581ADA060100E9CA8672 /* VPNTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VPNTests.swift; sourceTree = "<group>"; };
 		EBB548AABDE6148731C1964E /* FirstRun.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstRun.swift; sourceTree = "<group>"; };
 		F6FAD52291F9FC497D66E64C /* CouchjetTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CouchjetTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -309,6 +312,7 @@
 		8F758967A000E3A0E915C42A = {
 			isa = PBXGroup;
 			children = (
+				E3A6F6B9F88C86680EE54BAC /* AppIcon-Dev.icon */,
 				94A6CBAE4ABEAB2DC991E85E /* AppIcon.icon */,
 				BA4AB54EA31471CFFCCB5183 /* apps */,
 				45963042B8780879480DF2E6 /* Generated */,
@@ -538,6 +542,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				835B734A69E955E7DEDF71CA /* AppIcon-Dev.icon in Resources */,
 				F33554CD40C851EB2150BFE8 /* AppIcon.icon in Resources */,
 				B13A6D726F33CD5929F936BC /* licenses.json in Resources */,
 			);
@@ -547,6 +552,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C81ED2514D60D4F3BF70F00B /* AppIcon-Dev.icon in Resources */,
 				C1E39AC2C7F8A4D28E920212 /* AppIcon.icon in Resources */,
 				5B7E92F1A59CC3ACBE6C84BC /* licenses.json in Resources */,
 			);
@@ -988,7 +994,7 @@
 		9651284CB09A5B31A97B20FB /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "AppIcon-Dev";
 				CODE_SIGN_ENTITLEMENTS = Couchjet.entitlements;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
@@ -1025,7 +1031,7 @@
 		BD156A83998399A55F618DD1 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "AppIcon-Dev";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				COUCHJET_UPDATE_FEED = "";

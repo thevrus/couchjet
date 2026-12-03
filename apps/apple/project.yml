@@ -13,28 +13,33 @@ packages:
 # What the Mac and iPad apps share: the Rust engine, its bindings and the app's identity.
 settingGroups:
   CouchjetShared:
-    # The pre-build script runs cargo outside the sandbox (target/ and Generated/).
-    ENABLE_USER_SCRIPT_SANDBOXING: NO
-    OTHER_SWIFT_FLAGS: "-Xcc -fmodule-map-file=$(SRCROOT)/Generated/rp_ffiFFI.modulemap"
-    HEADER_SEARCH_PATHS: "$(SRCROOT)/Generated"
-    # `cargo rustc -- --print native-static-libs`: -liconv (System, c, m are implicit). The
-    # frameworks it lists come in through Swift's imports, except MetalFX: without it iPadOS
-    # can't find MTLFXSpatialScalerDescriptor and the picture code panics. The iPad Simulator
-    # SDK has no MetalFX, so the flag is per SDK.
-    OTHER_LDFLAGS: "-lrp_ffi -liconv"
-    "OTHER_LDFLAGS[sdk=iphoneos*]": "-lrp_ffi -liconv -framework MetalFX"
-    "OTHER_LDFLAGS[sdk=macosx*]": "-lrp_ffi -liconv -framework MetalFX"
-    SWIFT_VERSION: "6.0"
-    SWIFT_STRICT_CONCURRENCY: complete
-    PRODUCT_NAME: Couchjet
-    MARKETING_VERSION: 0.1.0
-    CURRENT_PROJECT_VERSION: 1
-    GENERATE_INFOPLIST_FILE: YES
-    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-    INFOPLIST_KEY_CFBundleDisplayName: Couchjet
-    INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.games
-    INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: Couchjet reads your controller's battery level over Bluetooth, so it can show it while you play.
-    INFOPLIST_KEY_NSMicrophoneUsageDescription: Couchjet uses the microphone only when you turn on voice chat, so friends in your party can hear you.
+    base:
+      # The pre-build script runs cargo outside the sandbox (target/ and Generated/).
+      ENABLE_USER_SCRIPT_SANDBOXING: NO
+      OTHER_SWIFT_FLAGS: "-Xcc -fmodule-map-file=$(SRCROOT)/Generated/rp_ffiFFI.modulemap"
+      HEADER_SEARCH_PATHS: "$(SRCROOT)/Generated"
+      # `cargo rustc -- --print native-static-libs`: -liconv (System, c, m are implicit). The
+      # frameworks it lists come in through Swift's imports, except MetalFX: without it iPadOS
+      # can't find MTLFXSpatialScalerDescriptor and the picture code panics. The iPad Simulator
+      # SDK has no MetalFX, so the flag is per SDK.
+      OTHER_LDFLAGS: "-lrp_ffi -liconv"
+      "OTHER_LDFLAGS[sdk=iphoneos*]": "-lrp_ffi -liconv -framework MetalFX"
+      "OTHER_LDFLAGS[sdk=macosx*]": "-lrp_ffi -liconv -framework MetalFX"
+      SWIFT_VERSION: "6.0"
+      SWIFT_STRICT_CONCURRENCY: complete
+      PRODUCT_NAME: Couchjet
+      MARKETING_VERSION: 0.1.0
+      CURRENT_PROJECT_VERSION: 1
+      GENERATE_INFOPLIST_FILE: YES
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      INFOPLIST_KEY_CFBundleDisplayName: Couchjet
+      INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.games
+      INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: Couchjet reads your controller's battery level over Bluetooth, so it can show it while you play.
+      INFOPLIST_KEY_NSMicrophoneUsageDescription: Couchjet uses the microphone only when you turn on voice chat, so friends in your party can hear you.
+    # Debug builds get a black and white icon, so a dev build is never mistaken for a release.
+    configs:
+      Debug:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon-Dev
 
 targetTemplates:
   CouchjetApp:
@@ -43,6 +48,8 @@ targetTemplates:
       # UniFFI bindings for the Rust engine, refreshed by scripts/build-rust.sh.
       - path: Generated/rp_ffi.swift
       - path: AppIcon.icon
+        buildPhase: resources
+      - path: AppIcon-Dev.icon
         buildPhase: resources
       # Licence texts of what the app ships, written by tools/licenses/gen.py.
       - path: ../licenses/licenses.json
