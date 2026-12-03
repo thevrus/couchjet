@@ -1,6 +1,6 @@
 ---
 order: 14
-title: "PS5 Remote Play apps compared: Sony, PXPlay, Asobi, chiaki-ng"
+title: "PS5 Remote Play apps compared: PXPlay, Asobi, chiaki-ng"
 h1: "PS5 Remote Play apps compared: Couchjet, Sony, PXPlay, Asobi and chiaki-ng"
 description: "Five apps stream your PS5 to another screen. Prices, devices and features from each app's own pages, checked 2 December 2026, and which one fits you."
 published: 2026-12-02
@@ -48,12 +48,7 @@ Pick by the screen you play on. Sony's free app covers Windows, Mac, phones and 
 
 Sony's PS Remote Play is free and needs only a PlayStation account and a PS5 or PS4 with Remote Play turned on. Per [Sony's Remote Play page](https://www.playstation.com/en-us/remote-play/), it runs on Windows 10 or 11, macOS 11 or later, iOS 14 or later, Android 9 or later, and Android TV 12 or later (Chromecast with Google TV and the BRAVIA XR A95L, as of this writing). It also works over mobile data and away from home.
 
-What its pages say it does:
-
-- **Controllers:** DualSense, DualSense Edge and DUALSHOCK 4, or touch controls on phones. The Backbone One PlayStation Edition is the only other controller Sony names.
-- **Keyboard:** "In games that support hardware keyboards", on Windows and Mac only.
-- **Voice chat:** through your device's microphone.
-- **Network:** at least 5 Mbps, 15 Mbps recommended.
+Sony's app works with PlayStation controllers: DualSense, DualSense Edge and DUALSHOCK 4, plus touch controls on phones and the Backbone One PlayStation Edition. Keyboards work on Windows and Mac "in games that support hardware keyboards". Voice chat uses your device's microphone, and Sony asks for at least 5 Mbps, with 15 Mbps recommended.
 
 Sony's support pages say you can set "resolution and frame rate" in the app but don't list the options or mention HDR. Games that need PS VR2 or other peripherals don't work over Remote Play.
 

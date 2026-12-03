@@ -14,4 +14,9 @@
 - [PS5 Remote Play on Android TV](https://couchjet.app/guides/ps5-remote-play-android-tv): Sony's requirements and limits (Couchjet TV app is preview)
 - [PS5 Remote Play on iPhone and Android phone](https://couchjet.app/guides/ps5-remote-play-iphone-android): Sony's OS and controller requirements
 - [PlayStation Portal vs Remote Play on iPad or phone](https://couchjet.app/guides/ps-portal-vs-remote-play-ipad-phone): what they share and where they differ
+- [PS5 Remote Play apps compared](https://couchjet.app/guides/ps5-remote-play-apps-compared): five Remote Play apps, prices and features from each app's own pages
+- [Xbox controller for PS5 Remote Play](https://couchjet.app/guides/xbox-controller-ps5-remote-play): what works in Couchjet, the Guide button quirk
+- [PS5 Remote Play away from home](https://couchjet.app/guides/ps5-remote-play-away-from-home): test near the console first, UDP 8572, NAT Type, mobile data
+- [PS5 error NW-102633-5 and CE-117722-0](https://couchjet.app/guides/ps5-error-nw-102633-5-ce-117722-0): Sony's fixes in order
+- [Couchjet beta](https://couchjet.app/guides/help-test-couchjet-beta): what we have tested, how to report bugs and help
 - [PS5 Remote Play blocked by a firewall or antivirus](https://couchjet.app/guides/ps5-remote-play-firewall-antivirus): allow the app, UDP 8572, NAT Type

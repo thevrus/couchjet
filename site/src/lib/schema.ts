@@ -1,4 +1,4 @@
-import { abs, siteUrl } from "../config";
+import { abs, siteUrl, sourceUrl } from "../config";
 import { faqItems } from "./faq";
 
 export type Crumb = { name: string; path?: string };
@@ -11,6 +11,8 @@ const publisher = {
   "@type": "Organization",
   name: "Couchjet",
   url: siteUrl,
+  logo: abs("/favicon.svg"),
+  sameAs: [sourceUrl],
 };
 
 export function articleSchema(p: {
@@ -26,6 +28,7 @@ export function articleSchema(p: {
     "@type": "Article",
     headline: p.headline,
     description: p.description,
+    image: abs("/og/og.jpg"),
     datePublished: dateTime(p.published),
     dateModified: dateTime(p.modified),
     author: p.author ? { "@type": "Person", ...p.author } : { ...publisher },

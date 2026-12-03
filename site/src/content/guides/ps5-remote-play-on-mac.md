@@ -39,6 +39,10 @@ Couchjet needs macOS 26 or later. Controllers: a DualSense works with rumble and
 
 Couchjet is tested against one PS5. PS4 support is built but untested. We have not yet measured it side by side against Sony's app, so we make no claim that it is faster.
 
+## Related
+
+- [Remote Play apps for Mac compared](/guides/ps5-remote-play-apps-compared)
+
 ## Sources
 
 - Sony, [How to use PlayStation Remote Play on PC and Mac](https://www.playstation.com/en-us/support/games/playstation-remote-play-on-pc-and-mac/)

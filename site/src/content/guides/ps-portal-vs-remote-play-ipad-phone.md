@@ -44,6 +44,7 @@ We have no Portal, so we can't compare picture, delay or battery. Reviewers disa
 
 ## Related
 
+- [PS5 Remote Play apps compared](/guides/ps5-remote-play-apps-compared)
 - [Remote Play lag checklist](/guides/ps5-remote-play-lag-checklist)
 - [Wake a PS5 from rest mode](/guides/ps5-remote-play-wake-from-rest-mode)
 

@@ -42,6 +42,7 @@ Couchjet for Android is in preview and built from source today. It adds on-scree
 
 ## Related
 
+- [Which Remote Play apps run on iPhone and Android](/guides/ps5-remote-play-apps-compared)
 - [Wake a PS5 from rest mode](/guides/ps5-remote-play-wake-from-rest-mode)
 - [Remote Play lag checklist](/guides/ps5-remote-play-lag-checklist)
 - [PS5 Remote Play on Android TV](/guides/ps5-remote-play-android-tv)
