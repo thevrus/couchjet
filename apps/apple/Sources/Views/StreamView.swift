@@ -310,7 +310,10 @@ struct StreamView: View {
             guard let check, session.phase == .streaming else { return }
             if check.fix == .turnOffVpn || check.grade == .poor {
                 let symbol = check.fix == .turnOffVpn ? "network.badge.shield.half.filled" : "wifi.exclamationmark"
-                let notice = Toast(symbol: symbol, text: check.advice)
+                // Fewer pixels help with lost data and jitter, not with a slow answer.
+                let suggestLight = [.wifiBusy, .droppingData, .uneven].contains(check.fix) && runningQuality != .light
+                let text = check.advice + (suggestLight ? " Or set Picture to \(StreamQuality.light.title)." : "")
+                let notice = Toast(symbol: symbol, text: text)
                 // The quick menu shows the advice too, but it may be closed before it's read:
                 // the notice waits and comes up when the menu closes.
                 if quickMenuOpen { heldNetNotice = notice } else { toast = notice }
