@@ -21,65 +21,78 @@ use args::Fail;
 
 const SKILL: &str = include_str!("SKILL.md");
 
-const USAGE: &str = "usage:
-  rp discover [ip] [--json]             find consoles (broadcast, or unicast to ip)
-  rp status [name|ip] [--json]          ask one console for its state and running app
-  rp use <name> <ip> <regist-file> [ps4]  save a named console and make it the default
-  rp use <name>                         make a saved console the default
-  rp consoles [--json]                  list the saved consoles
-  rp wake <ip> <regist-key-hex> [ps4]   wake a console from rest mode
-  rp wake [name]                        the same for a saved console (default if no name)
-  rp rest <ip> <regist-file>            put a console into rest mode (a running game is suspended)
-  rp rest [name]                        the same for a saved console
-  rp psn                                sign in to PSN, print your account ID (for regist)
-  rp psn login                          sign in to PSN and stay signed in (saved in the Keychain)
-  rp psn consoles [--json]              list the PS5s linked to the signed-in account
-  rp psn logout                         remove the saved PSN sign-in
-  rp regist <ip> <pin> <psn-account-id-base64>
-                                        pair with a console (keep its Link Device /
-                                        Add Device screen with the PIN open)
-  rp stream <ip> <regist-file> --dump <out> [--seconds N] [--res 720|1080|1440|2160] [--deadline-ms N]
-            [--fps 30|60] [--bitrate kbps] [--codec h264|h265|h265hdr]
-            [--drop-frame-every N]    test knob: drop every Nth non-IDR frame (N >= 2), report it
-                                      corrupt, ask for no IDR
-            [--idr-wait-on-loss]      after a lost H.265 frame, wait for an IDR as before
-                                      (also for rp play) instead of skipping only the frames
-                                      that reference the lost picture
-                                        stream video to an Annex-B file (default 1080p60 H.265)
-  rp hevc-refs <file.h265>              per access unit of an Annex-B HEVC dump: POC, slice count, the
-                                        pictures its RPS references, and the ones the dump lacks
-  rp play <ip> <regist-file> [--fps 60] [--width 1920 --height 1080] [--bitrate-kbps N]
+const USAGE: &str = "rp: Remote Play for PS5 and PS4, from the terminal
+
+CONSOLE is a saved name, nothing for the default console, or <ip> <regist-file>.
+
+Find and check
+  rp discover [ip]                   find consoles on this network (broadcast, or ask one address)
+  rp status [CONSOLE]                state (ready or standby) and the running game
+  rp consoles                        list the saved consoles
+  rp use <name> <ip> <regist-file> [ps4]
+                                     save a console and make it the default
+  rp use <name>                      make a saved console the default
+
+Power
+  rp wake [CONSOLE]                  wake from rest mode (or: rp wake <ip> <regist-key-hex> [ps4])
+  rp rest [CONSOLE]                  put into rest mode, a running game is suspended
+
+See and drive
+  rp screenshot [CONSOLE] <out.jpg> [--wait-ms N] [--force]
+                                     save the picture as a JPEG (macOS). Never wakes a console
+                                     in rest mode (exit 3). Waits up to 10000 ms for a picture.
+                                     Refuses an existing file unless --force
+  rp press [CONSOLE] <button>... [--hold-ms N] [--gap-ms N] [--screenshot <out.jpg> [--force]]
+                                     press up to 100 buttons (hold 100 ms, gap 250 ms):
+                                     cross circle square triangle up down left right
+                                     l1 r1 l2 r2 l3 r3 options create share ps touchpad
+                                     Off unless RP_ALLOW_INPUT=1. Automated input can break
+                                     PlayStation Network terms (Terms of Service section 10.7
+                                     bans bots or scripts) and get an account or console
+                                     suspended. Set it only for your own testing or accessibility
+  rp play [CONSOLE] [--fps 60] [--width 1920 --height 1080] [--bitrate-kbps N]
           [--deadline-ms N] [--codec h264|h265|h265hdr] [--record <file.rprec>]
-                                        live video in a window (macOS; Cmd+F full screen, Cmd+Q quit);
-                                        --record keeps each stream's decrypted media for rp-bench
-                                        (your game's picture and sound, no keys; never commit it)
+                                     live video in a window (macOS, Cmd+F full screen, Cmd+Q quit)
+                                     --record keeps decrypted media for rp-bench. It holds your
+                                     game's picture and sound, never commit it
   rp play --psn <console name> [same options]
-                                        experimental: the same over the internet, through PSN
-                                        (after `rp psn login`; `rp psn consoles` lists the names)
-  rp screenshot [name|ip regist-file] <out.jpg> [--wait-ms N] [--force] [--json]
-                                        save the console's picture as a JPEG (macOS): a small 1080p
-                                        session, never wakes a console in rest mode (exit 3).
-                                        --json prints {path, width, height, app}. --wait-ms is how
-                                        long to wait for the first picture (default 10000). An existing
-                                        out.jpg is refused (exit 2) unless --force replaces it
-  rp press [name|ip regist-file] <button>... [--hold-ms N] [--gap-ms N] [--screenshot <out.jpg> [--force]]
-                                        press up to 100 buttons (default hold 100 ms, gap 250 ms).
-                                        --force lets --screenshot replace an existing file. Buttons:
-                                        cross circle square triangle up down left right l1 r1 l2 r2
-                                        l3 r3 options create share ps touchpad. OFF unless
-                                        RP_ALLOW_INPUT=1: automated input can break PlayStation
-                                        Network terms (Terms of Service section 10.7 bans bots or
-                                        scripts) and can get an account or console suspended, so set
-                                        it only for your own testing or accessibility use
-  rp --skill                            print a short guide for AI agents (markdown)
+                                     experimental: the same over the internet, after rp psn login
 
-One session at a time: after any session ends the console answers busy for 10 to 14 s, so
-wait 15 s between screenshot, press, play and stream runs.
+Pair and sign in
+  rp psn                             sign in to PSN and print your account ID (for regist)
+  rp psn login                       sign in and stay signed in (kept in the Keychain)
+  rp psn consoles                    list the PS5s linked to the signed-in account
+  rp psn logout                      remove the saved sign-in
+  rp regist <ip> <pin> <psn-account-id-base64>
+                                     pair with a console. Keep its Link Device screen with
+                                     the PIN open
 
-rest, stream, play, screenshot and press take a saved name, or nothing for the default console, in place of
-<ip> <regist-file>. --json can go anywhere and prints JSON on stdout (errors stay on stderr).
+Developer tools
+  rp stream [CONSOLE] --dump <out> [--seconds N] [--res 720|1080|1440|2160] [--fps 30|60]
+            [--bitrate kbps] [--codec h264|h265|h265hdr] [--deadline-ms N]
+                                     stream video to an Annex-B file (default 1080p60 H.265)
+            [--drop-frame-every N]   drop every Nth non-IDR frame (N >= 2), report it corrupt,
+                                     ask for no IDR
+            [--idr-wait-on-loss]     after a lost H.265 frame, wait for an IDR (also for play)
+                                     instead of skipping only the frames that reference it
+  rp hevc-refs <file.h265>           per access unit of an Annex-B dump: POC, slice count, the
+                                     pictures its RPS references, and the ones the dump lacks
+
+Agents and scripts
+  --json                             JSON on stdout for discover, status, consoles, psn consoles
+                                     and screenshot. Errors stay on stderr
+  rp --skill                         a short guide for AI agents (markdown)
+  rp help, rp --version
+
+One session at a time. After any session ends the console answers busy for 10 to 14 s,
+so wait 15 s between screenshot, press, play and stream runs.
 
 exit codes: 0 ok, 1 error, 2 usage error, 3 console not found or not answering";
+
+/// A wrong command line: the one-line reason, then where to look.
+fn usage_hint(what: &str) -> Fail {
+    Fail::usage(format!("{what}\nrun `rp help` for the commands"))
+}
 
 fn main() -> ExitCode {
     let (args, json) = args::strip_json(std::env::args().skip(1).collect());
@@ -93,6 +106,9 @@ fn main() -> ExitCode {
     }
 }
 
+const KNOWN: [&str; 14] =
+    ["discover", "status", "consoles", "use", "wake", "rest", "screenshot", "press", "psn", "regist", "hevc-refs", "stream", "play", "--skill"];
+
 /// Commands that print JSON under `--json`.
 fn takes_json(args: &[&str]) -> bool {
     matches!(args, ["discover", ..] | ["status", ..] | ["screenshot", ..] | ["consoles"] | ["psn", "consoles"])
@@ -104,6 +120,14 @@ fn run(args: &[&str], json: bool) -> Result<(), Fail> {
     }
     let s = |r: Result<(), String>| r.map_err(Fail::from);
     match args {
+        [] | ["help"] | ["-h"] | ["--help"] => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        ["--version"] | ["-V"] => {
+            println!("rp {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         ["--skill"] => {
             print!("{SKILL}");
             Ok(())
@@ -121,7 +145,7 @@ fn run(args: &[&str], json: bool) -> Result<(), Fail> {
         ["rest", rest @ ..] => {
             let r = args::resolve(args::split_spec(rest)?, named_cmd::load_all)?;
             if !r.rest.is_empty() {
-                return Err(Fail::usage(USAGE));
+                return Err(usage_hint(&format!("rp rest takes no options, got {}", r.rest.join(" "))));
             }
             s(rest_cmd::run(&r.ip.to_string(), &r.regist))
         }
@@ -155,7 +179,8 @@ fn run(args: &[&str], json: bool) -> Result<(), Fail> {
             let r = args::resolve(args::split_spec(rest)?, named_cmd::load_all)?;
             s(play_cmd::run(&r.ip.to_string(), &r.regist, r.rest))
         }
-        _ => Err(Fail::usage(USAGE)),
+        [cmd, ..] if KNOWN.contains(cmd) => Err(usage_hint(&format!("wrong arguments for rp {cmd}"))),
+        [cmd, ..] => Err(usage_hint(&format!("unknown command {cmd}"))),
     }
 }
 
@@ -228,8 +253,22 @@ mod tests {
     #[test]
     fn unknown_commands_are_usage_errors() {
         assert_eq!(run(&["bogus"], false).unwrap_err().code, 2);
-        assert_eq!(run(&[], false).unwrap_err().code, 2);
         assert_eq!(run(&["discover", "not-an-ip"], false).unwrap_err().code, 2);
+        let wrong = run(&["wake", "a", "b", "c", "d"], false).unwrap_err();
+        assert_eq!((wrong.code, wrong.msg.lines().next()), (2, Some("wrong arguments for rp wake")));
+    }
+
+    #[test]
+    fn help_and_version_succeed() {
+        for a in [&[][..], &["help"], &["-h"], &["--help"], &["--version"], &["-V"]] {
+            assert!(run(a, false).is_ok(), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn usage_fits_a_terminal_and_has_no_semicolons() {
+        assert!(USAGE.lines().all(|l| l.chars().count() <= 100), "a usage line is over 100 columns");
+        assert!(!USAGE.contains(';'));
     }
 
     #[test]

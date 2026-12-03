@@ -66,7 +66,8 @@ pub fn check_out(path: &str, force: bool) -> Result<(), Fail> {
 /// Writes `bytes` to `path` without following a symlink at `path`: a symlink there is refused,
 /// and the data goes to a new temporary file (`create_new`, so never through a planted link).
 /// With `force` the temporary file is renamed over `path`. Without it, it is hard-linked into
-/// place, which fails if `path` appeared meanwhile, so nothing is replaced by accident. Only
+/// place, which fails if `path` appeared meanwhile, so nothing is replaced by accident. On a
+/// file system without hard links it falls back to a rename while `path` is still free. Only
 /// a temporary file this call created is removed.
 pub fn write_file(path: &str, bytes: &[u8], force: bool) -> Result<(), String> {
     use std::io::Write;
@@ -81,13 +82,15 @@ pub fn write_file(path: &str, bytes: &[u8], force: bool) -> Result<(), String> {
         if force {
             std::fs::rename(&tmp, path)
         } else {
-            std::fs::hard_link(&tmp, path).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    std::io::Error::new(e.kind(), "it already exists (pass --force to replace it)")
-                } else {
-                    e
+            match std::fs::hard_link(&tmp, path) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Err(std::io::Error::new(e.kind(), "it already exists (pass --force to replace it)"))
                 }
-            })
+                // exFAT, FAT and some network shares have no hard links. Keep the picture: rename
+                // when nothing is at `path` yet (a file appearing in this gap is the only loss).
+                Err(_) if std::fs::symlink_metadata(path).is_err() => std::fs::rename(&tmp, path),
+                r => r,
+            }
         }
     });
     drop(f);
