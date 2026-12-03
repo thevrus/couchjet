@@ -1,6 +1,7 @@
 ---
 import { abs } from "../config";
 import "../styles/global.css";
+import tankerUrl from "../assets/fonts/Tanker-Regular.woff2?url";
 
 interface Props {
   title: string;
@@ -39,6 +40,8 @@ const canonical = canonicalProp ?? abs(Astro.url.pathname.replace(/(\/index)?(\.
     <meta name="twitter:title" content={title} />
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={abs("/og/og.jpg")} />
+    <link rel="preload" href={tankerUrl} as="font" type="font/woff2" crossorigin />
+    <slot name="head" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="canonical" href={canonical} />
     <meta property="og:url" content={canonical} />

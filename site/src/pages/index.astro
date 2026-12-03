@@ -2,6 +2,7 @@
 import { Layers2, Zap, CodeXml, Gamepad2, MousePointerClick, PictureInPicture2, CirclePlay, TriangleAlert, ArrowRightLeft } from "@lucide/astro";
 import { Image } from "astro:assets";
 import SiteFooter from "../components/SiteFooter.astro";
+import PosterPreload from "../components/PosterPreload.astro";
 import DownloadCta from "../components/DownloadCta.astro";
 import gta6Art from "../assets/gta6-art.jpg";
 import Base from "../layouts/Base.astro";
@@ -109,6 +110,7 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
   description="Couchjet is a free, open-source PS5 Remote Play app. Stream your own console over home Wi-Fi to a Mac, iPad, Android phone or TV, with Smoother motion."
   schema={schema}
 >
+  <PosterPreload slot="head" />
   <Hero />
 
   <main>
@@ -182,6 +184,8 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
                   alt="GTA 6 streaming in Couchjet on a Mac, with the stats panel (frame rate, delay, data rate) and the quality menu open over the picture"
                   widths={[800, 1280, 1760, 2557]}
                   sizes="(min-width: 1472px) 1280px, 100vw"
+                  format="avif"
+                  quality={55}
                 />
                 <StreamHud />
                 <StreamConnect />

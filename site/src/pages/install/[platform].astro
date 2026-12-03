@@ -3,6 +3,7 @@ import { ArrowUpRight, ChevronRight } from "@lucide/astro";
 import { Image } from "astro:assets";
 import iconArt from "../../assets/app-icon-bg.jpg";
 import CopyCode from "../../components/CopyCode.astro";
+import PosterPreload from "../../components/PosterPreload.astro";
 import Backdrop from "../../components/Backdrop.astro";
 import SiteFooter from "../../components/SiteFooter.astro";
 import Base from "../../layouts/Base.astro";
@@ -63,6 +64,7 @@ const next = [
   canonical={abs("/install")}
   noindex
 >
+  <PosterPreload slot="head" />
   <section class="relative isolate overflow-hidden bg-[#030509]">
     <Backdrop />
 

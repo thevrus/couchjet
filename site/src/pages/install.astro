@@ -1,6 +1,7 @@
 ---
 import { ChevronRight } from "@lucide/astro";
 import Backdrop from "../components/Backdrop.astro";
+import PosterPreload from "../components/PosterPreload.astro";
 import CopyCode from "../components/CopyCode.astro";
 import SiteFooter from "../components/SiteFooter.astro";
 import Base from "../layouts/Base.astro";
@@ -30,6 +31,7 @@ const then = [
   canonical={abs("/install")}
   schema={[breadcrumbSchema([{ name: "Couchjet", path: "/" }, { name: "Download" }])]}
 >
+  <PosterPreload slot="head" />
   <section class="relative isolate overflow-hidden bg-[#030509]">
     <Backdrop />
     <nav class="wrap flex items-center justify-center pt-7 pb-2.5 sm:justify-between">
