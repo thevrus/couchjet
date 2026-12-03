@@ -14,12 +14,12 @@
       "iconURL": "https://thevrus.github.io/couchjet/icon.png",
       "versions": [
         {
-          "version": "0.1.1",
-          "buildVersion": "1001",
-          "date": "2026-12-02T21:37:18Z",
-          "downloadURL": "https://github.com/thevrus/couchjet/releases/download/v0.1.1/Couchjet-0.1.1.ipa",
-          "size": 18834897,
-          "sha256": "9ae051909374f215c2839679a765222dc40d06a67720c97e2ae462ce75c613c5",
+          "version": "0.1.2",
+          "buildVersion": "1002",
+          "date": "2026-12-03T03:20:59Z",
+          "downloadURL": "https://github.com/thevrus/couchjet/releases/download/v0.1.2/Couchjet-0.1.2.ipa",
+          "size": 18886604,
+          "sha256": "81e28091193449a345f91471c10732faffaa9f558b47e5a7ddefe01af95e7d74",
           "minOSVersion": "26.0"
         }
       ],

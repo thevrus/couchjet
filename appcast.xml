@@ -4,16 +4,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Couchjet</title>
         <item>
-            <title>0.1.1</title>
-            <pubDate>Wed, 02 Dec 2026 21:19:37 +0000</pubDate>
-            <sparkle:version>1001</sparkle:version>
-            <sparkle:shortVersionString>0.1.1</sparkle:shortVersionString>
+            <title>0.1.2</title>
+            <pubDate>Thu, 03 Dec 2026 03:05:51 +0000</pubDate>
+            <sparkle:version>1002</sparkle:version>
+            <sparkle:shortVersionString>0.1.2</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/thevrus/couchjet/releases/download/v0.1.1/Couchjet-0.1.1.zip" length="14699386" type="application/octet-stream" sparkle:edSignature="vqZnl74OT2ZH/KgvR4pcK6gBU0AYrbFb9E958FmI/jZf5MGZm0CATtDHLvUQVSC9EoZwjt42URHhgTUOUHRwCQ=="></enclosure>
+            <enclosure url="https://github.com/thevrus/couchjet/releases/download/v0.1.2/Couchjet-0.1.2.zip" length="14747074" type="application/octet-stream" sparkle:edSignature="cArZc36xzywH/DotISfa407w19kYJ/fo7kkXrOBqen8TWFs/PkV7xbOMIkN12oyAk0yc4nJFa3XuWOzu4nrMBg=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: vfL5a/xfEo+Xtx05CinCxFZaSlXi5vYs7iZxpfMxkKRIc32ZwpDpc4LMwEwVegkEgVApvnT9iDOTzAqwVQaPAg==
+edSignature: oFcCYd7PfJAbZtJaUyHK238RPxVeAUmko6JDlGNpW3LyRIn+Ve73+o6XUlwbcB0ZJIH9sqcD2mYCeekJ0srBAg==
 length: 1123
 -->

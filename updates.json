@@ -1,13 +1,13 @@
 {
-  "version": "0.1.1",
+  "version": "0.1.2",
   "android": {
-    "versionCode": 1001,
-    "url": "https://github.com/thevrus/couchjet/releases/download/v0.1.1/Couchjet-0.1.1.apk",
-    "size": 30425094,
-    "sha256": "464ff16a08be6bf0785b13206b446af4376d3f45159cd52a6bade46795e7dfdb"
+    "versionCode": 1002,
+    "url": "https://github.com/thevrus/couchjet/releases/download/v0.1.2/Couchjet-0.1.2.apk",
+    "size": 30465974,
+    "sha256": "c1e1055cb2db180b3c89f4d9bd97f58b740f51ec24ab69f3403feea2bb28c7c5"
   },
   "ipad": {
-    "build": 1001,
-    "page": "https://github.com/thevrus/couchjet/releases/tag/v0.1.1"
+    "build": 1002,
+    "page": "https://github.com/thevrus/couchjet/releases/tag/v0.1.2"
   }
 }
