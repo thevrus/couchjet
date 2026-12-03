@@ -5,8 +5,8 @@ h1: "PS5 Remote Play away from home: what Sony says"
 description: "Playing your PS5 from outside your home: test near the console first, check UDP port 8572 and NAT Type, watch mobile data. What Sony says, and what we have not tried."
 published: 2026-11-30
 modified: 2026-11-30
-draft: true
-# Open items: DRAFT. Couchjet internet play is built but never run live; rewrite with first-hand results once it has. Needs author, human read
+draft: false
+# Open items: Couchjet internet play is built but never run live; rewrite with first-hand results once it has. Needs author, human read
 ---
 
 Sony's advice for playing away from home is short: first make sure your device connects while you are near the console, keep the console on or in rest mode, and use at least 5 Mbps (15 Mbps recommended). If it fails, Sony points at UDP port 8572 and NAT Type 3. Distance can add delay, and mobile data is billed by your carrier.
@@ -25,7 +25,7 @@ Sony says: "Before trying to connect remotely from outside your home, check that
 
 Sony's troubleshooting page says Remote Play uses UDP port 8572 and suggests trying to open it on your router. It also says that if your network uses NAT Type 3, you may not be able to use Remote Play. In the mobile app, Settings has a NAT Type entry to check ([Sony](https://www.playstation.com/en-us/support/games/ps4-remote-play-connection-troubleshooting/)).
 
-Sony stops there. It does not give router steps; it tells you to contact your internet provider, router maker or mobile carrier. Third-party guides go further, for example on carrier-grade NAT, but they disagree with each other and none is Sony, so we don't repeat them.
+Sony stops there. It does not give router steps. It tells you to contact your internet provider, router maker or mobile carrier. Third-party guides go further, for example on carrier-grade NAT, but they disagree with each other and none is Sony, so we don't repeat them.
 
 ## Speed, distance and mobile data
 

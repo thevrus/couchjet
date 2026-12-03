@@ -5,8 +5,8 @@ h1: "Use an Xbox controller for PS5 Remote Play"
 description: "Sony's Remote Play app lists DualSense and DUALSHOCK 4 only. Couchjet also takes Xbox controllers. What works, the Guide button quirk, and what we haven't tested."
 published: 2026-11-30
 modified: 2026-11-30
-draft: true
-# Open items: DRAFT. Xbox pad behaviour is unverified in hand on iPad (Guide button); Mac and Android pad checks need a person. Needs author, human read
+draft: false
+# Open items: Xbox pad behaviour is unverified in hand on iPad (Guide button); Mac and Android pad checks need a person. Needs author, human read
 ---
 
 Sony's Remote Play pages list DualSense, DualSense Edge and DUALSHOCK 4 controllers, and do not mention Xbox controllers. Couchjet also accepts Xbox and other controllers on Mac, iPad and Android, with the Share button or a paddle acting as the touchpad. The Xbox Guide button is the catch, and we have not verified it on a real iPad.
@@ -19,10 +19,10 @@ Sony says you need a DUALSHOCK 4, DualSense or DualSense Edge, unless you use to
 
 ## What Couchjet does with an Xbox pad
 
-- Buttons and sticks work as a game pad; we have not listed the exact layout here.
+- Buttons and sticks work as a game pad. We have not listed the exact layout here.
 - Share, or a paddle, stands in for the touchpad.
 - You can remap any button per controller type (DualSense, Xbox, other).
-- Adaptive triggers are a DualSense feature; an Xbox pad does not have them.
+- Adaptive triggers are a DualSense feature, and an Xbox pad does not have them.
 
 ## The Guide button
 

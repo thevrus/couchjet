@@ -109,7 +109,7 @@ The features we're proudest of, all free:
 - **Change picture quality mid-game.** Pick Sharpest, Balanced or Smoothest, or turn HDR on and off, without leaving the game.
 - **Picture in Picture on Mac** (new). Shrink the game to a floating window over every app and Space, and keep playing with your controller while you answer a message.
 - **Keyboard and mouse on Mac** (new). WASD to move, the mouse to aim, mouse buttons for R2, L2 and R3, adjustable mouse speed, all remappable.
-- **Any controller, any button.** DualSense with rumble, adaptive triggers, the touchpad and motion sensors. Xbox and other controllers, with Share or a paddle as the touchpad. Remap any button per controller type. A stick drift check sets a dead zone for your exact controller.
+- **Any controller, any button.** DualSense with rumble, adaptive triggers, the touchpad and motion sensors. [Xbox and other controllers](/guides/xbox-controller-ps5-remote-play), with Share or a paddle as the touchpad. Remap any button per controller type. A stick drift check sets a dead zone for your exact controller.
 - **Touch controls on iPad and Android,** with PlayStation or Xbox symbols, and the whole app runs from a controller, with button hints in your pad's own symbols.
 - **One press to play.** Couchjet finds your console, wakes it from rest mode and drops you into the game. Or start from Siri or the new Play widget ("Play Living Room with Couchjet").
 - **It tells you what's wrong.** A connection check before every game gives a plain verdict ("Excellent connection, connected by cable") and a fix when something's off. It warns you when a VPN or weak Wi-Fi is slowing the stream. A see-through menu shows live frame rate, delay, data rate and frame timing.
@@ -170,7 +170,7 @@ Sony's app, PXPlay and Asobi. Couchjet has an iPad preview but no iPhone app yet
 
 ### Can any of them play away from home?
 
-Sony's app, Asobi and chiaki-ng list internet play. PXPlay calls its version experimental. Couchjet's is built but untested. Distance adds delay in every app, so test near the console first.
+Sony's app, Asobi and chiaki-ng list internet play. PXPlay calls its version experimental. Couchjet's is built but untested. Distance adds delay in every app, so read the [away-from-home guide](/guides/ps5-remote-play-away-from-home) first.
 
 ### Do I need PlayStation Plus for Remote Play?
 
@@ -182,7 +182,7 @@ Four of the five: Sony's app (macOS 11 or later), PXPlay (macOS 12.7 or later), 
 
 ### Can I use an Xbox controller for PS5 Remote Play?
 
-Sony's pages name only PlayStation controllers and the Backbone One. Asobi lists Xbox and MFi controllers, PXPlay works with Bluetooth and USB pads on Android and MFi pads on Apple devices, and Couchjet supports Xbox controllers with Share or a paddle as the touchpad. Triggers don't push back on an Xbox pad.
+Sony's pages name only PlayStation controllers and the Backbone One. Asobi lists Xbox and MFi controllers, PXPlay works with Bluetooth and USB pads on Android and MFi pads on Apple devices, and Couchjet supports Xbox controllers with Share or a paddle as the touchpad. Triggers don't push back on an Xbox pad. See [Xbox controller for PS5 Remote Play](/guides/xbox-controller-ps5-remote-play).
 
 ### Is a third-party app faster than Sony's?
 
