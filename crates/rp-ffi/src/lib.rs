@@ -320,7 +320,7 @@ impl EngineStream {
     pub fn start(config: EngineConfig, events: Arc<dyn EngineEvents>, video_layer: u64) -> Result<Arc<Self>, FfiError> {
         // First, so that on Android the window reference is always taken over, even when a
         // later step fails.
-        let video = video_sink(video_layer)?;
+        let video = video_sink(video_layer, config.fps)?;
         let cfg = core_config(&config)?;
         let mic = mic_encoder(config.microphone)?;
         let last_frame = video.last_frame();
@@ -344,7 +344,7 @@ impl EngineStream {
         events: Arc<dyn EngineEvents>,
         video_layer: u64,
     ) -> Result<Arc<Self>, FfiError> {
-        let video = video_sink(video_layer)?;
+        let video = video_sink(video_layer, config.fps)?;
         let picture = Picture {
             height: config.height,
             fps: config.fps,
@@ -512,7 +512,7 @@ fn tuning(events: Arc<dyn EngineEvents>) -> core::Tuning {
 
 /// Presents into the `CAMetalLayer` at `layer`, or decodes without showing when it is 0.
 #[cfg(target_vendor = "apple")]
-fn video_sink(layer: u64) -> Result<Box<dyn core::VideoSink + Send>, FfiError> {
+fn video_sink(layer: u64, _fps: u32) -> Result<Box<dyn core::VideoSink + Send>, FfiError> {
     use rp_media::apple::VtMetalSink;
     if layer == 0 {
         return Ok(Box::new(VtMetalSink::headless()));
@@ -543,9 +543,10 @@ pub fn set_picture_in_picture_renderer(renderer: u64) {
 }
 
 /// Presents into the `ANativeWindow` at `layer` (from `NativeWindow.fromSurface`; the sink takes
-/// over that reference), or decodes without showing when it is 0.
+/// over that reference), or decodes without showing when it is 0. `fps` is the stream's rate,
+/// which the display is asked to match.
 #[cfg(target_os = "android")]
-fn video_sink(layer: u64) -> Result<Box<dyn core::VideoSink + Send>, FfiError> {
+fn video_sink(layer: u64, fps: u32) -> Result<Box<dyn core::VideoSink + Send>, FfiError> {
     use rp_media::android::McSink;
     if layer == 0 {
         return Ok(Box::new(McSink::headless()));
@@ -554,11 +555,12 @@ fn video_sink(layer: u64) -> Result<Box<dyn core::VideoSink + Send>, FfiError> {
     let mut sink = unsafe { McSink::with_window(layer as usize as *mut std::ffi::c_void) }
         .map_err(|e| FfiError::InvalidConfig { message: format!("video surface: {e}") })?;
     sink.set_frame_generation(jni::SMOOTHER_MOTION.load(std::sync::atomic::Ordering::Relaxed));
+    sink.set_stream_fps(fps);
     Ok(Box::new(sink))
 }
 
 #[cfg(not(any(target_vendor = "apple", target_os = "android")))]
-fn video_sink(_layer: u64) -> Result<Box<dyn core::VideoSink + Send>, FfiError> {
+fn video_sink(_layer: u64, _fps: u32) -> Result<Box<dyn core::VideoSink + Send>, FfiError> {
     Err(FfiError::InvalidConfig { message: "video decode is only built for Apple platforms and Android".into() })
 }
 
@@ -967,7 +969,7 @@ mod tests {
 
         let rec = Arc::new(Recorder::default());
         let cfg = core_config(&config()).unwrap();
-        slot.set(core::Session::start(cfg, Arc::new(Bridge(rec.clone())), video_sink(0).unwrap()));
+        slot.set(core::Session::start(cfg, Arc::new(Bridge(rec.clone())), video_sink(0, 60).unwrap()));
 
         assert_eq!(*seen.lock().unwrap(), [1, 2]);
         // 192.0.2.1 never answers: only the stop can have ended it.

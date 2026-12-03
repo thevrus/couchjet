@@ -34,7 +34,7 @@ use ndk::media::media_codec::{
 };
 use ndk::media::media_format::MediaFormat;
 use ndk::media_error::MediaError;
-use ndk::native_window::NativeWindow;
+use ndk::native_window::{FrameRateCompatibility, NativeWindow};
 
 use crate::annexb::ParamSets;
 use crate::windows::{Counters, Step, fourcc, mf_input_au, step};
@@ -381,6 +381,8 @@ pub struct McSink {
     slot: usize,
     /// Generated frames are asked for ([`McSink::set_frame_generation`]).
     framegen: bool,
+    /// Frames a second the stream was asked for ([`McSink::set_stream_fps`]), 0 until known.
+    stream_fps: u32,
 }
 
 impl McSink {
@@ -422,7 +424,38 @@ impl McSink {
             input: Vec::new(),
             slot: 0,
             framegen: false,
+            stream_fps: 0,
         }
+    }
+
+    /// Tells the display the rate frames will come at, so a 90 Hz panel can drop to 60 (or
+    /// 120 to 60) instead of showing a 60 fps stream unevenly (`ANativeWindow_setFrameRate`,
+    /// API 30). The system only switches when it can do so without a black screen, and may
+    /// ignore the request. Without a window this only records the rate.
+    pub fn set_stream_fps(&mut self, fps: u32) {
+        self.stream_fps = fps;
+        self.apply_frame_rate();
+    }
+
+    /// Frames a second this sink shows: the stream's, or 60 while generated frames are asked
+    /// for (they show a game at 30 as 60 frames).
+    fn shown_fps(&self) -> u32 {
+        if self.framegen && self.stream_fps > 0 { self.stream_fps.max(60) } else { self.stream_fps }
+    }
+
+    fn apply_frame_rate(&self) {
+        let fps = self.shown_fps();
+        let Some(window) = self.window.as_ref().filter(|_| fps > 0) else {
+            return;
+        };
+        // Default, as Android's frame-rate guide asks of a game capped at 60. FixedSource
+        // (meant for video) is the stronger vote: try it if a 90 Hz device logs the request
+        // granted but the panel stays at 90.
+        let line = match window.set_frame_rate(fps as f32, FrameRateCompatibility::Default) {
+            Ok(()) => format!("display frame rate asked: {fps}"),
+            Err(e) => format!("display frame rate {fps} refused: {e}"),
+        };
+        framegen::log(&line);
     }
 
     /// "Smoother motion": shows a made-up frame between each pair of real ones while the game
@@ -438,6 +471,7 @@ impl McSink {
             return;
         }
         self.framegen = on;
+        self.apply_frame_rate();
         if self.session.take().is_some() {
             self.need_idr();
         }
