@@ -73,8 +73,7 @@ account with us, and anyone can read the code.
 - Connection check before every game, with a plain verdict ("Excellent connection, connected by
   cable") and a fix when something's off
 - Notices a VPN slowing the stream and tells you
-- Play over the internet through PlayStation Network (Mac and iPad; experimental, not yet tried
-  live)
+- Play over the internet through PlayStation Network (Mac, iPad, iPhone and Android, in beta)
 
 ### Picture
 - 1080p at 60 fps, efficient video (H.265) on PS5, and HDR on HDR screens
@@ -159,7 +158,8 @@ More answers and troubleshooting are in the [guides on couchjet.app](https://cou
 **Do I need PlayStation Plus?** No.
 
 **Can I play away from home?** Couchjet is built for your home network. Playing over the
-internet through PlayStation Network is built but not yet proven; treat it as experimental.
+internet through PlayStation Network is in beta. It has streamed 1080p at 60 fps from a Mac on
+another network, but not yet over a phone's mobile data, where some carriers block it.
 
 **Is my PlayStation password safe?** You sign in on Sony's own sign-in page. Couchjet never sees
 your password; it keeps only the pairing key your console gives it, on your device.

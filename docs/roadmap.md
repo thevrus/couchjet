@@ -23,7 +23,9 @@ see the [README](../README.md).
    carries the Mac, iPad/iPhone and Android apps, installable with Homebrew on Mac and an
    AltStore or SideStore source on iPad and iPhone.
 4. **Play over the internet:** built on Mac, iPad, iPhone and Android, and the app shows whether
-   a game goes over the home network or the internet. Needs its first real run.
+   a game goes over the home network or the internet. The first real run streamed 1080p60 from a
+   Mac on another network with no dropped frames. Next: mobile data, and a game started from the
+   apps instead of the `rp` command line.
 5. **Save a screenshot** of the game from the apps. The `rp` command line can already.
 6. **Android catches up** with Mac and iPad: microphone and the Play widget.
 7. **Android TV:** support for older 32-bit boxes, and leaving a game with only a controller.
@@ -52,5 +54,6 @@ These are built and pass automated checks, but nobody has tried them by hand yet
 - **Diagnostics report** (Settings › Help) on every app, and the last crash it now includes.
 - **Android TV:** installing and playing on a real TV or SHIELD.
 - **PS4:** everything. Only a PS5 has been tested.
-- **Internet play** on any device.
+- **Internet play** in the apps on any device, and over mobile data. Only the `rp` command line
+  on a Mac has played over the internet so far.
 - **Signing in with a passkey:** a PlayStation account that uses a passkey instead of a password.
