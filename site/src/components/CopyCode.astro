@@ -1,0 +1,59 @@
+---
+import { Check, Copy } from "@lucide/astro";
+
+interface Props {
+  code: string;
+  /** What the button copies, for screen readers: "Copy the Homebrew commands". */
+  label: string;
+  class?: string;
+}
+const { code, label, class: cls = "" } = Astro.props;
+---
+
+<!-- A command block with a copy button. The icon turns into a check for two seconds, and a screen reader hears "Copied". -->
+<div class:list={["copy-code relative rounded-2xl", cls]}>
+  <pre><code>{code}</code></pre>
+  <button type="button" class="copy absolute top-1 right-1 inline-flex size-11 items-center justify-center rounded-xl text-ink/88 hover:text-ink" data-copy={code} aria-label={label}>
+    <Copy class="copy-idle" size={18} stroke-width={2} aria-hidden="true" />
+    <Check class="copy-done hidden" size={18} stroke-width={2.25} aria-hidden="true" />
+  </button>
+  <span class="sr-only" role="status" aria-live="polite"></span>
+</div>
+
+<style>
+  .copy-code { background: color-mix(in srgb, var(--color-ink) 4.5%, transparent); }
+  pre {
+    overflow-x: auto;
+    padding: 1.1rem 3.5rem 1.1rem 1.25rem;
+    font-size: var(--text-caption);
+    line-height: 1.7;
+    color: var(--color-ink);
+    font-variant-ligatures: none;
+  }
+  .copy:hover { background: color-mix(in srgb, var(--color-ink) 6%, transparent); }
+</style>
+
+<script>
+  import { go, pressable, spring } from "../lib/motion";
+
+  document.querySelectorAll<HTMLButtonElement>(".copy-code button.copy").forEach((btn) => {
+    const idle = btn.querySelector(".copy-idle");
+    const done = btn.querySelector(".copy-done");
+    const status = btn.parentElement?.querySelector("[role=status]");
+    let timer: number | undefined;
+    pressable(btn, "scale(0.92)", "scale(1)");
+    btn.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(btn.dataset.copy ?? ""); } catch { return; }
+      idle?.classList.add("hidden");
+      done?.classList.remove("hidden");
+      if (done) go(done, { opacity: [0, 1], transform: ["scale(0.6)", "scale(1)"] }, spring(0.3, 0));
+      if (status) status.textContent = "Copied";
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        done?.classList.add("hidden");
+        idle?.classList.remove("hidden");
+        if (status) status.textContent = "";
+      }, 2000);
+    });
+  });
+</script>

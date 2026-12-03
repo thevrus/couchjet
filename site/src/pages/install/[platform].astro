@@ -1,0 +1,205 @@
+---
+import { ArrowUpRight, ChevronRight } from "@lucide/astro";
+import { Image } from "astro:assets";
+import iconArt from "../../assets/app-icon-bg.jpg";
+import CopyCode from "../../components/CopyCode.astro";
+import Backdrop from "../../components/Backdrop.astro";
+import SiteFooter from "../../components/SiteFooter.astro";
+import Base from "../../layouts/Base.astro";
+import { abs, brewInstall, files, sourceUrl } from "../../config";
+
+// The download menu sends Mac and Android here. The page starts the download, thanks you, and shows what to do once the file lands.
+// iPad and Android TV have no file to download, so they stay on /install.
+
+export function getStaticPaths() {
+  return [
+    {
+      params: { platform: "mac" },
+      props: {
+        name: "Mac",
+        label: "Couchjet for Mac",
+        file: files.mac,
+        steps: [
+          "Open <strong>Couchjet-mac.zip</strong> in Downloads, then drag <strong>Couchjet</strong> into <strong>Applications</strong>.",
+          "Open Couchjet. macOS says it can't check the app. Click <strong>Done</strong>.",
+          "In <strong>System Settings &gt; Privacy &amp; Security</strong>, scroll down and click <strong>Open Anyway</strong>. You do this once.",
+        ],
+        note: "Steps 2 and 3 are there because Apple hasn't approved Couchjet yet. Needs macOS 26 or later. After this, Couchjet updates itself.",
+        brew: brewInstall,
+        setup: { title: "Set up on your Mac", text: "Pair your PS5 and fix a first launch that won't open.", href: "/guides/ps5-remote-play-on-mac" },
+      },
+    },
+    {
+      params: { platform: "android" },
+      props: {
+        name: "Android",
+        label: "Couchjet for Android",
+        file: files.apk,
+        steps: [
+          "Open <strong>Couchjet.apk</strong> when the download finishes.",
+          "If your phone asks, allow your browser to install apps, then go back.",
+          "Tap <strong>Install</strong>.",
+        ],
+        note: "Couchjet tells you when there's a new version.",
+        brew: null,
+        setup: { title: "Set up on your phone", text: "Pair your PS5 and pick a controller.", href: "/guides/ps5-remote-play-iphone-android" },
+      },
+    },
+  ];
+}
+
+const { name, label, file, steps, note, brew, setup } = Astro.props;
+const next = [
+  setup,
+  { title: "Play away from home", text: "What works outside your own Wi-Fi.", href: "/guides/ps5-remote-play-away-from-home" },
+  { title: "Cut the lag", text: "The fixes that matter most, in order.", href: "/guides/ps5-remote-play-lag-checklist" },
+  { title: "Couchjet on GitHub", text: "Star it, report a bug or read the code.", href: sourceUrl },
+];
+---
+
+<Base
+  title={`Thanks for downloading ${label}`}
+  description={`Your ${label} download has started. Here's how to install it.`}
+  canonical={abs("/install")}
+  noindex
+>
+  <section class="relative isolate overflow-hidden bg-[#030509]">
+    <Backdrop />
+
+    <nav class="wrap flex items-center justify-center pt-7 pb-2.5 sm:justify-between">
+      <a href="/" class="font-logo text-logo tracking-logo text-white uppercase">Couchjet</a>
+      <a href="/guides" class="hidden min-h-11 items-center text-ui text-white/85 hover:text-white sm:inline-flex">Guides</a>
+    </nav>
+
+    <div class="wrap flex flex-col items-center pt-[clamp(3rem,10vh,6.5rem)] pb-[clamp(4.5rem,14vh,9rem)] text-center">
+      <!-- The real app icon: the macOS icon's own art and C, on the macOS corner radius. -->
+      <div class="app-icon relative mb-8 size-[4.5rem] overflow-hidden sm:size-[5.5rem]" aria-hidden="true">
+        <Image src={iconArt} alt="" widths={[88, 176, 264]} sizes="88px" loading="eager" class="absolute inset-0 h-full w-full" />
+        <svg class="absolute inset-0 h-full w-full" viewBox="0 0 1024 1024">
+          <path transform="translate(512 512) scale(1.2) translate(-512 -512)" fill="#fff" d="M629.19 594.4V612.71Q629.19 687.18 603.86 717.09Q578.53 747 512.61 747Q446.69 747 420.75 717.09Q394.81 687.18 394.81 612.71V411.29Q394.81 336.82 420.75 306.91Q446.69 277 512.61 277Q578.53 277 603.86 306.91Q629.19 336.82 629.19 411.29V429.6Q629.19 443.03 624.62 447.6Q620.04 452.18 606.61 452.18H567.55Q554.12 452.18 549.54 447.6Q544.96 443.03 544.96 429.6V396.64Q544.96 362.45 513.22 362.45Q481.48 362.45 481.48 396.64V627.36Q481.48 661.55 513.22 661.55Q544.96 661.55 544.96 627.36V594.4Q544.96 580.97 549.54 576.4Q554.12 571.82 567.55 571.82H606.61Q620.04 571.82 624.62 576.4Q629.19 580.97 629.19 594.4Z" />
+        </svg>
+      </div>
+      <h1 class="max-w-[16ch] font-display text-display font-semibold tracking-display text-balance text-white">Thanks for downloading Couchjet.</h1>
+      <p class="mt-5 text-lead text-white/90">Your download has started.</p>
+      <a class="hero-link mt-4 text-ui" href={file} data-track="download_click" data-track-platform={`${name} retry`}>
+        Didn't start? Download again<ChevronRight size={16} stroke-width={2.25} aria-hidden="true" />
+      </a>
+    </div>
+  </section>
+
+  <main data-file={file} data-platform={name}>
+    <section class="wrap band" aria-labelledby="install">
+      <h2 id="install" class="font-display text-h3 font-semibold tracking-title text-ink">Install it in three steps.</h2>
+      <ol class="mt-8 grid gap-x-10 gap-y-8 sm:grid-cols-3">
+        {
+          steps.map((s, i) => (
+            <li>
+              <span class="block text-ui font-semibold tabular-nums text-ink" aria-hidden="true">{i + 1}</span>
+              <p class="step mt-1.5 text-body text-ink/88" set:html={s} />
+            </li>
+          ))
+        }
+      </ol>
+      <p class="mt-10 max-w-[40rem] text-ui text-ink/88">{note}</p>
+      {
+        brew && (
+          <div class="mt-8 max-w-[40rem]">
+            <p class="text-ui text-ink/88">Or with Homebrew:</p>
+            <CopyCode class="mt-3" code={brew} label="Copy the Homebrew commands" />
+          </div>
+        )
+      }
+    </section>
+
+    <section class="wrap pb-[clamp(4rem,12vh,8rem)]" aria-labelledby="next">
+      <h2 id="next" class="font-display text-h3 font-semibold tracking-title text-ink">Then, get playing.</h2>
+      <ul class="mt-8 grid gap-x-10 gap-y-8 sm:grid-cols-2 lg:grid-cols-4">
+        {
+          next.map((n) => (
+            <li>
+              <a class="next group block text-ink" href={n.href}>
+                <span class="inline-flex items-center gap-1 text-body font-semibold">
+                  {n.title}
+                  <ArrowUpRight class="next-arrow text-ink/60" size={16} stroke-width={2.25} aria-hidden="true" />
+                </span>
+                <span class="mt-1.5 block text-ui text-ink/88">{n.text}</span>
+              </a>
+            </li>
+          ))
+        }
+      </ul>
+    </section>
+  </main>
+
+  <SiteFooter />
+</Base>
+
+<style>
+  /* The macOS icon shape (22.4% corners), a hairline rim where the light catches, one tight shadow from above. */
+  .app-icon {
+    border-radius: 22.4%;
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.14),
+      0 1px 2px rgb(0 0 0 / 0.4),
+      0 8px 20px -6px rgb(0 0 0 / 0.55);
+  }
+  .app-icon::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22);
+    pointer-events: none;
+  }
+  .app-icon svg { filter: drop-shadow(0 6px 10px rgb(0 0 0 / 0.35)); }
+
+  /* Links on the dark: Apple's pale blue, no underline, a glyph that says where it goes. */
+  .hero-link {
+    display: inline-flex;
+    min-height: 2.75rem;
+    align-items: center;
+    gap: 0.2rem;
+    color: var(--color-ice);
+    font-weight: 500;
+  }
+  .hero-link:hover { color: #fff; }
+  .hero-link:focus-visible { outline-color: #fff; }
+  .hero-link svg { flex: none; }
+
+  .step :global(strong) { color: var(--color-ink); font-weight: 650; }
+
+</style>
+
+<script>
+  import { go, hover, spring } from "../../lib/motion";
+
+  // Start the download once per visit, so a reload doesn't leave a second "Couchjet-mac (1).zip" in Downloads.
+  const main = document.querySelector<HTMLElement>("main[data-file]");
+  if (main?.dataset.file) {
+    const key = `couchjet-dl-${main.dataset.platform}`;
+    let started = false;
+    try { started = sessionStorage.getItem(key) === "1"; sessionStorage.setItem(key, "1"); } catch {}
+    if (!started) location.href = main.dataset.file;
+  }
+
+  // The link glyphs lean the way they point on hover.
+  document.querySelectorAll<HTMLElement>(".hero-link").forEach((link) => {
+    const glyph = link.querySelector("svg");
+    if (!glyph) return;
+    const out = glyph.classList.contains("lucide-chevron-right") ? "translate(2px, 0px)" : "translate(2px, -2px)";
+    hover(link, () => {
+      go(glyph, { transform: out }, spring(0.3, 0));
+      return () => go(glyph, { transform: "translate(0px, 0px)" }, spring(0.4, 0));
+    });
+  });
+
+  // The arrow beside each next-step title leans out on hover.
+  document.querySelectorAll<HTMLElement>("a.next").forEach((link) => {
+    const arrow = link.querySelector(".next-arrow");
+    if (!arrow) return;
+    hover(link, () => {
+      go(arrow, { transform: "translate(2px, -2px)", color: "rgb(10, 22, 48)" }, spring(0.3, 0));
+      return () => go(arrow, { transform: "translate(0px, 0px)", color: "rgba(10, 22, 48, 0.6)" }, spring(0.4, 0));
+    });
+  });
+</script>

@@ -1,0 +1,11 @@
+---
+import { Image } from "astro:assets";
+import poster from "../assets/poster.jpg";
+import Gloss from "./Gloss.astro";
+---
+
+<!-- The hero backdrop: the poster, with the gloss shader drawn over it once WebGL2 is up. Put it inside a relative, isolated, overflow-hidden band. -->
+<div class="absolute inset-0 -z-10">
+  <Image src={poster} alt="" widths={[1280, 1920, 2560]} sizes="100vw" loading="eager" class="absolute inset-0 h-full w-full object-cover object-top" />
+  <Gloss />
+</div>

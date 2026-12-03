@@ -1,97 +1,199 @@
 ---
-import ArticleLayout from "../layouts/ArticleLayout.astro";
-import { files } from "../config";
+import { ChevronRight } from "@lucide/astro";
+import Backdrop from "../components/Backdrop.astro";
+import CopyCode from "../components/CopyCode.astro";
+import SiteFooter from "../components/SiteFooter.astro";
+import Base from "../layouts/Base.astro";
+import { abs, brewInstall, files } from "../config";
+import { breadcrumbSchema } from "../lib/schema";
 
-// The download menu links here with a platform in the hash (#mac, #android). The page starts that
-// download and shows the two or three steps that come after it, so nobody lands on a list of files.
+// The download page: the Mac button and Homebrew up top, one column per platform, then what to do once it's installed.
+// Mac and Android downloads start on /install/mac and /install/android, which thank you and show the install steps.
+// iPad and Android TV have no file, so their steps live here (#ipad, #android-tv).
+
+const platforms = [
+  { name: "Mac", text: "Drag Couchjet to Applications, or install it with Homebrew.", link: "Download", href: "/install/mac", track: "Mac" },
+  { name: "Android phone", text: "Install the APK. Couchjet tells you when there's a new version.", link: "Download", href: "/install/android", track: "Android phone" },
+  { name: "Android TV", text: "Install it on the TV through the free Downloader app.", link: "How to install", href: "#android-tv" },
+  { name: "iPad and iPhone", text: "A preview through AltStore or SideStore. The App Store is coming.", link: "How to install", href: "#ipad" },
+];
+const then = [
+  "On the PS5, open <strong>Settings &gt; System &gt; Remote Play</strong> and turn on <strong>Enable Remote Play</strong>.",
+  "Open Couchjet and sign in on Sony's own PlayStation Network page. Couchjet never sees your password.",
+  "Pick your PS5. The first time, type the PIN it shows. After that, you pick it and play.",
+];
 ---
 
-<ArticleLayout
-  title="Install Couchjet on Mac, Android, Android TV and iPad"
-  description="Download Couchjet and get it running: the Mac app, the Android and Android TV app, and the iPad and iPhone preview."
-  path="/install"
-  h1="Install Couchjet"
-  published="2026-12-02"
-  modified="2026-12-02"
-  article={false}
-  breadcrumbs={[{ name: "Couchjet", path: "/" }, { name: "Install" }]}
+<Base
+  title="Download Couchjet for Mac, Android, Android TV and iPad"
+  description="Download Couchjet, the free and open source PS5 Remote Play app, for Mac, Android phones, Android TV and iPad, and get it running."
+  canonical={abs("/install")}
+  schema={[breadcrumbSchema([{ name: "Couchjet", path: "/" }, { name: "Download" }])]}
 >
-  <p>Pick your device. The download starts on its own when you come from the Download menu.</p>
+  <section class="relative isolate overflow-hidden bg-[#030509]">
+    <Backdrop />
+    <nav class="wrap flex items-center justify-center pt-7 pb-2.5 sm:justify-between">
+      <a href="/" class="font-logo text-logo tracking-logo text-white uppercase">Couchjet</a>
+      <a href="/guides" class="hidden min-h-11 items-center text-ui text-white/85 hover:text-white sm:inline-flex">Guides</a>
+    </nav>
+    <div class="wrap pt-[clamp(4rem,14vh,9rem)] pb-[clamp(4.5rem,14vh,9rem)]">
+      <h1 class="font-display text-display font-semibold tracking-display text-balance text-white">Download Couchjet.</h1>
+      <p class="mt-6 max-w-[34rem] text-lead text-white/90">
+        Free and open source. Your PS5 on a Mac, iPad, Android phone or Android&nbsp;TV.
+      </p>
+      <div class="mt-10 flex flex-wrap items-center gap-x-6 gap-y-3">
+        <a class="get relative overflow-hidden" href="/install/mac" data-track="download_click" data-track-platform="Mac">Download for Mac</a>
+        <span class="text-ui text-white/85">macOS 26 or later</span>
+      </div>
+    </div>
+  </section>
 
-  <h2 id="mac">Mac</h2>
-  <p><a class="get" href={files.mac} data-track="download_click" data-track-platform="Mac">Download for Mac</a></p>
-  <ol>
-    <li>Open <strong>Couchjet-mac.zip</strong> in Downloads, then drag <strong>Couchjet</strong> into <strong>Applications</strong>.</li>
-    <li>Open Couchjet. macOS says it can't check the app. Click <strong>Done</strong>.</li>
-    <li>Open <strong>System Settings &gt; Privacy &amp; Security</strong>, scroll down and click <strong>Open Anyway</strong>. You do this once.</li>
-  </ol>
-  <p>Steps 2 and 3 are there because Apple hasn't approved Couchjet yet. Needs macOS 26 or later. After this, Couchjet updates itself.</p>
-  <p>With Homebrew:</p>
-  <pre><code>brew tap thevrus/tap
-brew trust --cask thevrus/tap/couchjet
-brew install --cask couchjet</code></pre>
+  <main class="wrap pt-[clamp(3.5rem,9vh,5.5rem)] pb-[clamp(4rem,12vh,8rem)]">
+    <p class="text-ui text-ink/88">Or install the Mac app with Homebrew:</p>
+    <CopyCode class="mt-3 max-w-[46rem]" code={brewInstall} label="Copy the Homebrew commands" />
 
-  <h2 id="android">Android phone or tablet</h2>
-  <p><a class="get" href={files.apk} data-track="download_click" data-track-platform="Android phone">Download for Android</a></p>
-  <ol>
-    <li>Open <strong>Couchjet.apk</strong> when the download finishes.</li>
-    <li>If your phone asks, allow your browser to install apps, then go back.</li>
-    <li>Tap <strong>Install</strong>.</li>
-  </ol>
-  <p>Couchjet tells you when there's a new version.</p>
+    <ul class="mt-16 grid gap-x-10 gap-y-10 sm:grid-cols-2 lg:grid-cols-4">
+      {
+        platforms.map((p) => (
+          <li class="platform pt-5">
+            <h2 class="text-title font-semibold tracking-title text-ink">{p.name}</h2>
+            <p class="mt-2 text-ui text-ink/88">{p.text}</p>
+            <a class="go mt-1 text-ui" href={p.href} data-track={p.track ? "download_click" : undefined} data-track-platform={p.track}>
+              {p.link}<ChevronRight size={16} stroke-width={2.25} aria-hidden="true" />
+            </a>
+          </li>
+        ))
+      }
+    </ul>
 
-  <h2 id="android-tv">Android TV and Google TV</h2>
-  <ol>
-    <li>On the TV, install <strong>Downloader</strong> by AFTVnews from the Play Store.</li>
-    <li>Open Downloader, type <strong>couchjet.app/apk</strong> and press Go.</li>
-    <li>Allow Downloader to install apps when the TV asks, then choose <strong>Install</strong>.</li>
-  </ol>
+    <section class="mt-[clamp(5rem,14vh,8rem)]" aria-labelledby="then">
+      <h2 id="then" class="font-display text-h3 font-semibold tracking-title text-ink">Then</h2>
+      <ol class="steps mt-6 max-w-[44rem]">
+        {then.map((t) => <li set:html={t} />)}
+      </ol>
+    </section>
 
-  <h2 id="ipad">iPad and iPhone</h2>
-  <p>Couchjet isn't on the App Store yet. It's coming. Until then you can try the preview with AltStore or SideStore, which install apps with your own Apple Account. It takes a computer for the first setup, and the app needs a refresh every 7 days.</p>
-  <ol>
-    <li>Set up <a href="https://altstore.io">AltStore</a> or <a href="https://sidestore.io">SideStore</a> by following their guide.</li>
-    <li>In its Sources tab, add <strong>{files.altstore}</strong>.</li>
-    <li>Install Couchjet from that source.</li>
-  </ol>
-</ArticleLayout>
+    <div class="mt-[clamp(5rem,14vh,8rem)] grid grid-cols-[minmax(0,1fr)] gap-x-16 gap-y-14 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <section id="android-tv" aria-labelledby="android-tv-h">
+        <h2 id="android-tv-h" class="font-display text-h3 font-semibold tracking-title text-ink">Android TV and Google TV</h2>
+        <ol class="steps mt-6">
+          <li>On the TV, install <strong>Downloader</strong> by AFTVnews from the Play Store.</li>
+          <li>Open Downloader, type <strong>couchjet.app/apk</strong> and press Go.</li>
+          <li>Allow Downloader to install apps when the TV asks, then choose <strong>Install</strong>.</li>
+        </ol>
+      </section>
+
+      <section id="ipad" aria-labelledby="ipad-h">
+        <h2 id="ipad-h" class="font-display text-h3 font-semibold tracking-title text-ink">iPad and iPhone</h2>
+        <p class="mt-6 text-body text-ink/88">
+          Couchjet isn't on the App Store yet. Until it is, try the preview with AltStore or SideStore, which install apps with your own Apple Account. The first setup needs a computer, and the app needs a refresh every 7 days.
+        </p>
+        <ol class="steps mt-5">
+          <li>Set up <a href="https://altstore.io">AltStore</a> or <a href="https://sidestore.io">SideStore</a> by following their guide.</li>
+          <li>
+            In its Sources tab, add this source:
+            <CopyCode class="mt-3" code={files.altstore} label="Copy the AltStore source address" />
+          </li>
+          <li>Install Couchjet from that source.</li>
+        </ol>
+      </section>
+    </div>
+  </main>
+
+  <SiteFooter />
+</Base>
 
 <script>
-  import { files } from "../config";
+  import { go, hover, pressable, spring } from "../lib/motion";
 
-  const byHash: Record<string, string> = { "#mac": files.mac, "#android": files.apk };
+  // Old links (/install#mac, /install#android) go to the thank-you page, which starts the download.
+  const byHash: Record<string, string> = { "#mac": "/install/mac", "#android": "/install/android" };
   const start = () => {
     const url = byHash[location.hash];
-    if (url) location.href = url;
+    if (url) location.replace(url);
   };
   start();
   addEventListener("hashchange", start);
+
+  // The button gives a little under the finger. The link chevrons lean forward on hover.
+  const get = document.querySelector<HTMLElement>("a.get");
+  if (get) {
+    pressable(get, "scale(0.97)", "scale(1)");
+    hover(get, () => {
+      go(get, { filter: "brightness(1.03)" }, { duration: 0.2 });
+      return () => go(get, { filter: "brightness(1)" }, { duration: 0.3 });
+    });
+  }
+  document.querySelectorAll<HTMLElement>("a.go").forEach((link) => {
+    const glyph = link.querySelector("svg");
+    if (!glyph) return;
+    hover(link, () => {
+      go(glyph, { transform: "translate(2px, 0px)" }, spring(0.3, 0));
+      return () => go(glyph, { transform: "translate(0px, 0px)" }, spring(0.4, 0));
+    });
+  });
 </script>
 
 <style>
+  /* The primary button on the dark band, as in the hero's download menu: a raised white pill lit from above. */
   .get {
+    display: inline-flex;
+    min-height: 3rem;
+    align-items: center;
+    border-radius: 999px;
+    padding: 0 1.5rem;
+    color: var(--color-ink);
+    font-size: var(--text-ui);
+    font-weight: 600;
+    background: linear-gradient(180deg, #ffffff 0%, #f1f6ff 55%, #dfe9fb 100%);
+    box-shadow:
+      inset 0 1px 0 #fff,
+      inset 0 -2px 3px rgb(40 80 160 / 0.22),
+      0 1px 1px rgb(0 10 40 / 0.35),
+      0 6px 14px -2px rgb(0 20 70 / 0.5);
+  }
+  .get::before {
+    content: "";
+    position: absolute;
+    inset: 1px 10% auto;
+    height: 46%;
+    border-radius: 999px;
+    background: linear-gradient(180deg, rgb(255 255 255 / 0.9), rgb(255 255 255 / 0));
+    pointer-events: none;
+  }
+  .get:focus-visible { outline: 2px solid #fff; outline-offset: 3px; border-radius: 999px; }
+
+  /* Each platform sits under a short rule, so the four read as one row of columns. */
+  .platform { box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-ink) 12%, transparent); }
+
+  .go {
     display: inline-flex;
     min-height: 2.75rem;
     align-items: center;
-    border-radius: 999px;
-    padding: 0 1.25rem;
-    background: var(--color-ink);
-    color: white !important;
-    font-size: var(--text-ui);
+    gap: 0.15rem;
+    color: var(--color-deep);
     font-weight: 600;
-    text-decoration: none !important;
   }
-  pre {
-    margin-top: 0.75rem;
-    overflow-x: auto;
-    border-radius: 0.75rem;
-    padding: 1rem 1.25rem;
-    background: color-mix(in srgb, var(--color-ink) 6%, transparent);
-    font-size: var(--text-caption);
+  .go svg { flex: none; }
+
+  .steps :global(strong) { color: var(--color-ink); font-weight: 650; }
+
+  .steps {
+    list-style: decimal;
+    padding-left: 1.4rem;
+    font-size: var(--text-body);
     line-height: 1.6;
-    font-variant-ligatures: none;
+    color: color-mix(in srgb, var(--color-ink) 88%, white);
   }
-  h2 {
-    scroll-margin-top: 2rem;
+  .steps li { padding-left: 0.2rem; }
+  .steps li + li { margin-top: 0.6rem; }
+  .steps li::marker { color: var(--color-ink); font-weight: 650; }
+  .steps a {
+    color: var(--color-deep);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--color-deep) 35%, transparent);
+    text-underline-offset: 0.18em;
   }
+  .steps a:hover { text-decoration-color: currentColor; }
+  section[id] { scroll-margin-top: 2rem; }
 </style>

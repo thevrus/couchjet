@@ -10,12 +10,15 @@ export const files = {
   /** The AltStore / SideStore source the release workflow publishes on gh-pages. */
   altstore: "https://thevrus.github.io/couchjet/altstore.json",
 };
-/** One link per platform: the install page, which starts the download and shows the steps after it.
+/** The Mac app through Homebrew, one command per line. */
+export const brewInstall = "brew tap thevrus/tap\nbrew trust --cask thevrus/tap/couchjet\nbrew install --cask couchjet";
+/** One link per platform. Mac and Android go to their thank-you page, which starts the download and shows the steps after it.
+ * iPad and Android TV have no file, so they go to their section of /install.
  * null shows "Soon" in the download menu. */
 export const downloads: { name: string; url: string | null }[] = [
-  { name: "Mac", url: "/install#mac" },
+  { name: "Mac", url: "/install/mac" },
   { name: "iPad", url: "/install#ipad" },
-  { name: "Android phone", url: "/install#android" },
+  { name: "Android phone", url: "/install/android" },
   { name: "Android TV", url: "/install#android-tv" },
 ];
 
