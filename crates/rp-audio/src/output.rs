@@ -147,10 +147,18 @@ where
 {
     let mut mixer = Mixer::new(playout.channels, config.channels as usize, src_rate, config.sample_rate);
     let errs = shared.clone();
+    let delay = shared.clone();
     device
         .build_output_stream(
             config,
-            move |data: &mut [T], _: &cpal::OutputCallbackInfo| mixer.fill(&mut playout, data),
+            move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+                // `playback` is the callback time plus the device's buffer and reported output
+                // latency (CoreAudio, AVAudioSession and AAudio alike).
+                let ts = info.timestamp();
+                let ms = ts.playback.duration_since(ts.callback).as_secs_f32() * 1000.0;
+                delay.device_ms.store(ms.to_bits(), Relaxed);
+                mixer.fill(&mut playout, data)
+            },
             move |_e: cpal::Error| {
                 errs.device_errors.fetch_add(1, Relaxed);
             },

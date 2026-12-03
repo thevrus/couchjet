@@ -113,8 +113,8 @@ impl fmt::Display for AudioError {
 
 impl std::error::Error for AudioError {}
 
-/// Counters since the sink was created. Totals only grow; `buffered_ms` and `target_ms` are
-/// current values.
+/// Counters since the sink was created. Totals only grow; `buffered_ms`, `target_ms` and
+/// `device_ms` are current values.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct AudioStats {
     /// Frames handed to `push`.
@@ -138,19 +138,22 @@ pub struct AudioStats {
     pub underruns: u64,
     /// Errors reported by the device stream (xruns, device lost).
     pub device_errors: u64,
-    /// Audio queued ahead of the speaker, excluding the device's own buffer.
+    /// Audio queued ahead of the speaker, excluding the device's own buffer (that is `device_ms`).
     pub buffered_ms: f32,
     /// Current adaptive prefill target.
     pub target_ms: f32,
+    /// What the output device adds after the callback, as the OS reports it: its buffer, plus its
+    /// own output latency (Bluetooth included where the OS knows it). 0 until the first callback.
+    pub device_ms: f32,
 }
 
 impl fmt::Display for AudioStats {
     /// One log line, e.g.
-    /// `audio in=1200 pdrop=0 dec=1200 play=1203 plc=3 late=0 over=0 trim=0 under=1 buf=21ms target=30ms`.
+    /// `audio in=1200 pdrop=0 dec=1200 play=1203 plc=3 late=0 over=0 trim=0 under=1 buf=21ms target=30ms out=7ms`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "audio in={} pdrop={} dec={} play={} plc={} late={} over={} trim={} under={} buf={:.0}ms target={:.0}ms",
+            "audio in={} pdrop={} dec={} play={} plc={} late={} over={} trim={} under={} buf={:.0}ms target={:.0}ms out={:.0}ms",
             self.frames_in,
             self.push_dropped,
             self.frames_decoded,
@@ -161,7 +164,8 @@ impl fmt::Display for AudioStats {
             self.trimmed,
             self.underruns,
             self.buffered_ms,
-            self.target_ms
+            self.target_ms,
+            self.device_ms
         )?;
         if self.decode_errors + self.device_errors > 0 {
             write!(f, " err={} dev_err={}", self.decode_errors, self.device_errors)?;
@@ -281,6 +285,8 @@ pub(crate) struct Shared {
     pub buffered_ms: AtomicU32,
     /// f32 bits.
     pub target_ms: AtomicU32,
+    /// f32 bits.
+    pub device_ms: AtomicU32,
 }
 
 impl Shared {
@@ -303,6 +309,7 @@ impl Shared {
             device_errors: AtomicU64::new(0),
             buffered_ms: AtomicU32::new(0),
             target_ms: AtomicU32::new(0),
+            device_ms: AtomicU32::new(0),
         }
     }
 
@@ -335,6 +342,7 @@ impl Shared {
             device_errors: self.device_errors.load(Relaxed),
             buffered_ms: f32::from_bits(self.buffered_ms.load(Relaxed)),
             target_ms: f32::from_bits(self.target_ms.load(Relaxed)),
+            device_ms: f32::from_bits(self.device_ms.load(Relaxed)),
         }
     }
 }
