@@ -32,7 +32,9 @@ settingGroups:
       CURRENT_PROJECT_VERSION: 1
       GENERATE_INFOPLIST_FILE: YES
       ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-      INFOPLIST_KEY_CFBundleDisplayName: Couchjet
+      # "(Beta)" until 1.0. Also in Mac/en.lproj/InfoPlist.strings and the Android manifest.
+      # Widgets keep plain Couchjet.
+      INFOPLIST_KEY_CFBundleDisplayName: Couchjet (Beta)
       INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.games
       INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: Couchjet reads your controller's battery level over Bluetooth, so it can show it while you play.
       INFOPLIST_KEY_NSMicrophoneUsageDescription: Couchjet uses the microphone only when you turn on voice chat, so friends in your party can hear you.
@@ -88,6 +90,8 @@ targets:
       - target: CouchjetWidget
     sources:
       - Sources
+      - path: Mac
+        buildPhase: resources
     # Read only by a hardened-runtime signature (scripts/release-mac.sh), which blocks the
     # microphone without it. The app is not sandboxed: network and Bluetooth need nothing here.
     entitlements:

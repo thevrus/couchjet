@@ -63,6 +63,7 @@
 		7F955C1056FE08AFDEF0B212 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = 2AA4FE322AAD66559977EC6C /* Sparkle */; };
 		80E6D38FFBBCAAFA1CD3383A /* ConsoleDetail.swift in Sources */ = {isa = PBXBuildFile; fileRef = D74BD623E62BAB0484758BA2 /* ConsoleDetail.swift */; };
 		835B734A69E955E7DEDF71CA /* AppIcon-Dev.icon in Resources */ = {isa = PBXBuildFile; fileRef = E3A6F6B9F88C86680EE54BAC /* AppIcon-Dev.icon */; };
+		83ACB37B837F8D92C8E19713 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = E054AD3422F64906C4F8A7CA /* InfoPlist.strings */; };
 		83DF78F915A9013BEC486628 /* InstallCount.swift in Sources */ = {isa = PBXBuildFile; fileRef = C74E510CFCE2EC8E5F60368D /* InstallCount.swift */; };
 		8500F24EE93335269FB24A56 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCD03F7EC238CC5C3B9FFF7F /* Library.swift */; };
 		8525F8FE13E93B72A8A29C5A /* LocalNetworkAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92341447E638C1DB16EB0EF3 /* LocalNetworkAccess.swift */; };
@@ -176,6 +177,7 @@
 		323718B209B9D572B6E34F31 /* CouchjetApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CouchjetApp.swift; sourceTree = "<group>"; };
 		34FCA1F0D87F0A250556B4D6 /* Pairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Pairing.swift; sourceTree = "<group>"; };
 		35E2390803B612E13C1CD125 /* LicensesPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LicensesPage.swift; sourceTree = "<group>"; };
+		3669081AD825F83AC2748E7A /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		39E408D39381EC685825AD30 /* Sheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sheets.swift; sourceTree = "<group>"; };
 		3D1BD5496372615F0361E56B /* CouchjetiOSWidget.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = CouchjetiOSWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		4362AD6DD0E2B7CD95B0B3B6 /* MiniWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniWindow.swift; sourceTree = "<group>"; };
@@ -316,6 +318,7 @@
 				94A6CBAE4ABEAB2DC991E85E /* AppIcon.icon */,
 				BA4AB54EA31471CFFCCB5183 /* apps */,
 				45963042B8780879480DF2E6 /* Generated */,
+				D4577FB4BEC853528BE9F1D0 /* Mac */,
 				883024330E612521A1DCE2EA /* Sources */,
 				465658D380E6163A39531ECD /* Tests */,
 				54723425F3CAC5CFEABD3A9D /* Widget */,
@@ -370,6 +373,14 @@
 			);
 			name = apps;
 			path = ..;
+			sourceTree = "<group>";
+		};
+		D4577FB4BEC853528BE9F1D0 /* Mac */ = {
+			isa = PBXGroup;
+			children = (
+				E054AD3422F64906C4F8A7CA /* InfoPlist.strings */,
+			);
+			path = Mac;
 			sourceTree = "<group>";
 		};
 		F2FF14D3CFFD9E65358C00F9 /* Products */ = {
@@ -554,6 +565,7 @@
 			files = (
 				C81ED2514D60D4F3BF70F00B /* AppIcon-Dev.icon in Resources */,
 				C1E39AC2C7F8A4D28E920212 /* AppIcon.icon in Resources */,
+				83ACB37B837F8D92C8E19713 /* InfoPlist.strings in Resources */,
 				5B7E92F1A59CC3ACBE6C84BC /* licenses.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -752,6 +764,17 @@
 		};
 /* End PBXTargetDependency section */
 
+/* Begin PBXVariantGroup section */
+		E054AD3422F64906C4F8A7CA /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				3669081AD825F83AC2748E7A /* en */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
+
 /* Begin XCBuildConfiguration section */
 		0530D11388C1F21EEB03493D /* Release */ = {
 			isa = XCBuildConfiguration;
@@ -767,7 +790,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/Generated";
 				INFOPLIST_FILE = Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Couchjet;
+				INFOPLIST_KEY_CFBundleDisplayName = "Couchjet (Beta)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Couchjet reads your controller's battery level over Bluetooth, so it can show it while you play.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Couchjet looks for PlayStation consoles on your network so you can play them on this Mac.";
@@ -867,7 +890,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/Generated";
 				INFOPLIST_FILE = "Info-iPad.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Couchjet;
+				INFOPLIST_KEY_CFBundleDisplayName = "Couchjet (Beta)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Couchjet reads your controller's battery level over Bluetooth, so it can show it while you play.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Couchjet looks for PlayStation consoles on your network so you can play them on this device.";
@@ -1005,7 +1028,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/Generated";
 				INFOPLIST_FILE = Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Couchjet;
+				INFOPLIST_KEY_CFBundleDisplayName = "Couchjet (Beta)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Couchjet reads your controller's battery level over Bluetooth, so it can show it while you play.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Couchjet looks for PlayStation consoles on your network so you can play them on this Mac.";
@@ -1042,7 +1065,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/Generated";
 				INFOPLIST_FILE = "Info-iPad.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Couchjet;
+				INFOPLIST_KEY_CFBundleDisplayName = "Couchjet (Beta)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.games";
 				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "Couchjet reads your controller's battery level over Bluetooth, so it can show it while you play.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Couchjet looks for PlayStation consoles on your network so you can play them on this device.";

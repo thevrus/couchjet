@@ -28,7 +28,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:banner="@drawable/banner"
-        android:label="Couchjet"
+        android:label="Couchjet (Beta)"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
         <activity
