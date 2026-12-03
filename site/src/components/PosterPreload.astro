@@ -1,10 +1,9 @@
 ---
 import { getImage } from "astro:assets";
-import poster from "../assets/poster.jpg";
+import { posterImage } from "../lib/poster";
 
 // Preload the LCP poster with the same srcset the hero <Image> uses, so the browser fetches it before parsing the body.
-const widths = [828, 1280, 1654];
-const { srcSet, src } = await getImage({ src: poster, widths, format: "avif", quality: 50 });
+const { srcSet, src } = await getImage({ ...posterImage });
 ---
 
 <link rel="preload" as="image" href={src} imagesrcset={srcSet.attribute} imagesizes="100vw" fetchpriority="high" type="image/avif" />

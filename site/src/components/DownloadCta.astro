@@ -1,7 +1,7 @@
 ---
 import { Image } from "astro:assets";
 import type { ImageMetadata } from "astro";
-import poster from "../assets/poster.jpg";
+import { posterImage } from "../lib/poster";
 import DownloadMenu from "./DownloadMenu.astro";
 import Gloss from "./Gloss.astro";
 
@@ -24,7 +24,7 @@ const { art } = Astro.props;
         </div>
       ) : (
         <div class="absolute inset-0 -z-10">
-          <Image src={poster} alt="" widths={[828, 1280, 1654]} sizes="(min-width: 1280px) 1280px, 100vw" format="avif" quality={50} loading="lazy" class="absolute inset-0 h-full w-full object-cover object-top" />
+          <Image {...posterImage} alt="" sizes="(min-width: 1280px) 1280px, 100vw" loading="lazy" class="absolute inset-0 h-full w-full object-cover object-top" />
           <Gloss />
         </div>
       )

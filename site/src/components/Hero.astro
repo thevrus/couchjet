@@ -1,7 +1,7 @@
 ---
 import { ArrowUpRight } from "@lucide/astro";
 import { Image } from "astro:assets";
-import poster from "../assets/poster.jpg";
+import { posterImage } from "../lib/poster";
 import DownloadMenu from "./DownloadMenu.astro";
 import Gloss from "./Gloss.astro";
 import RefractFilter from "./RefractFilter.astro";
@@ -15,12 +15,9 @@ import RefractFilter from "./RefractFilter.astro";
     <!-- Poster: a crop of the real app window. Shows until the shader draws, and when WebGL2 is missing. -->
     <div class="absolute inset-0 -z-10">
       <Image
-        src={poster}
+        {...posterImage}
         alt=""
-        widths={[828, 1280, 1654]}
         sizes="100vw"
-        format="avif"
-        quality={50}
         loading="eager"
         fetchpriority="high"
         class="absolute inset-0 -z-10 h-full w-full object-cover object-top"
