@@ -1,7 +1,7 @@
 //! `rp discover` and `rp status`: what answers the discovery probe, as text or with `--json`.
 //! The JSON is the console's own discovery reply and carries no key or PSN identifier.
 
-use crate::args::Fail;
+use crate::args::{Fail, plain};
 use rp_proto::discovery::{self, Console, Host, HostState};
 use serde_json::{Value, json};
 use std::net::IpAddr;
@@ -28,10 +28,10 @@ fn print_host(h: &Host) {
         h.addr,
         h.console(),
         h.state,
-        h.host_name.as_deref().unwrap_or("?"),
-        h.host_id.as_deref().unwrap_or("?"),
-        h.system_version.as_deref().unwrap_or("?"),
-        h.running_app_name.as_deref().unwrap_or("-"),
+        plain(h.host_name.as_deref().unwrap_or("?")),
+        plain(h.host_id.as_deref().unwrap_or("?")),
+        plain(h.system_version.as_deref().unwrap_or("?")),
+        plain(h.running_app_name.as_deref().unwrap_or("-")),
     );
 }
 
@@ -77,6 +77,12 @@ mod tests {
             running_app_titleid: None,
             running_app_name: None,
         }
+    }
+
+    #[test]
+    fn text_output_has_no_control_characters() {
+        assert_eq!(plain("Den\x1b[31m\nred\r"), "Den[31mred");
+        assert_eq!(plain("Plain name"), "Plain name");
     }
 
     #[test]

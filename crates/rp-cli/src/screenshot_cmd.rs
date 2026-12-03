@@ -1,4 +1,4 @@
-//! `rp screenshot [name|ip regist-file] <out.jpg> [--wait-ms N]`: a headless session, the first
+//! `rp screenshot [name|ip regist-file] <out.jpg> [--wait-ms N] [--force]`: a headless session, the first
 //! decoded picture saved as a JPEG, the session closed. The picture is the decoder's newest
 //! frame (`LastFrame::jpeg` in rp-media, the same still the app saves), SDR sRGB, longest side
 //! at most 1920 px. It shows the game's picture, so keep it local.
@@ -16,6 +16,8 @@ const MAX_WAIT_MS: u64 = 60_000;
 pub struct Opts<'a> {
     pub out: &'a str,
     pub wait_ms: u64,
+    /// Replace `out` when it exists. Without it an existing file is refused.
+    pub force: bool,
 }
 
 pub fn is_out_path(a: &str) -> bool {
@@ -27,6 +29,7 @@ pub fn is_out_path(a: &str) -> bool {
 pub fn parse<'a>(rest: &[&'a str]) -> Result<Opts<'a>, Fail> {
     let mut out = None;
     let mut wait_ms = DEFAULT_WAIT_MS;
+    let mut force = false;
     let mut it = rest.iter();
     while let Some(&a) = it.next() {
         match a {
@@ -37,6 +40,7 @@ pub fn parse<'a>(rest: &[&'a str]) -> Result<Opts<'a>, Fail> {
                     return Err(Fail::usage(format!("--wait-ms: at most {MAX_WAIT_MS}")));
                 }
             }
+            "--force" => force = true,
             f if f.starts_with('-') => return Err(Fail::usage(format!("unknown flag {f}"))),
             p if out.is_none() => out = Some(p),
             _ => return Err(Fail::usage("one output file only")),
@@ -46,28 +50,50 @@ pub fn parse<'a>(rest: &[&'a str]) -> Result<Opts<'a>, Fail> {
     if !is_out_path(out) {
         return Err(Fail::usage(format!("{out}: the output file must end in .jpg or .jpeg")));
     }
-    Ok(Opts { out, wait_ms })
+    Ok(Opts { out, wait_ms, force })
+}
+
+/// Refuses an output path that is a symbolic link, or that exists when `force` is off. Run
+/// before a session starts so a refused path costs no connection. Exit 2.
+pub fn check_out(path: &str, force: bool) -> Result<(), Fail> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => Err(Fail::usage(format!("{path} is a symbolic link: choose a plain file path"))),
+        Ok(_) if !force => Err(Fail::usage(format!("{path} already exists: choose another file, or pass --force to replace it"))),
+        _ => Ok(()),
+    }
 }
 
 /// Writes `bytes` to `path` without following a symlink at `path`: a symlink there is refused,
-/// and the data goes to a new temporary file (`create_new`, so never through a planted link)
-/// that is renamed into place.
-pub fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
+/// and the data goes to a new temporary file (`create_new`, so never through a planted link).
+/// With `force` the temporary file is renamed over `path`. Without it, it is hard-linked into
+/// place, which fails if `path` appeared meanwhile, so nothing is replaced by accident. Only
+/// a temporary file this call created is removed.
+pub fn write_file(path: &str, bytes: &[u8], force: bool) -> Result<(), String> {
     use std::io::Write;
+    use std::hash::{BuildHasher as _, Hasher as _};
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(format!("{path} is a symbolic link: choose a plain file path"));
     }
-    let tmp = format!("{path}.{}.tmp", std::process::id());
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.flush()))
-        .and_then(|()| std::fs::rename(&tmp, path));
-    written.map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("write {path}: {e}")
-    })
+    let rand = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    let tmp = format!("{path}.{}.{rand:016x}.tmp", std::process::id());
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| format!("write {path}: {e}"))?;
+    let put = f.write_all(bytes).and_then(|()| f.flush()).and_then(|()| {
+        if force {
+            std::fs::rename(&tmp, path)
+        } else {
+            std::fs::hard_link(&tmp, path).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    std::io::Error::new(e.kind(), "it already exists (pass --force to replace it)")
+                } else {
+                    e
+                }
+            })
+        }
+    });
+    drop(f);
+    // After a successful rename the tmp name is gone, and remove_file then fails harmlessly.
+    let _ = std::fs::remove_file(&tmp);
+    put.map_err(|e| format!("write {path}: {e}"))
 }
 
 /// Width and height from a JPEG's start-of-frame marker.
@@ -105,12 +131,13 @@ pub fn run(ip: IpAddr, regist: &str, o: &Opts, json: bool) -> Result<(), Fail> {
     if !cfg!(target_os = "macos") {
         return Err("screenshot needs macOS".to_string().into());
     }
+    check_out(o.out, o.force)?;
     let h = headless::open(ip, regist)?;
     let shot = h.still(Duration::from_millis(o.wait_ms));
     let app = h.app.clone();
     h.close();
     let jpeg = shot?;
-    write_file(o.out, &jpeg)?;
+    write_file(o.out, &jpeg, o.force)?;
     let size = jpeg_size(&jpeg);
     if json {
         println!("{}", result_json(o.out, size, app.as_deref()));
@@ -128,8 +155,8 @@ mod tests {
 
     #[test]
     fn parses_out_path_and_wait() {
-        assert_eq!(parse(&["a.jpg"]), Ok(Opts { out: "a.jpg", wait_ms: 10_000 }));
-        assert_eq!(parse(&["--wait-ms", "2500", "A.JPEG"]), Ok(Opts { out: "A.JPEG", wait_ms: 2500 }));
+        assert_eq!(parse(&["a.jpg"]), Ok(Opts { out: "a.jpg", wait_ms: 10_000, force: false }));
+        assert_eq!(parse(&["--wait-ms", "2500", "A.JPEG", "--force"]), Ok(Opts { out: "A.JPEG", wait_ms: 2500, force: true }));
         for bad in [&[][..], &["a.png"], &["a.jpg", "b.jpg"], &["a.jpg", "--wait-ms"], &["a.jpg", "--wait-ms", "x"], &["a.jpg", "--fps", "1"]] {
             assert_eq!(parse(bad).unwrap_err().code, 2, "{bad:?}");
         }
@@ -157,14 +184,24 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("a.jpg");
         let out = out.to_str().unwrap();
-        write_file(out, b"one").unwrap();
-        write_file(out, b"two").unwrap();
+        write_file(out, b"one", false).unwrap();
+        assert_eq!(std::fs::read(out).unwrap(), b"one");
+        // An existing file is refused, early and at write time, and left as it was.
+        assert_eq!(check_out(out, false).unwrap_err().code, 2);
+        assert!(check_out(out, true).is_ok());
+        assert!(write_file(out, b"two", false).unwrap_err().contains("--force"));
+        assert_eq!(std::fs::read(out).unwrap(), b"one");
+        write_file(out, b"two", true).unwrap();
         assert_eq!(std::fs::read(out).unwrap(), b"two");
+        // No temporary file is left behind,.
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["a.jpg"]);
         let victim = dir.join("victim");
         std::fs::write(&victim, b"keep").unwrap();
         let link = dir.join("l.jpg");
         std::os::unix::fs::symlink(&victim, &link).unwrap();
-        assert!(write_file(link.to_str().unwrap(), b"x").is_err());
+        assert!(write_file(link.to_str().unwrap(), b"x", true).is_err());
+        assert_eq!(check_out(link.to_str().unwrap(), true).unwrap_err().code, 2);
         assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
         std::fs::remove_dir_all(&dir).unwrap();
     }

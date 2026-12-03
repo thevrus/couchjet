@@ -17,11 +17,11 @@ JSON goes to stdout and nothing else does. Errors go to stderr.
 
 ## See the screen
 
-`rp screenshot [NAME] out.jpg` opens a small 1080p session, waits for the first picture (`--wait-ms N`, default 10000), saves it as a JPEG and disconnects. It works on macOS only. It never wakes a console in rest mode and exits 3 with a message instead, so run `rp status` first and ask the human before `rp wake`. With `--json` it prints `path`, `width`, `height` and `app` (the running game, or null). Then look at the image file. The picture is the user's game, so keep it local.
+`rp screenshot [NAME] out.jpg` opens a small 1080p session, waits for the first picture (`--wait-ms N`, default 10000), saves it as a JPEG and disconnects. It refuses to overwrite an existing `out.jpg` and exits 2 unless you pass `--force`. It works on macOS only. It never wakes a console in rest mode and exits 3 with a message instead, so run `rp status` first and ask the human before `rp wake`. With `--json` it prints `path`, `width`, `height` and `app` (the running game, or null). Then look at the image file. The picture is the user's game, so keep it local.
 
 ## Press buttons
 
-`rp press [NAME] BUTTON...` presses each button in order. Buttons are cross, circle, square, triangle, up, down, left, right, l1, r1, l2, r2, l3, r3, options, create (or share), ps and touchpad. `--hold-ms N` sets how long each is held (default 100) and `--gap-ms N` the pause between them (default 250). `--screenshot out.jpg` saves a picture about 700 ms after the last press. An unknown button exits 2 and lists the valid names.
+`rp press [NAME] BUTTON...` presses each button in order. Buttons are cross, circle, square, triangle, up, down, left, right, l1, r1, l2, r2, l3, r3, options, create (or share), ps and touchpad. `--hold-ms N` sets how long each is held (default 100) and `--gap-ms N` the pause between them (default 250). `--screenshot out.jpg` saves a picture about 700 ms after the last press, and like `rp screenshot` it refuses an existing file unless you add `--force`. At most 100 buttons per run. An unknown button exits 2 and lists the valid names.
 
 This is off by default. Automated input can break PlayStation Network terms (Terms of Service section 10.7 bans bots or scripts) and can get an account or console suspended. Only the human can turn it on, by setting `RP_ALLOW_INPUT=1` in the environment for their own testing or accessibility use. Never set it yourself. Without it `rp press` exits 2.
 

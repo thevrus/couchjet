@@ -1,16 +1,21 @@
 //! Named consoles: `<config dir>/consoles`, one `name ip regist-file [ps4]` per line, plus a
 //! `default name` line and `#` comments. The config directory also holds pairing keys, so
-//! this module only ever creates or replaces the `consoles` file (through `consoles.tmp`),
-//! never reads another file there, and never opens a regist file at all.
+//! this module only ever creates or replaces the `consoles` file (through a uniquely named
+//! `consoles.<pid>.<random>.tmp`), creates `consoles.lock` to serialize writers, never reads
+//! another file there, and never opens a regist file at all.
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write as _};
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher as _, Hasher as _};
+use std::io::{self, Read as _, Write as _};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 const FILE: &str = "consoles";
-const TMP: &str = "consoles.tmp";
+const LOCK: &str = "consoles.lock";
+/// A consoles file is a few short lines. Anything bigger is not one.
+const MAX_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -37,11 +42,15 @@ pub fn check_name(name: &str) -> Result<(), String> {
     if bad { Err(format!("bad console name {name:?} (no spaces, not an address, not `default`)")) } else { Ok(()) }
 }
 
-/// For a console being saved now: also not a button or an output file name, which `rp press`
-/// and `rp screenshot` read as such before they read a console name. Names already in the
-/// file still load (`check_name`), and those commands refuse to guess when one collides.
+/// For a console being saved now: also not a button, an output file name or a partial
+/// address, which `rp press`, `rp screenshot` and the address-first forms read as such before
+/// they read a console name. Names already in the file still load (`check_name`), and those
+/// commands refuse to guess when one collides.
 pub fn check_new_name(name: &str) -> Result<(), String> {
     check_name(name)?;
+    if name.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return Err(format!("bad console name {name:?} (digits and dots only reads as an address)"));
+    }
     if crate::press_cmd::is_button(name) || crate::screenshot_cmd::is_out_path(name) {
         return Err(format!("bad console name {name:?} (it reads as a button or a .jpg/.jpeg file name)"));
     }
@@ -144,30 +153,86 @@ pub fn config_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "cannot find the config directory (HOME is not set)".to_string())
 }
 
-/// No file yet is an empty list.
+/// No file yet is an empty list. A file over 64 KiB is refused without reading the rest.
 pub fn load(dir: &Path) -> Result<Consoles, String> {
-    match fs::read_to_string(dir.join(FILE)) {
-        Ok(text) => Consoles::parse(&text),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Consoles::default()),
-        Err(e) => Err(format!("read {}: {e}", dir.join(FILE).display())),
+    let path = dir.join(FILE);
+    let f = match fs::File::open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Consoles::default()),
+        Err(e) => return Err(format!("read {}: {e}", path.display())),
+    };
+    let mut bytes = Vec::new();
+    f.take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("read {}: {e}", path.display()))?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(format!("{} is over {} KiB: that is not a consoles file", path.display(), MAX_BYTES / 1024));
     }
+    let text = String::from_utf8(bytes).map_err(|_| format!("{} is not text", path.display()))?;
+    Consoles::parse(&text)
 }
 
-/// Writes `consoles.tmp` (mode 0600) next to it, then renames it over `consoles`. A leftover
-/// tmp file, or a symlink in its place, is removed first and never written through.
-pub fn save(dir: &Path, c: &Consoles) -> io::Result<()> {
+/// Holds an exclusive `flock` on `consoles.lock` until dropped (closing the file releases it).
+#[derive(Debug)]
+struct Lock(#[allow(dead_code)] fs::File);
+
+/// Blocks until no other `rp` holds the lock. The lock file is created 0600 and opened with
+/// `O_NOFOLLOW`, so a symlink in its place is refused. Not unix: no lock, nothing to hold.
+fn lock(dir: &Path) -> io::Result<Lock> {
     create_private_dir(dir)?;
-    let tmp = dir.join(TMP);
-    let _ = fs::remove_file(&tmp);
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let f = opts.open(dir.join(LOCK))?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd as _;
+        loop {
+            // flock(2): blocks for LOCK_EX, returns -1 with errno set (EINTR when a signal woke it).
+            // SAFETY: the fd is open for the whole call because `f` outlives it.
+            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                break;
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+    }
+    Ok(Lock(f))
+}
+
+/// Load, change and save under the lock, so concurrent `rp use` runs cannot lose each other's
+/// consoles. Nothing is saved when `f` fails.
+pub fn modify<T, E: From<String>>(dir: &Path, f: impl FnOnce(&mut Consoles) -> Result<T, E>) -> Result<T, E> {
+    let _lock = lock(dir).map_err(|e| E::from(format!("lock consoles: {e}")))?;
+    let mut all = load(dir)?;
+    let out = f(&mut all)?;
+    save(dir, &all).map_err(|e| E::from(format!("save consoles: {e}")))?;
+    Ok(out)
+}
+
+/// A name no other run (or earlier run of this pid) has used: pid plus 64 random bits from std.
+fn tmp_name() -> String {
+    format!("consoles.{}.{:016x}.tmp", std::process::id(), RandomState::new().build_hasher().finish())
+}
+
+/// Writes a new `consoles.<pid>.<random>.tmp` (mode 0600, `create_new`) next to it, then
+/// renames it over `consoles`. Only a tmp this call created is ever removed. Callers that
+/// read first go through `modify`, which holds the lock.
+fn save(dir: &Path, c: &Consoles) -> io::Result<()> {
+    create_private_dir(dir)?;
+    let tmp = dir.join(tmp_name());
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
     let mut f = opts.open(&tmp)?;
-    f.write_all(c.to_text().as_bytes())?;
-    f.sync_all()?;
+    let written = f.write_all(c.to_text().as_bytes()).and_then(|()| f.sync_all());
     drop(f);
-    fs::rename(&tmp, dir.join(FILE)).inspect_err(|_| {
+    written.and_then(|()| fs::rename(&tmp, dir.join(FILE))).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })
 }
@@ -263,7 +328,6 @@ mod tests {
         assert_eq!(load(&dir).unwrap(), Consoles::default());
         save(&dir, &sample()).unwrap();
         assert_eq!(load(&dir).unwrap(), sample());
-        assert!(!dir.join(TMP).exists());
         assert_eq!(fs::read_to_string(&key).unwrap(), "rp-key not-a-real-key\n");
         let mut names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         names.sort();
@@ -276,11 +340,12 @@ mod tests {
     fn saved_file_is_private() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = temp("mode");
-        // A leftover temp file with loose permissions must not leak through.
-        fs::write(dir.join(TMP), "old").unwrap();
-        fs::set_permissions(dir.join(TMP), fs::Permissions::from_mode(0o644)).unwrap();
+        // A file of an old run, with loose permissions, is neither used nor removed.
+        fs::write(dir.join("consoles.tmp"), "old").unwrap();
+        fs::set_permissions(dir.join("consoles.tmp"), fs::Permissions::from_mode(0o644)).unwrap();
         save(&dir, &sample()).unwrap();
         assert_eq!(fs::metadata(dir.join(FILE)).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read_to_string(dir.join("consoles.tmp")).unwrap(), "old");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -290,7 +355,7 @@ mod tests {
         let dir = temp("symlink");
         let key = dir.join("den.regist");
         fs::write(&key, "rp-key not-a-real-key\n").unwrap();
-        std::os::unix::fs::symlink(&key, dir.join(TMP)).unwrap();
+        std::os::unix::fs::symlink(&key, dir.join("consoles.tmp")).unwrap();
         save(&dir, &sample()).unwrap();
         assert_eq!(fs::read_to_string(&key).unwrap(), "rp-key not-a-real-key\n");
         let meta = fs::symlink_metadata(dir.join(FILE)).unwrap();
@@ -313,5 +378,78 @@ mod tests {
         save(&old, &sample()).unwrap();
         assert_eq!(fs::metadata(&old).unwrap().permissions().mode() & 0o777, 0o755);
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn concurrent_writers_all_survive() {
+        let dir = temp("threads");
+        let names: Vec<String> = (0..16).map(|i| format!("box{i}")).collect();
+        std::thread::scope(|s| {
+            for n in &names {
+                let dir = &dir;
+                s.spawn(move || {
+                    modify::<_, String>(dir, |all| {
+                        all.upsert(Entry { name: n.clone(), ip: "10.0.0.7".parse().unwrap(), regist: format!("/k/{n}"), ps4: false });
+                        all.set_default(n);
+                        Ok(())
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        let all = load(&dir).unwrap();
+        for n in &names {
+            assert!(all.get(n).is_some(), "{n} was lost");
+        }
+        assert_eq!(all.entries.len(), names.len());
+        let mut left: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["consoles", "consoles.lock"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_change_saves_nothing() {
+        let dir = temp("nochange");
+        assert_eq!(modify::<(), String>(&dir, |_| Err("no".into())), Err("no".into()));
+        assert!(!dir.join(FILE).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_lock_file_is_private_and_a_symlink_there_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = temp("lockmode");
+        modify::<(), String>(&dir, |_| Ok(())).unwrap();
+        assert_eq!(fs::metadata(dir.join(LOCK)).unwrap().permissions().mode() & 0o777, 0o600);
+        fs::remove_file(dir.join(LOCK)).unwrap();
+        let key = dir.join("den.regist");
+        fs::write(&key, "rp-key not-a-real-key\n").unwrap();
+        std::os::unix::fs::symlink(&key, dir.join(LOCK)).unwrap();
+        assert!(modify::<(), String>(&dir, |_| Ok(())).is_err());
+        assert_eq!(fs::read_to_string(&key).unwrap(), "rp-key not-a-real-key\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tmp_names_are_unique_and_a_file_over_64_kib_is_refused() {
+        assert_ne!(tmp_name(), tmp_name());
+        let dir = temp("big");
+        fs::write(dir.join(FILE), format!("# {}\n", "x".repeat(70_000))).unwrap();
+        let e = load(&dir).unwrap_err();
+        assert!(e.contains("64 KiB") && !e.contains("xxxx"), "{e}");
+        fs::write(dir.join(FILE), "# ok\n").unwrap();
+        assert!(load(&dir).is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn new_names_cannot_be_digits_and_dots() {
+        for bad in ["10", "10.0", "1.2.3", "...", "0"] {
+            assert!(check_new_name(bad).is_err(), "{bad}");
+        }
+        assert!(check_new_name("ps5").is_ok() && check_new_name("1a").is_ok());
+        assert!(Consoles::parse("10 10.0.0.7 /k/r\n").is_ok());
     }
 }

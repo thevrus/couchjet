@@ -1,4 +1,4 @@
-//! `rp press <button>... [--hold-ms N] [--gap-ms N] [--screenshot out.jpg]`: presses buttons
+//! `rp press <button>... [--hold-ms N] [--gap-ms N] [--screenshot out.jpg [--force]]`: presses buttons
 //! in a headless session through `Session::set_controller`. Opt-in: refused unless
 //! `RP_ALLOW_INPUT=1`, because automated input can break PlayStation Network terms.
 
@@ -16,6 +16,7 @@ and can get an account or console suspended, so set RP_ALLOW_INPUT=1 only for yo
 const DEFAULT_HOLD_MS: u64 = 100;
 const DEFAULT_GAP_MS: u64 = 250;
 const MAX_MS: u64 = 10_000;
+const MAX_BUTTONS: usize = 100;
 /// Time for the console to see the controller before the first press.
 const SETTLE: Duration = Duration::from_millis(500);
 /// Time for the game to draw the result of the last press before a still.
@@ -85,10 +86,12 @@ pub struct Opts<'a> {
     pub hold_ms: u64,
     pub gap_ms: u64,
     pub screenshot: Option<&'a str>,
+    /// Replace the `--screenshot` file when it exists.
+    pub force: bool,
 }
 
 pub fn parse<'a>(rest: &[&'a str]) -> Result<Opts<'a>, Fail> {
-    let mut o = Opts { buttons: vec![], hold_ms: DEFAULT_HOLD_MS, gap_ms: DEFAULT_GAP_MS, screenshot: None };
+    let mut o = Opts { buttons: vec![], hold_ms: DEFAULT_HOLD_MS, gap_ms: DEFAULT_GAP_MS, screenshot: None, force: false };
     let mut it = rest.iter();
     while let Some(&a) = it.next() {
         let mut val = || it.next().copied().ok_or_else(|| Fail::usage(format!("{a}: missing value")));
@@ -99,6 +102,7 @@ pub fn parse<'a>(rest: &[&'a str]) -> Result<Opts<'a>, Fail> {
         match a {
             "--hold-ms" => o.hold_ms = num(val()?)?,
             "--gap-ms" => o.gap_ms = num(val()?)?,
+            "--force" => o.force = true,
             "--screenshot" => {
                 let p = val()?;
                 if !screenshot_cmd::is_out_path(p) {
@@ -107,6 +111,7 @@ pub fn parse<'a>(rest: &[&'a str]) -> Result<Opts<'a>, Fail> {
                 o.screenshot = Some(p);
             }
             f if f.starts_with('-') => return Err(Fail::usage(format!("unknown flag {f}"))),
+            _ if o.buttons.len() >= MAX_BUTTONS => return Err(Fail::usage(format!("at most {MAX_BUTTONS} buttons per run"))),
             name => o.buttons.push(button(name).ok_or_else(|| Fail::usage(format!("unknown button {name}: use {NAMES}")))?),
         }
     }
@@ -120,6 +125,9 @@ pub fn run(ip: IpAddr, regist: &str, o: &Opts) -> Result<(), Fail> {
     if o.screenshot.is_some() && !cfg!(target_os = "macos") {
         return Err("screenshot needs macOS".to_string().into());
     }
+    if let Some(out) = o.screenshot {
+        screenshot_cmd::check_out(out, o.force)?;
+    }
     let h = headless::open(ip, regist)?;
     let r = sequence(&h, o);
     if r.is_err() {
@@ -130,7 +138,7 @@ pub fn run(ip: IpAddr, regist: &str, o: &Opts) -> Result<(), Fail> {
     // The session is closed before the file is written, as `rp screenshot` does.
     h.close();
     if let (Some(out), Some(jpeg)) = (o.screenshot, r?) {
-        screenshot_cmd::write_file(out, &jpeg)?;
+        screenshot_cmd::write_file(out, &jpeg, o.force)?;
         eprintln!("wrote {out}");
     }
     Ok(())
@@ -201,6 +209,14 @@ mod tests {
         assert!(parse(&["cross", "--hold-ms", "10000", "--gap-ms", "10000"]).is_ok());
         assert_eq!(parse(&["cross", "--hold-ms", "10001"]).unwrap_err().code, 2);
         assert_eq!(parse(&["cross", "--gap-ms", "10001"]).unwrap_err().code, 2);
+    }
+
+    #[test]
+    fn button_count_is_capped() {
+        let mut a = vec!["cross"; 100];
+        assert_eq!(parse(&a).unwrap().buttons.len(), 100);
+        a.push("cross");
+        assert_eq!(parse(&a).unwrap_err().code, 2);
     }
 
     #[test]

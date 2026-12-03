@@ -106,6 +106,10 @@ pub fn open(ip: IpAddr, regist_path: &str) -> Result<Headless, Fail> {
     let (sink, last) = sink();
     // It can go to sleep between the probe above and the session's own.
     let tuning = Tuning { no_audio: true, no_wake: true, ..Tuning::default() };
+    // Ctrl-C before this point starts nothing, so there is nothing for the console to free.
+    if interrupt::hit() {
+        return Err(Fail::from(INTERRUPTED.to_string()));
+    }
     let session = Session::start_with(cfg, events, sink, tuning);
     // Dropped on every return: gives the terminal its echo back.
     let mut passcode = passcode_prompt::Prompt::default();
@@ -121,7 +125,8 @@ pub fn open(ip: IpAddr, regist_path: &str) -> Result<Headless, Fail> {
         }
         passcode.poll(|p| session.submit_passcode(p));
         if interrupt::hit() {
-            session.stop();
+            // The engine must send DISCONNECT, or the console holds its slot for a while.
+            stop_and_drain(&session, &rx);
             return Err(Fail::from(INTERRUPTED.to_string()));
         }
     }
@@ -172,14 +177,20 @@ impl Headless {
 
     /// Ends the session and waits (briefly) for the console to hear it.
     pub fn close(self) {
-        self.session.stop();
-        let end = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < end {
-            match self.rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(SessionEvent::Ended { .. }) | Err(RecvTimeoutError::Disconnected) => break,
-                _ => {}
-            }
-        }
+        stop_and_drain(&self.session, &self.rx);
         eprintln!("{AFTER}");
+    }
+}
+
+/// Stops the session, then reads events until it reports `Ended` or 5 s pass, so the engine
+/// has sent DISCONNECT and the console has heard it before the process exits.
+fn stop_and_drain(session: &Session, rx: &Receiver<SessionEvent>) {
+    session.stop();
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(SessionEvent::Ended { .. }) | Err(RecvTimeoutError::Disconnected) => break,
+            _ => {}
+        }
     }
 }

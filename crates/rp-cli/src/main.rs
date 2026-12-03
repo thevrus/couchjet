@@ -56,13 +56,15 @@ const USAGE: &str = "usage:
   rp play --psn <console name> [same options]
                                         experimental: the same over the internet, through PSN
                                         (after `rp psn login`; `rp psn consoles` lists the names)
-  rp screenshot [name|ip regist-file] <out.jpg> [--wait-ms N] [--json]
+  rp screenshot [name|ip regist-file] <out.jpg> [--wait-ms N] [--force] [--json]
                                         save the console's picture as a JPEG (macOS): a small 1080p
                                         session, never wakes a console in rest mode (exit 3).
                                         --json prints {path, width, height, app}. --wait-ms is how
-                                        long to wait for the first picture (default 10000)
-  rp press [name|ip regist-file] <button>... [--hold-ms N] [--gap-ms N] [--screenshot <out.jpg>]
-                                        press buttons (default hold 100 ms, gap 250 ms). Buttons:
+                                        long to wait for the first picture (default 10000). An existing
+                                        out.jpg is refused (exit 2) unless --force replaces it
+  rp press [name|ip regist-file] <button>... [--hold-ms N] [--gap-ms N] [--screenshot <out.jpg> [--force]]
+                                        press up to 100 buttons (default hold 100 ms, gap 250 ms).
+                                        --force lets --screenshot replace an existing file. Buttons:
                                         cross circle square triangle up down left right l1 r1 l2 r2
                                         l3 r3 options create share ps touchpad. OFF unless
                                         RP_ALLOW_INPUT=1: automated input can break PlayStation

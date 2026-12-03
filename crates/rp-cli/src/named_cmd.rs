@@ -2,7 +2,7 @@
 //! Only paths are handled here. A regist file is opened read-only, only by `wake_for`, and
 //! nothing it holds is ever printed or put in an error.
 
-use crate::args::{Fail, lookup};
+use crate::args::{Fail, lookup, plain};
 use crate::consoles::{self, Consoles, Entry};
 use rp_core::RegistFile;
 use rp_proto::discovery::Console;
@@ -17,20 +17,21 @@ pub fn load_all() -> Result<Consoles, Fail> {
 /// `rp use <name>` switches the default. `rp use <name> <ip> <regist-file> [ps4]` saves the
 /// console, replacing one of the same name, and makes it the default.
 pub fn use_console(args: &[&str]) -> Result<(), Fail> {
-    let dir = consoles::config_dir()?;
-    let mut all = consoles::load(&dir)?;
-    let name = match *args {
+    if !matches!(args, [_] | [_, _, _] | [_, _, _, "ps4"]) {
+        return Err(Fail::usage("usage: rp use <name> [<ip> <regist-file> [ps4]]"));
+    }
+    // The lock covers load, change and save, so two runs at once cannot drop each other's console.
+    let name = consoles::modify(&consoles::config_dir()?, |all| match *args {
         [name] => {
             if !all.set_default(name) {
                 return Err(Fail::not_found(format!("no saved console named {name} (`rp consoles` lists them)")));
             }
-            name
+            Ok(name)
         }
-        [name, ip, regist] => add(&mut all, name, ip, regist, false)?,
-        [name, ip, regist, "ps4"] => add(&mut all, name, ip, regist, true)?,
-        _ => return Err(Fail::usage("usage: rp use <name> [<ip> <regist-file> [ps4]]")),
-    };
-    consoles::save(&dir, &all).map_err(|e| format!("save consoles: {e}"))?;
+        [name, ip, regist] => add(all, name, ip, regist, false),
+        [name, ip, regist, _] => add(all, name, ip, regist, true),
+        _ => unreachable!("checked above"),
+    })?;
     eprintln!("default console is now {name}");
     Ok(())
 }
@@ -81,7 +82,7 @@ pub fn list(json: bool) -> Result<(), Fail> {
     }
     for e in &all.entries {
         let mark = if all.default.as_deref() == Some(&e.name) { "*" } else { " " };
-        println!("{mark} {:<16} {:<15} {}{}", e.name, e.ip, e.regist, if e.ps4 { "  ps4" } else { "" });
+        println!("{mark} {:<16} {:<15} {}{}", e.name, e.ip, plain(&e.regist), if e.ps4 { "  ps4" } else { "" });
     }
     Ok(())
 }

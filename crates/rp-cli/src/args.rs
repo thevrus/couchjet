@@ -28,6 +28,13 @@ impl From<String> for Fail {
 }
 
 /// Takes every `--json` out of the arguments and says whether there was one.
+/// Text for a terminal: control characters (escape sequences, newlines) dropped, because a
+/// console's name or a path in the consoles file is not ours to let steer the terminal.
+/// JSON output is escaped already and does not need this.
+pub fn plain(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
 pub fn strip_json(args: Vec<String>) -> (Vec<String>, bool) {
     let json = args.iter().any(|a| a == "--json");
     (args.into_iter().filter(|a| a != "--json").collect(), json)
