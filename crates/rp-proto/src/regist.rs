@@ -237,7 +237,8 @@ fn payload_with(
 }
 
 /// A formatted registration request plus the state needed to read its response.
-#[derive(Debug, Clone)]
+/// `Debug` shows the target and sizes only: the payload is keyed with the PIN or PSN secret.
+#[derive(Clone)]
 pub struct Request {
     pub target: Target,
     pub header: Vec<u8>,
@@ -245,8 +246,9 @@ pub struct Request {
     crypt: RpCrypt,
 }
 
-/// Values the console returns, minus `console_pin`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Values the console returns, minus `console_pin`. `Debug` never shows `ap_key`,
+/// `rp_regist_key` or `rp_key`.
+#[derive(Clone, PartialEq, Eq)]
 pub struct RegistResult {
     pub target: Target,
     pub ap_ssid: String,
@@ -259,6 +261,33 @@ pub struct RegistResult {
     pub rp_regist_key: [u8; 16],
     pub rp_key_type: u32,
     pub rp_key: [u8; 16],
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("target", &self.target)
+            .field("header_len", &self.header.len())
+            .field("payload_len", &self.payload.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for RegistResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegistResult")
+            .field("target", &self.target)
+            .field("ap_ssid", &self.ap_ssid)
+            .field("ap_bssid", &self.ap_bssid)
+            .field("ap_key", &"<redacted>")
+            .field("ap_name", &self.ap_name)
+            .field("server_mac", &self.server_mac)
+            .field("server_nickname", &self.server_nickname)
+            .field("rp_regist_key", &"<redacted>")
+            .field("rp_key_type", &self.rp_key_type)
+            .field("rp_key", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -609,6 +638,30 @@ mod tests {
         0x0b, 0xe1, 0x2f, 0xbb, 0x4c, 0x7c, 0x99, 0x4a, 0x41, 0x1e, 0x2d, 0x4c, 0xa4, 0x19, 0xf4,
         0x35,
     ];
+
+    #[test]
+    fn debug_hides_keys() {
+        let r = RegistResult {
+            target: Target::Ps5_1,
+            ap_ssid: String::new(),
+            ap_bssid: String::new(),
+            ap_key: "wifi-secret".into(),
+            ap_name: String::new(),
+            server_mac: [0; 6],
+            server_nickname: "PS5".into(),
+            rp_regist_key: [0xab; 16],
+            rp_key_type: 0,
+            rp_key: [0xcd; 16],
+        };
+        let shown = format!("{r:?} {:?}", ResponseStatus::Done(r.clone()));
+        assert!(shown.contains("<redacted>") && shown.contains("PS5"), "{shown}");
+        assert!(!shown.contains("171") && !shown.contains("205") && !shown.contains("wifi-secret"), "{shown}");
+
+        let secret = PsnSecret { custom_data1: [0xab; 16], data1: [0xcd; 16], data2: [0xef; 16] };
+        let req = Request::new_psn(Target::Ps5_1, &AMBASSADOR, [0x11; 8], "10.0.0.2", &secret).unwrap();
+        let shown = format!("{req:?}");
+        assert!(shown.starts_with("Request") && !shown.contains('['), "only sizes: {shown}");
+    }
 
     #[test]
     fn aeropause_ps4_pre10() {

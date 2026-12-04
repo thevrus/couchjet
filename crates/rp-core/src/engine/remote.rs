@@ -13,6 +13,8 @@
 //! - One attempt. A drop ends the session: the sockets are spent and a new try needs a new
 //!   PSN session, which is the caller's to make.
 //!
+//! [`register_remote`] runs only the registration and keeps its keys as a lasting pairing.
+//!
 //! Not yet checked against a console.
 
 use super::{Ctx, Fail, LOGIN_POLL, LoginLimits, attempt, ctrl_login, fatal, other, random};
@@ -20,7 +22,7 @@ use super::probe::{self, Outcome, Probe};
 use crate::rudp_channel::RudpChannel;
 use crate::{Codec, Inner, SessionError, SessionEvent};
 use rp_proto::ctrl::{Ctrl, CtrlConfig, CtrlEvent, msg};
-use rp_proto::regist::{self, PsnSecret, ResponseStatus};
+use rp_proto::regist::{self, PsnSecret, RegistResult, ResponseStatus};
 use rp_proto::rpcrypt::RpCrypt;
 use rp_proto::senkusha::SenkushaResult;
 use rp_proto::session::{self, InitResult};
@@ -174,22 +176,7 @@ fn open_on(
     }
     let link = &mut state.link;
     let stopped = || cx.inner.stop.load(Ordering::SeqCst);
-    let sock = link.ctrl.try_clone().map_err(|e| other(format!("udp clone: {e}")))?;
-    let local = sock.local_addr().map_or_else(|_| regist::DEFAULT_LOCAL_ADDR.to_string(), |a| a.ip().to_string());
-    let mut channel = RudpChannel::new(sock, u32::from_le_bytes(random()?), u32::from_le_bytes(random()?));
-
-    // Registration: the console answers with the keys for this session.
-    let secret = PsnSecret { custom_data1: link.custom_data1, data1: link.data1, data2: link.data2 };
-    let request = regist::Request::new_psn(Target::Ps5_1, &random()?, link.account_id, &local, &secret)
-        .map_err(|e| other(e.to_string()))?;
-    channel.handshake().map_err(|e| io_fail("registration", e))?;
-    let response = channel.request(&request.bytes()).map_err(|e| io_fail("registration", e))?;
-    let keys = match request.parse_response(&response) {
-        Ok(ResponseStatus::Done(keys)) => keys,
-        Ok(_) => return Err(other("registration through PSN: the console's answer was cut short")),
-        Err(e) => return Err(other(format!("The console did not accept this PSN account for Remote Play ({e})."))),
-    };
-    channel.finish();
+    let (mut channel, keys) = regist_on(link)?;
     log!(cx.v, "registered through PSN");
 
     // The session request, as on the LAN but naming the punched port.
@@ -255,6 +242,51 @@ fn open_on(
     let (asked, data, measured) = login_punch_switch(&mut ctrl, &mut channel, &mut link.punch_data, cx.inner, cx.v)?;
     state.data = Some(data);
     Ok(((target, rpcrypt, ctrl, channel, asked), measured))
+}
+
+/// Registration over RUDP on the link's first socket: the console answers with its keys
+/// (in place of a PIN, the PSN session's values key the request). Returns the channel, still
+/// open for the next request, and the keys. Play ([`open_on`]) and [`register_remote`] both
+/// run this, so the two cannot drift apart.
+fn regist_on(link: &RemoteLink) -> Result<(RudpChannel, RegistResult), Fail> {
+    let sock = link.ctrl.try_clone().map_err(|e| other(format!("udp clone: {e}")))?;
+    let local = sock.local_addr().map_or_else(|_| regist::DEFAULT_LOCAL_ADDR.to_string(), |a| a.ip().to_string());
+    let mut channel = RudpChannel::new(sock, u32::from_le_bytes(random()?), u32::from_le_bytes(random()?));
+    let secret = PsnSecret { custom_data1: link.custom_data1, data1: link.data1, data2: link.data2 };
+    let request = regist::Request::new_psn(Target::Ps5_1, &random()?, link.account_id, &local, &secret)
+        .map_err(|e| other(e.to_string()))?;
+    channel.handshake().map_err(|e| io_fail("registration", e))?;
+    let response = channel.request(&request.bytes()).map_err(|e| io_fail("registration", e))?;
+    let keys = match request.parse_response(&response) {
+        Ok(ResponseStatus::Done(keys)) => keys,
+        Ok(_) => return Err(other("registration through PSN: the console's answer was cut short")),
+        Err(e) => return Err(other(format!("The console did not accept this PSN account for Remote Play ({e})."))),
+    };
+    channel.finish();
+    Ok((channel, keys))
+}
+
+/// Registration only, for a lasting pairing without a PIN: the same exchange a PSN play
+/// session starts with, then nothing more. No session request and no control connection.
+/// The link is dropped on return, which leaves its PSN session. The result holds the keys:
+/// save them (`RegistFile::from_result`), never print them.
+///
+/// `stop` is looked at before the exchange; once started it runs to its RUDP timeouts
+/// (a few seconds when the console stays silent).
+pub fn register_remote(link: RemoteLink, stop: &AtomicBool) -> Result<RegistResult, SessionError> {
+    if stop.load(Ordering::SeqCst) {
+        return Err(SessionError::Other("stopped".into()));
+    }
+    match regist_on(&link) {
+        Ok((_, keys)) => Ok(keys),
+        Err(Fail::Err(e)) => Err(e),
+        Err(Fail::Fatal(e) | Fail::Rejected(e)) => Err(SessionError::Other(e)),
+        Err(Fail::Stopped) => Err(SessionError::Other("stopped".into())),
+        // Not raised by registration.
+        Err(Fail::NoVideo | Fail::StepDown | Fail::NewPicture | Fail::Passcode) => {
+            Err(SessionError::Other("registration through PSN failed".into()))
+        }
+    }
 }
 
 /// Control login with the second hole punched and the network probe run on it meanwhile,
@@ -484,6 +516,24 @@ mod tests {
         assert_eq!(seen.last(), Some(&SWITCH_REQUEST), "the switch comes after login's messages");
         sock.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         assert!(sock.recv(&mut [0u8; 128]).is_err(), "the stream socket starts empty");
+    }
+
+    #[test]
+    fn register_remote_stopped_first_sends_nothing() {
+        let (client, console) = pair();
+        let link = RemoteLink {
+            peer: SocketAddrV4::new(Ipv4Addr::LOCALHOST, console.local_addr().unwrap().port()),
+            ctrl: client,
+            custom_data1: [1; 16],
+            data1: [2; 16],
+            data2: [3; 16],
+            account_id: [4; 8],
+            punch_data: Box::new(|_| Err("not used".into())),
+        };
+        let stop = AtomicBool::new(true);
+        assert!(matches!(register_remote(link, &stop), Err(SessionError::Other(why)) if why == "stopped"));
+        console.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        assert!(console.recv(&mut [0u8; 64]).is_err(), "nothing reached the console");
     }
 
     #[test]

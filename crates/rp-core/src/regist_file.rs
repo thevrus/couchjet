@@ -2,6 +2,7 @@
 //! One `key value` line per field (`target`, `nickname`, `mac`, `rp-regist-key`, `rp-key`),
 //! keys as hex. `Debug` never shows key bytes.
 
+use rp_proto::regist::RegistResult;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write as _};
@@ -81,6 +82,45 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 impl RegistFile {
+    /// What a registration returned, in the form pairing saves: the target in `Debug` form,
+    /// the nickname, the MAC as lowercase hex, and both keys.
+    pub fn from_result(r: &RegistResult) -> RegistFile {
+        RegistFile {
+            target: Some(format!("{:?}", r.target)),
+            nickname: Some(r.server_nickname.clone()),
+            mac: Some(hex(&r.server_mac)),
+            regist_key: r.rp_regist_key,
+            rp_key: r.rp_key,
+        }
+    }
+
+    /// The `.regist` files in `dir` that are already a pairing for this console: the file
+    /// [`Self::save`] would write to, and any whose `mac` (any case) or `nickname` (ASCII case
+    /// ignored) matches. Files are read for those two lines only, keys or not. A missing
+    /// `dir` has none.
+    pub fn existing(dir: &Path, mac: Option<&str>, nickname: Option<&str>) -> io::Result<Vec<PathBuf>> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let same = |a: Option<&str>, b: Option<&str>| matches!((a, b), (Some(a), Some(b)) if !a.is_empty() && a.eq_ignore_ascii_case(b));
+        let mut found = Vec::new();
+        for entry in entries {
+            let path = entry?.path();
+            if !path.extension().is_some_and(|e| e == "regist") {
+                continue;
+            }
+            let named_for_mac = mac.is_some_and(|m| !m.is_empty() && path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(m)));
+            let f = fs::read_to_string(&path).map(|t| Fields::parse(&t)).unwrap_or_default();
+            if named_for_mac || same(mac, f.mac.as_deref()) || same(nickname, f.nickname.as_deref()) {
+                found.push(path);
+            }
+        }
+        found.sort();
+        Ok(found)
+    }
+
     /// Both keys must be there as 32 hex digits; the other fields are optional.
     pub fn parse(text: &str) -> Result<RegistFile, &'static str> {
         let f = Fields::parse(text);
@@ -370,6 +410,61 @@ mod tests {
         let path = regist("aabbccddeeff", 3).save(&dir).unwrap();
         assert_eq!(fs::read_to_string(dir.join("aabbccddeeff.regist.bak")).unwrap(), "hand-written, no mac line\n");
         assert!(fs::read_to_string(path).unwrap().contains(&"03".repeat(16)));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn result() -> RegistResult {
+        RegistResult {
+            target: rp_proto::target::Target::Ps5_1,
+            ap_ssid: "ssid".into(),
+            ap_bssid: "bssid".into(),
+            ap_key: "apkey".into(),
+            ap_name: "ap".into(),
+            server_mac: [0xAA, 0xBB, 0xCC, 0x0D, 0x0E, 0x0F],
+            server_nickname: "Living Room".into(),
+            rp_regist_key: [0x11; 16],
+            rp_key_type: 2,
+            rp_key: [0x22; 16],
+        }
+    }
+
+    #[test]
+    fn from_result_fills_every_field() {
+        let f = RegistFile::from_result(&result());
+        assert_eq!(
+            f,
+            RegistFile {
+                target: Some("Ps5_1".into()),
+                nickname: Some("Living Room".into()),
+                mac: Some("aabbcc0d0e0f".into()),
+                regist_key: [0x11; 16],
+                rp_key: [0x22; 16],
+            }
+        );
+        // What it writes is what `rp play` reads back.
+        assert_eq!(RegistFile::parse(&f.to_text()).unwrap(), f);
+    }
+
+    #[test]
+    fn existing_finds_the_same_console_by_mac_name_or_file_name() {
+        let dir = temp_dir("existing");
+        let none = |mac, name| RegistFile::existing(&dir, mac, name).unwrap();
+        assert!(none(Some("aabbccddeeff"), Some("Den")).is_empty(), "empty directory");
+        fs::write(dir.join("by-mac.regist"), format!("nickname Other\nmac AABBCCDDEEFF\n{}", keys(1))).unwrap();
+        fs::write(dir.join("by-name.regist"), "nickname den\nmac 001122334455\n").unwrap();
+        fs::write(dir.join("112233445566.regist"), "no lines this reads\n").unwrap();
+        fs::write(dir.join("unrelated.regist"), format!("nickname Attic\nmac 999999999999\n{}", keys(2))).unwrap();
+        fs::write(dir.join("den.regist.bak"), "nickname Den\n").unwrap();
+
+        let names = |mac, name| -> Vec<String> {
+            none(mac, name).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
+        };
+        assert_eq!(names(Some("aabbccddeeff"), None), ["by-mac.regist"]);
+        assert_eq!(names(None, Some("Den")), ["by-name.regist"], "name, any ASCII case; .bak is not a pairing");
+        assert_eq!(names(Some("112233445566"), Some("Nobody")), ["112233445566.regist"], "the file save would replace");
+        assert!(names(Some("ffffffffffff"), Some("Nobody")).is_empty());
+        assert!(names(Some(""), Some("")).is_empty(), "empty values match nothing");
+        assert!(RegistFile::existing(&dir.join("missing"), Some("aabbccddeeff"), Some("Den")).unwrap().is_empty());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -21,8 +21,9 @@ pub use mac::{run, run_psn};
 #[cfg(target_os = "macos")]
 mod mac {
     use crate::app_window;
+    use crate::psn_cmd::{self, interrupt};
     use crate::stream_cmd;
-    use rp_core::{RegistFile, RemoteLink, Report, Session};
+    use rp_core::{RegistFile, Report, Session};
     use rp_media::SinkStats;
     use rp_media::apple::VtMetalSink;
     use std::net::IpAddr;
@@ -45,67 +46,12 @@ mod mac {
     pub fn run_psn(name: &str, rest: &[&str]) -> Result<(), String> {
         let opts = stream_cmd::parse_opts(rest, false)?;
         interrupt::install();
-        let link = psn_link(name)?;
+        let link = psn_cmd::link(name, &interrupt::HIT)?;
         show(opts, Some(&interrupt::HIT), move |sink, events, opts| {
             // The keys come from the console during the session; none are stored.
             let cfg = stream_cmd::config_with_keys(IpAddr::V4(*link.peer.ip()), [0; 16], [0; 16], opts);
             Session::start_remote(cfg, link, events, Box::new(sink), stream_cmd::tuning(opts, play_report()))
         })
-    }
-
-    /// A PSN session with the console named `name` and the first hole punched. Prints no
-    /// ids, tokens or addresses.
-    fn psn_link(name: &str) -> Result<RemoteLink, String> {
-        let hint = |e: rp_psn::Error| match e {
-            rp_psn::Error::NotSignedIn | rp_psn::Error::SignInExpired => format!("{e}\nRun `rp psn login`."),
-            e => e.to_string(),
-        };
-        let consoles = rp_psn::Account::keychain().consoles().map_err(hint)?;
-        let console = consoles
-            .iter()
-            .find(|c| c.name.eq_ignore_ascii_case(name))
-            .ok_or_else(|| format!("No PS5 named \"{name}\" is linked to this account. `rp psn consoles` lists them."))?;
-        if !console.remote_play {
-            return Err(format!("Remote Play is off on {}. Turn it on in the PS5's settings.", console.name));
-        }
-        eprintln!("asking PSN for a session with {}", console.name);
-        let mut remote = rp_psn::Account::keychain().remote(console).map_err(hint)?;
-        eprintln!("finding a path to the console");
-        let punched = remote.punch(&interrupt::HIT).map_err(hint)?;
-        let secret = remote.regist_secret();
-        eprintln!("path found ({}); connecting", if punched.same_network { "home network" } else { "over the internet" });
-        Ok(RemoteLink {
-            ctrl: punched.socket,
-            peer: punched.peer,
-            custom_data1: secret.custom_data1,
-            data1: secret.data1,
-            data2: secret.data2,
-            account_id: secret.account_id,
-            // Owns the PSN session: it is left when the play session drops this.
-            punch_data: Box::new(move |stop| remote.punch(stop).map(|p| p.socket).map_err(|e| e.to_string())),
-        })
-    }
-
-    /// Ctrl-C during `rp play --psn`. Killed outright, the process would leave its PSN
-    /// session open on Sony's side; instead the first Ctrl-C asks for a normal stop, which
-    /// leaves the session. A second one ends the process the usual way.
-    mod interrupt {
-        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-
-        pub(super) static HIT: AtomicBool = AtomicBool::new(false);
-
-        /// Only async-signal-safe work: an atomic store and `signal`.
-        extern "C" fn on_sigint(_: libc::c_int) {
-            HIT.store(true, Relaxed);
-            // SAFETY: `signal` with a valid signal number and the default disposition.
-            unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
-        }
-
-        pub(super) fn install() {
-            let handler = on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t;
-            // SAFETY: `on_sigint` is a valid handler for the life of the process.
-            unsafe { libc::signal(libc::SIGINT, handler) };
-        }
     }
 
     /// The window, with the session `start` makes drawing into it. Setting `interrupted`

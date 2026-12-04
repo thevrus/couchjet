@@ -4,7 +4,7 @@ Items that are not confirmed on hardware are marked **INFERRED**.
 All test vectors in section 5 and the key/IV derivations in section 2 were cross-checked
 by an independent Python reimplementation (HMAC-SHA256, AES-128-CFB128 via openssl). Those checks matched byte for byte (pre-10 payload ciphertext, PS4/PS5 regist bright, PS4/PS5 regist IV).
 
-Scope: local-network PIN registration. The PSN "holepunch/RUDP" variant is out of scope and only noted where code branches (section 6).
+Scope: local-network PIN registration. The PSN "holepunch/RUDP" variant (no PIN) is specified briefly in section 6.
 
 ---------------------------------------------------------------------------
 
@@ -339,11 +339,27 @@ Test-vector gaps: no vector for a full >=10 request payload, `aeropause` (>=10) 
 
 ---------------------------------------------------------------------------
 
-## 6. Out of scope notes (PSN regist; do not implement now)
+## 6. Registration through PSN (no PIN)
 
-With PSN holepunch info, registration switches to a PSN/RUDP transport: the same header+payload is sent as a single RUDP session message instead of TCP, with the PSN regist derivation (customData1 is AES-CFB128-encrypted with key=`data1`, ambassador=`data2` and XORed into the `keys_0` column instead of the PIN) and the PSN aeropause (`aeropause[i] = ((ambassador[i] - i + w) as u8) ^ keys_1[i*0x20+off]`, `w` = 0x2B for PS5, -0x29 for PS4). Local IP in the Host header comes from the holepunch info. Not detailed further.
+Implemented, PS5 only. Not yet checked against a console as a pairing of its own (every `rp play --psn` session runs the same exchange).
 
-Also unused by registration: the inverse of `aeropause` (note it uses the PSN formula: `ambassador[i] = ((aeropause[i] ^ k) + i - w)`, so it inverts the PSN aeropause, not the plain one).
+**Inputs.** A PSN session with the console and the first hole punched (`rp_psn::Remote::punch`). `Remote::regist_secret()` gives `customData1` (published by the console to the session), `data1` and `data2` (the random values this client sent with the start command) and the 8-byte account id. These stand in for the PIN.
+
+**Request.** `Request::new_psn` (`crates/rp-proto/src/regist.rs`) builds the same header and payload as section 1, with the PSN derivation: `customData1` is encrypted as the regist cipher does at counter 0 with bright=`data1`, ambassador=`data2` (AES-CFB128), and XORed into the `keys_0` column instead of the PIN, and the PSN aeropause (`aeropause[i] = ((ambassador[i] - i + w) as u8) ^ keys_1[i*0x20+off]`, `w` = 0x2B for PS5, -0x29 for PS4). The identity is always the account id. The Host header names the local address of the punched socket (`DEFAULT_LOCAL_ADDR` if it cannot be read). `new_psn` refuses targets below `PS4_10`, and the engine always asks for `PS5_1`, so this path is PS5 only.
+
+**Transport.** One RUDP exchange on the punched socket (`RudpChannel`): INIT and COOKIE handshake, the request as one session message, the whole response in one datagram, then an ack and the console's FINISH. The response is parsed as in section 3.
+
+**Two callers, one helper.** `regist_on` in `crates/rp-core/src/engine/remote.rs` runs the steps above for both:
+- `rp play --psn`: the session request and control login follow on the same channel. The keys live only for that session.
+- `rp_core::register_remote` (`rp psn register`): stops after registration and drops the link, which leaves the PSN session. No session request and no control connection. `RegistFile::from_result` turns the result into a normal `.regist` file (target, nickname, MAC, both keys), saved by `RegistFile::save` like a PIN pairing. The CLI refuses when a `.regist` file for the same MAC or nickname exists, unless `--replace` (the old file is moved to `.bak`).
+
+**Errors.** No RUDP answer is "console unreachable". An HTTP error from the console is reported as "The console did not accept this PSN account for Remote Play" with the code and reason from section 4.
+
+**Open questions** (need a console):
+- Do PSN-registered keys work for a LAN TCP session (`rp play <ip> <file>`), or only through PSN?
+- Does each registration add a new linked-device entry on the PS5 (Settings > System > Remote Play), so repeated runs pile up entries, or does the console reuse one per account and device?
+
+Unused by registration: the inverse of `aeropause` (note it uses the PSN formula: `ambassador[i] = ((aeropause[i] ^ k) + i - w)`, so it inverts the PSN aeropause, not the plain one).
 
 ---------------------------------------------------------------------------
 
