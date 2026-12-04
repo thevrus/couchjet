@@ -72,6 +72,39 @@ const small = [
   },
 ];
 
+const inputs = [
+  {
+    name: "DualSense",
+    where: "Wherever you play",
+    works: "Buttons, sticks, rumble, adaptive triggers, the full touchpad and motion sensors. Haptics over USB. Built, not yet tested by hand on Android.",
+  },
+  {
+    name: "Xbox and other controllers",
+    where: "Wherever you play",
+    works: "Buttons and sticks, with Share or a paddle as the touchpad.",
+  },
+  {
+    name: "Keyboard and mouse",
+    where: "Mac",
+    works: "WASD, mouse to aim, mouse buttons for R2, L2 and R3. Adjustable mouse speed, all remappable. Option+Command gives the pointer back. Built, not yet tested by hand in a game.",
+  },
+  {
+    name: "On-screen touch controls",
+    where: "iPad and Android",
+    works: "PlayStation or Xbox symbols. On iPhone, only tried in the simulator.",
+  },
+  {
+    name: "Android TV remote",
+    where: "Android TV",
+    works: "Built, not yet tested by hand on a real TV.",
+  },
+  {
+    name: "Button remapping",
+    where: "Per controller type",
+    works: "Remap any button for DualSense, Xbox or other. Built, not yet tested by hand. On iPad, not yet tried.",
+  },
+];
+
 const both = [
   "Streams your own PS5 or PS4 over home Wi-Fi",
   "Wakes the console from rest mode",
@@ -219,6 +252,29 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
             ))
           }
         </div>
+      </div>
+    </section>
+
+    <section id="controllers" class="band">
+      <div class="wrap">
+        <h2 class="max-w-[52rem] font-display text-h2 font-bold tracking-heading text-ink">
+          Which controllers work
+        </h2>
+        <p class="mt-6 max-w-[40rem] text-lead text-ink/88">
+          Use whatever you have. Anything marked as not yet tested by hand is built and passes automated checks, but nobody has played with it yet.
+        </p>
+
+        <ul class="mt-[clamp(2rem,5vh,3.5rem)]">
+          {
+            inputs.map((i) => (
+              <li class="grid gap-x-8 gap-y-1 border-t border-ink/12 py-5 sm:grid-cols-[14rem_11rem_1fr]">
+                <h3 class="font-display text-title font-semibold tracking-title text-ink">{i.name}</h3>
+                <p class="text-ui text-ink/88">{i.where}</p>
+                <p class="max-w-[36rem] text-ui text-ink/88">{i.works}</p>
+              </li>
+            ))
+          }
+        </ul>
       </div>
     </section>
 
