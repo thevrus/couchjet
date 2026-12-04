@@ -67,7 +67,9 @@ Pair and sign in
                                      experimental: pair a PS5 through PSN, no PIN, after
                                      rp psn login. Saves the keys in the config directory (or
                                      --out). Refuses to replace a saved pairing for the same
-                                     console or name unless --replace (the old file is kept as .bak)
+                                     console or name unless --replace (the old file is kept as
+                                     .bak). If a clash shows up only after the console answered,
+                                     the new keys go to <mac>.regist.new instead
   rp regist <ip> <pin> <psn-account-id-base64>
                                      pair with a console. Keep its Link Device screen with
                                      the PIN open
