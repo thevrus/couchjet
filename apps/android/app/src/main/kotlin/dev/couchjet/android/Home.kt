@@ -1,5 +1,6 @@
 package dev.couchjet.android
 
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
@@ -10,6 +11,23 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import kotlin.math.roundToInt
 import android.content.Context
 import android.content.Intent
 import android.hardware.BatteryState
@@ -21,12 +39,6 @@ import android.os.Looper
 import android.text.format.DateUtils
 import android.view.InputDevice
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -34,7 +46,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -51,12 +62,9 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -170,7 +178,7 @@ fun Home(library: Library, pad: HomePad, onSettings: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
     when {
         selected != null -> ConsolePage(library, selected, onAdd = { adding = true }, onSetUp = { setUp = it }, onSettings = onSettings, onSignIn = { signingIn = true })
-        else -> Finding(library, onAdd = { adding = true })
+        else -> Finding(library, onAdd = { adding = true }, onSignIn = { signingIn = true })
     }
     GlassCircle(
         onClick = onSettings,
@@ -189,26 +197,28 @@ fun Home(library: Library, pad: HomePad, onSettings: () -> Unit) {
 @Composable
 private fun ConsolePage(library: Library, console: Console, onAdd: () -> Unit, onSetUp: (Console) -> Unit, onSettings: () -> Unit, onSignIn: () -> Unit) {
     val context = LocalContext.current
+    val rise = risePx()
     Backdrop(console.mood, console.id) {
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(Layout.safe)) {
         val switcher = library.consoles.size > 1
+        // Side by side when they fit, stacked when the screen is narrow.
+        val beside = maxWidth >= 600.dp
         // The hero fills the first screen above the two rows, which sit whole on the fold.
-        val hero = (maxHeight - ROWS_HEIGHT - if (switcher) 52.dp else 0.dp).coerceAtLeast(300.dp)
+        val hero = (maxHeight - (if (beside) 120.dp else 200.dp) - if (switcher) 52.dp else 0.dp).coerceAtLeast(300.dp)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             if (switcher) ConsoleSwitcher(library)
             Box(Modifier.fillMaxWidth().height(hero)) {
+                // Another console's page rises a little as it comes in and the old one just fades:
+                // the backdrop stays put and only shifts colour, so the screen reads as one surface.
                 AnimatedContent(
                     targetState = console.id,
-                    transitionSpec = {
-                        (fadeIn(tween(260, delayMillis = 60, easing = Strong)) + slideInVertically(tween(260, easing = Strong)) { it / 24 }) togetherWith
-                            fadeOut(tween(120, easing = Strong))
-                    },
+                    transitionSpec = { Motion.riseIn(rise) },
                     modifier = Modifier.align(Alignment.BottomStart),
                     label = "hero",
                 ) { id ->
                     // The console from the list, so the page keeps updating while it shows.
                     val c = library.console(id) ?: console
-                    Hero(library, c, onAdd = onAdd, onSettings = onSettings, onSignIn = onSignIn, onPrimary = {
+                    Hero(library, c, onAdd = onAdd, onSetUp = { onSetUp(c) }, onSettings = onSettings, onSignIn = onSignIn, onPrimary = {
                         when {
                             // Over the internet needs no setup here: the account vouches for this device.
                             c.playsOverInternet -> if (!c.remotePlayIsOff) playOverInternet(context, c)
@@ -218,20 +228,25 @@ private fun ConsolePage(library: Library, console: Console, onAdd: () -> Unit, o
                     })
                 }
             }
-            Column(
-                Modifier.padding(horizontal = Layout.gutter).padding(top = 8.dp, bottom = Layout.gutter),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                if (console.isPaired || console.playsOverInternet) ConnectionRow(console)
-                ControllerRow()
+            // Nothing to say about the connection or the controller until the console is set up.
+            if (console.isPaired || console.playsOverInternet) {
+                val rows = Modifier.padding(horizontal = Layout.gutter).padding(top = 8.dp, bottom = Layout.gutter)
+                if (beside) {
+                    Row(rows, horizontalArrangement = Arrangement.spacedBy(48.dp)) {
+                        Box(Modifier.weight(1f, fill = false)) { ConnectionRow(console) }
+                        Box(Modifier.weight(1f, fill = false)) { ControllerRow() }
+                    }
+                } else {
+                    Column(rows, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        ConnectionRow(console)
+                        ControllerRow()
+                    }
+                }
             }
         }
         }
     }
 }
-
-/** Room under the hero for the connection and controller rows. */
-private val ROWS_HEIGHT = 200.dp
 
 /** Every console's name; the one showing is bright, the rest quiet. */
 @Composable
@@ -248,7 +263,8 @@ private fun ConsoleSwitcher(library: Library) {
                 color = if (on) Tone.primary else Tone.secondary,
                 maxLines = 1,
                 modifier = Modifier
-                    .focusRing(source, RoundedCornerShape(12.dp))
+                    .squish(source)
+                    .focusRing(source, RoundedCornerShape(Corner.field))
                     .clickable(source, indication = null, role = Role.Tab) { library.select(c.id) }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             )
@@ -257,7 +273,7 @@ private fun ConsoleSwitcher(library: Library) {
 }
 
 @Composable
-private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSettings: () -> Unit, onSignIn: () -> Unit, onPrimary: () -> Unit) {
+private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSetUp: () -> Unit, onSettings: () -> Unit, onSignIn: () -> Unit, onPrimary: () -> Unit) {
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     // "Played 2 hours ago" goes stale on a screen left open, so it is read again each minute.
@@ -275,7 +291,7 @@ private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSettin
             modifier = Modifier.padding(top = 2.dp),
         )
         Row(
-            Modifier.padding(top = 22.dp),
+            Modifier.padding(top = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -283,14 +299,16 @@ private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSettin
                 // Nothing to press until it is turned on at the console.
                 Text(
                     "Turn on Remote Play on the ${if (console.isPs5) "PS5" else "PS4"}",
-                    style = Type.headline, color = Tone.primary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = Type.title3, color = Tone.primary, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
             } else {
                 PrimaryButton(
                     primaryTitle(console),
                     onClick = onPrimary,
-                    modifier = Modifier.primaryFocus(),
+                    // Gives way (and its label shortens) before it would push "…" off a narrow
+                    // screen at a large font size.
+                    modifier = Modifier.weight(1f, fill = false).primaryFocus(),
                     icon = { if (console.isPaired || console.playsOverInternet) PlayGlyph() else ArrowGlyph() },
                 )
             }
@@ -300,20 +318,19 @@ private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSettin
                     expanded = menu,
                     onDismissRequest = { menu = false },
                     containerColor = Tone.raised,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(Corner.menu),
                 ) {
-                    DropdownMenuItem(text = { Text("Settings") }, onClick = {
-                        menu = false
-                        onSettings()
-                    })
-                    DropdownMenuItem(text = { Text("Search Again") }, onClick = {
-                        menu = false
-                        scope.launch { library.scan(askAccount = true) }
-                    })
-                    DropdownMenuItem(text = { Text("Add Console…") }, onClick = {
-                        menu = false
-                        onAdd()
-                    })
+                    // The Mac's order: what is done to this console, taking it off the list set
+                    // apart, then the list's own action. Search and Settings have no menu bar here.
+                    val rule = @Composable { HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Tone.line) }
+                    // Setup happens on the console's own network; one known only from the account isn't on it.
+                    if (console.isPaired && !console.isInternetOnly) {
+                        DropdownMenuItem(text = { Text("Set Up Again…") }, onClick = {
+                            menu = false
+                            onSetUp()
+                        })
+                        rule()
+                    }
                     DropdownMenuItem(
                         text = { Text("Remove from List", color = Tone.danger) },
                         onClick = {
@@ -321,6 +338,19 @@ private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSettin
                             library.remove(console.id)
                         },
                     )
+                    rule()
+                    DropdownMenuItem(text = { Text("Add PlayStation…") }, onClick = {
+                        menu = false
+                        onAdd()
+                    })
+                    DropdownMenuItem(text = { Text("Search Again") }, onClick = {
+                        menu = false
+                        scope.launch { library.scan(askAccount = true) }
+                    })
+                    DropdownMenuItem(text = { Text("Settings") }, onClick = {
+                        menu = false
+                        onSettings()
+                    })
                 }
             }
         }
@@ -330,14 +360,22 @@ private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSettin
             console.playsOverInternet || console.isPaired -> null
             else -> setUpHint(LocalContext.current)
         }
-        hint?.let {
+        if (library.offersSignIn(console)) {
+            SignInOffer(onSignIn = onSignIn, onDismiss = { library.dismissSignInOffer() })
+        } else hint?.let {
             Text(
                 it,
-                style = Type.body, color = Tone.secondary,
+                style = Type.callout, color = Tone.secondary,
                 modifier = Modifier.padding(top = 12.dp).widthIn(max = 420.dp),
             )
+            // The hint says to search again, and the menu is a long way to go for it.
+            if (console.remotePlayIsOff) {
+                QuietButton(
+                    "Search Again", { scope.launch { library.scan(askAccount = true) } },
+                    modifier = Modifier.offset(x = (-12).dp), prominent = true, enabled = !library.isScanning,
+                )
+            }
         }
-        if (library.offersSignIn(console)) SignInOffer(onSignIn = onSignIn, onDismiss = { library.dismissSignInOffer() })
     }
 }
 
@@ -348,10 +386,11 @@ private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSettin
 @Composable
 private fun SignInOffer(onSignIn: () -> Unit, onDismiss: () -> Unit) {
     Column(Modifier.padding(top = 12.dp).widthIn(max = 420.dp)) {
-        Text(SIGN_IN_OFFER, style = Type.body, color = Tone.secondary)
-        // The quiet buttons carry their own padding; pulled left so the first word lines up with the text.
+        Text(SIGN_IN_OFFER, style = Type.callout, color = Tone.secondary)
+        // The quiet buttons carry their own padding (which is also the gap above them); pulled
+        // left so the first word lines up with the text.
         Row(Modifier.offset(x = (-12).dp)) {
-            QuietButton("Sign In…", onSignIn)
+            QuietButton("Sign In…", onSignIn, prominent = true)
             QuietButton("Not Now", onDismiss)
         }
     }
@@ -416,15 +455,26 @@ private fun playOverInternet(context: Context, c: Console) {
 
 /** Icon on the headline's line, headline over one quiet line: the Mac's two rows. */
 @Composable
-private fun InfoRow(icon: @Composable () -> Unit, headline: String, detail: String?, dim: Boolean, detailColor: Color = Tone.secondary) {
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.width(28.dp).padding(top = 0.dp), contentAlignment = Alignment.Center) { icon() }
-        Column {
+private fun InfoRow(icon: @Composable () -> Unit, headline: String, dim: Boolean, detail: @Composable () -> Unit) {
+    // One element for a screen reader, as on Apple: the headline, then what it means.
+    Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        // As tall as the headline's line (at the system's font size), so the icon sits on it
+        // with one line under it or two.
+        Box(Modifier.size(28.dp, lineHeight(Type.headline)), contentAlignment = Alignment.Center) { icon() }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(headline, style = Type.headline, color = if (dim) Tone.secondary else Tone.primary)
-            detail?.let { Text(it, style = Type.body, color = detailColor) }
+            detail()
         }
     }
 }
+
+/** One line of [style] in dp, which grows with the system's font size. */
+@Composable
+private fun lineHeight(style: TextStyle) = with(LocalDensity.current) { style.lineHeight.toDp() }
+
+@Composable
+private fun InfoRow(icon: @Composable () -> Unit, headline: String, detail: String?, dim: Boolean) =
+    InfoRow(icon, headline, dim) { detail?.let { Text(it, style = Type.body, color = Tone.secondary) } }
 
 @Composable
 private fun ConnectionRow(console: Console) {
@@ -504,18 +554,92 @@ private fun rememberPad(): Pad? {
 @Composable
 private fun ControllerRow() {
     val pad = rememberPad()
-    val (detail, color) = when {
-        pad == null -> "Or use the controls on screen." to Tone.secondary
-        pad.charging -> "Charging" to Tone.secondary
-        pad.battery == null -> "Ready" to Tone.secondary
-        pad.battery < 0.2f -> "Battery low" to Tone.amber
-        else -> "Battery ${(pad.battery * 100).toInt()}%" to Tone.secondary
-    }
+    val tv = LocalContext.current.isTv
     InfoRow(
         icon = { PadGlyph(if (pad == null) Tone.secondary else Tone.primary, filled = pad != null) },
         headline = pad?.name ?: "No controller",
-        detail = detail, dim = pad == null, detailColor = color,
-    )
+        dim = pad == null,
+    ) {
+        val level = pad?.battery
+        when {
+            // A phone has the controls on screen to fall back on; a TV has nothing else.
+            pad == null -> Text(if (tv) "Turn it on before you play." else "Or use the controls on screen.", style = Type.body, color = Tone.secondary)
+            level != null -> Battery(level, pad.charging)
+            else -> Text(if (pad.charging) "Charging" else "Ready", style = Type.body, color = Tone.secondary)
+        }
+    }
+}
+
+/**
+ * The system's own way of saying it: the battery glyph beside the figure, and only the glyph
+ * turns red when the pad needs charging or new batteries.
+ */
+@Composable
+private fun Battery(level: Float, charging: Boolean) {
+    val percent = (level * 100).roundToInt()
+    // Judged on the whole percent shown, so "20%" is never low.
+    val low = !charging && percent < 20
+    val state = if (charging) "Charging" else if (low) "Low battery" else null
+    Row(
+        Modifier.clearAndSetSemantics { contentDescription = state?.let { "$it, $percent%" } ?: "Battery $percent%" },
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BatteryGlyph(level, charging, if (low) Tone.danger else Tone.secondary)
+        Text(
+            state?.let { "$it · $percent%" } ?: "$percent%",
+            style = Type.body.copy(fontFeatureSettings = "tnum"), color = Tone.secondary,
+        )
+    }
+}
+
+/**
+ * A battery on its side, filled in quarters as SF Symbols' `battery.25percent` and its kin, on
+ * the other glyphs' stroke. Charging shows it full with a bolt cut through it.
+ */
+@Composable
+private fun BatteryGlyph(level: Float, charging: Boolean, color: Color) {
+    Canvas(Modifier.size(26.dp, 13.dp)) {
+        val line = size.height * 0.10f
+        val nub = size.width * 0.07f
+        val body = Size(size.width - nub - line, size.height - line)
+        val corner = CornerRadius(size.height * 0.26f)
+        drawRoundRect(color.copy(alpha = color.alpha * 0.55f), Offset(line / 2, line / 2), body, corner, style = Stroke(line))
+        drawRoundRect(
+            color.copy(alpha = color.alpha * 0.55f),
+            Offset(size.width - nub, size.height * 0.33f), Size(nub * 0.7f, size.height * 0.34f), CornerRadius(nub * 0.35f),
+        )
+        val quarters = when {
+            charging -> 4
+            level < 0.13f -> 0
+            level < 0.38f -> 1
+            level < 0.63f -> 2
+            level < 0.88f -> 3
+            else -> 4
+        }
+        val inset = line * 2
+        val full = body.width - inset * 2 + line
+        if (quarters > 0) {
+            drawRoundRect(
+                color, Offset(inset, inset), Size(full * quarters / 4f, size.height - inset * 2),
+                CornerRadius(size.height * 0.12f),
+            )
+        }
+        if (charging) {
+            // Cut out of the fill in the page's own dark, so it reads over any backdrop tone.
+            val cx = (body.width + line) / 2
+            val h = size.height
+            drawPath(Path().apply {
+                moveTo(cx + h * 0.10f, h * 0.14f)
+                lineTo(cx - h * 0.26f, h * 0.56f)
+                lineTo(cx - h * 0.02f, h * 0.56f)
+                lineTo(cx - h * 0.10f, h * 0.86f)
+                lineTo(cx + h * 0.26f, h * 0.44f)
+                lineTo(cx + h * 0.02f, h * 0.44f)
+                close()
+            }, Tone.ink)
+        }
+    }
 }
 
 /**
@@ -524,16 +648,18 @@ private fun ControllerRow() {
  * stays put while the words change.
  */
 @Composable
-private fun Finding(library: Library, onAdd: () -> Unit) {
+private fun Finding(library: Library, onAdd: () -> Unit, onSignIn: () -> Unit) {
+    // Without a sign-in there is one more thing to try: the account can reach a console that
+    // isn't on this network.
+    val signedOut = library.account == PsnAccount.SignedOut
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val tv = context.isTv
     val steps = remember(context) {
         listOf(
-            ScreenStep("Turn your PlayStation on, or leave it in rest mode.") { PowerGlyph(Tone.secondary) },
+            ScreenStep("Turn your PlayStation on, or leave it asleep (rest mode).") { PowerGlyph(Tone.secondary) },
             ScreenStep("On your PS5, turn on Enable Remote Play in Settings ›\u00A0System ›\u00A0Remote Play.") { GearGlyph(Tone.secondary) },
             ScreenStep("Keep it on the same network as ${context.thisDevice}.") { WifiGlyph(3, Tone.secondary) },
-            ScreenStep(SIGN_IN_OFFER) { GlobeGlyph(Tone.secondary) },
         )
     }
     val searchAgain = "Search Again" to { scope.launch { library.scan() }; Unit }
@@ -552,7 +678,7 @@ private fun Finding(library: Library, onAdd: () -> Unit) {
             else "This phone isn’t on Wi-Fi, so it can’t reach your PlayStation. Join the same Wi-Fi as your PlayStation.",
             primary = (if (tv) "Open Network Settings" else "Open Wi-Fi Settings") to { openNetworkSettings(context) },
             // A console on a VPN or another subnet can still be reached by its address.
-            secondary = "Add by IP Address…" to onAdd,
+            secondary = "Add PlayStation…" to onAdd,
         )
         !library.hasScanned -> MessageScreen(
             mood = Mood.Standby, key = "finding",
@@ -564,9 +690,10 @@ private fun Finding(library: Library, onAdd: () -> Unit) {
             title = "No PlayStation found yet",
             progress = "Still looking…",
             message = library.problem,
-            steps = steps,
+            steps = if (signedOut) steps + ScreenStep(SIGN_IN_OFFER) { GlobeGlyph(Tone.secondary) } else steps,
             primary = searchAgain,
-            secondary = "Add by IP Address…" to onAdd,
+            secondary = "Add PlayStation…" to onAdd,
+            tertiary = if (signedOut) "Sign In…" to onSignIn else null,
         )
     }
 }
@@ -598,6 +725,8 @@ fun MessageScreen(
     key: String = "message",
     progress: String? = null,
     steps: List<ScreenStep> = emptyList(),
+    /** One more quiet way out, for the rare screen with three. */
+    tertiary: Pair<String, () -> Unit>? = null,
 ) {
     Backdrop(mood, key, quiet = true) {
         Column(
@@ -612,7 +741,7 @@ fun MessageScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CircularProgressIndicator(Modifier.size(16.dp), color = Tone.secondary, strokeWidth = 2.dp)
+                    Spinner()
                     Text(it, style = Type.body, color = Tone.secondary)
                 }
             }
@@ -630,7 +759,7 @@ fun MessageScreen(
                     for (step in steps) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             // As tall as the text's first line, so the glyph sits on it beside one line or two.
-                            Box(Modifier.size(24.dp, 22.dp), contentAlignment = Alignment.Center) { step.glyph() }
+                            Box(Modifier.size(24.dp, lineHeight(Type.body)), contentAlignment = Alignment.Center) { step.glyph() }
                             Text(step.text, style = Type.body, color = Tone.primary)
                         }
                     }
@@ -638,11 +767,15 @@ fun MessageScreen(
             }
             primary?.let { (title, run) ->
                 Column(
-                    Modifier.padding(top = 32.dp).width(280.dp),
+                    // Apple's 280, wider only when a label at a large font size needs it.
+                    Modifier.padding(top = 32.dp).widthIn(min = 280.dp).width(IntrinsicSize.Max),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    PrimaryButton(title, run, modifier = Modifier.fillMaxWidth().primaryFocus())
-                    secondary?.let { (t, run) -> GlassButton(t, run, modifier = Modifier.fillMaxWidth().height(56.dp)) }
+                    // Equal width and height: the primary on top in white, the others the same
+                    // shape in plain glass, so they read as one set with an order.
+                    PrimaryButton(title, run, modifier = Modifier.fillMaxWidth().primaryFocus(), size = ControlSize.Large)
+                    secondary?.let { (t, run) -> GlassButton(t, run, modifier = Modifier.fillMaxWidth()) }
+                    tertiary?.let { (t, run) -> GlassButton(t, run, modifier = Modifier.fillMaxWidth()) }
                 }
             }
         }
@@ -653,9 +786,12 @@ fun MessageScreen(
 @Composable
 private fun AddConsoleSheet(library: Library, close: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var address by remember { mutableStateOf("") }
+    val typed = rememberTextFieldState()
+    val address = typed.text.toString()
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    // Typing again takes the last answer away.
+    LaunchedEffect(address) { failed = false }
     val valid = Regex("""^\d{1,3}(\.\d{1,3}){3}$""").matches(address.trim())
     val submit = {
         busy = true
@@ -667,37 +803,53 @@ private fun AddConsoleSheet(library: Library, close: () -> Unit) {
         }
         Unit
     }
+    // The Mac's form sheet: title, instructions, one field, a status line, Cancel beside the action.
+    // An address is longer than a code, so it is set a size down and unspaced.
+    val field = Type.code.copy(fontSize = 28.sp, lineHeight = 34.sp, letterSpacing = 0.sp, textAlign = TextAlign.Center, color = Tone.primary)
     Sheet(onDismissRequest = close) {
-        Column(Modifier.padding(horizontal = Layout.gutter).padding(bottom = 28.dp).imePadding()) {
-            Text("Add Console", style = Type.screen.copy(fontSize = 26.sp))
+        Column(Modifier.padding(horizontal = Layout.sheet).padding(bottom = Layout.sheet).imePadding()) {
+            Text("Add PlayStation", style = Type.title2)
             Text(
-                "Type the address shown on your PlayStation under Settings ›\u00A0Network ›\u00A0Connection Status.",
+                "Type its IP address. On the PlayStation, it’s under Settings ›\u00A0Network ›\u00A0Connection Status.",
                 style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 6.dp),
             )
-            OutlinedTextField(
-                value = address,
-                onValueChange = { v -> address = v.filter { it.isDigit() || it == '.' }.take(15); failed = false },
-                placeholder = { Text("192.168.1.20") },
-                singleLine = true,
-                isError = failed,
-                supportingText = if (failed) ({ Text("No PlayStation answered at that address.") }) else null,
+            BasicTextField(
+                state = typed,
+                // Digits and dots only; some decimal pads type a comma for the dot.
+                inputTransformation = {
+                    val kept = asCharSequence().toString().replace(',', '.').filter { it.isDigit() || it == '.' }.take(15)
+                    if (kept != asCharSequence().toString()) replace(0, length, kept)
+                },
+                // Read-only rather than disabled while it looks, so the keyboard and the ring stay.
+                readOnly = busy,
+                lineLimits = TextFieldLineLimits.SingleLine,
+                textStyle = field,
+                cursorBrush = SolidColor(Tone.primary),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Tone.primary.copy(alpha = 0.6f),
-                    unfocusedBorderColor = Tone.primary.copy(alpha = 0.18f),
-                    cursorColor = Tone.primary,
-                ),
-                modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
+                onKeyboardAction = { if (valid && !busy) submit() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 20.dp)
+                    .field()
+                    .padding(vertical = 12.dp)
+                    .semantics { contentDescription = "IP address" },
+                decorator = { inner ->
+                    Box(contentAlignment = Alignment.Center) {
+                        if (address.isEmpty()) Text("192.168.1.30", style = field, color = Tone.faint)
+                        inner()
+                    }
+                },
             )
-            Row(
-                Modifier.fillMaxWidth().padding(top = 18.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                QuietButton("Cancel", close)
-                Spacer(Modifier.width(8.dp))
-                PrimaryButton(if (busy) "Looking…" else "Add", submit, enabled = valid && !busy)
+            FormStatus(
+                when {
+                    failed -> "No PlayStation answered at that address."
+                    busy -> "Looking for it…"
+                    else -> null
+                },
+                error = failed,
+            )
+            FormActions(onCancel = close) {
+                PrimaryButton("Add", submit, enabled = valid, size = ControlSize.Large, busy = busy)
             }
         }
     }

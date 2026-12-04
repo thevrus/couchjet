@@ -1,42 +1,46 @@
 package dev.couchjet.android
 
-import androidx.compose.foundation.focusGroup
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -44,46 +48,68 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Rows sit 12 dp in from the sheet's edge with round ends, like Material's drawer items. */
-internal val RowShape = RoundedCornerShape(28.dp)
-internal val RowInset = 12.dp
-/** PlayStation blue lifted enough to read as small text on the sheet (the stock blue is 3.9:1). */
-internal val HeaderBlue = Color(0xFF66B2FF)
+/**
+ * Apple's grouped form: rows gathered on one surface a step lighter than the sheet, with a
+ * line between rows that starts where the text does. The surface has no outline of its own.
+ */
+private val GroupShape = RoundedCornerShape(Corner.group)
+/** How far a group sits in from the drawer's edges, and a row's words from the group's. */
+internal val GroupInset = 16.dp
+internal val RowPad = 16.dp
 
 /**
- * Settings as Material's modal navigation drawer over Home. Opened by the gear or Options;
- * closed by Back (with the predictive peek), a tap on the scrim, a swipe, or Options again.
+ * Settings as Material's modal navigation drawer over Home, where Apple has a sheet. Inside, it
+ * is the narrow iPad sheet: the list of pages first, and a page in its place when one is picked.
+ * Opened by the gear or Options; closed by Back (with the predictive peek), a tap on the scrim,
+ * a swipe, or Options again.
  * [byController] is true when Options opened it, so the ring starts inside.
  * No edge swipe opens it: the system Back gesture and the console row own that edge.
  */
 @Composable
 fun SettingsDrawer(state: DrawerState, byController: Boolean, content: @Composable () -> Unit) {
     val open = state.targetValue == DrawerValue.Open || !state.isClosed
-    // Blue for the switches, radios, slider and picked segment; everything else is the app theme.
+    // PlayStation blue for the switches and the slider; everything else is the app theme.
     val colors = MaterialTheme.colorScheme.copy(
         primary = Tone.blue,
         onPrimary = Color.White,
@@ -116,159 +142,259 @@ fun SettingsDrawer(state: DrawerState, byController: Boolean, content: @Composab
     }
 }
 
-/** Account, Picture, Controllers and Sound, in the Apple app's order. Each change is saved at once. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** The pages of Settings, in the Apple app's order and under its names. */
+private enum class Page(val title: String) {
+    Account("PlayStation Network"),
+    Picture("Picture"),
+    Controller("Controller"),
+    Buttons("Buttons"),
+    Sound("Sound"),
+    Updates("Software Update"),
+    Privacy("Privacy"),
+    Help("Help"),
+    Licenses("Licenses"),
+}
+
+/** The list of pages, or the page picked from it. Each change is saved at once. */
 @Composable
 private fun SettingsContent(byController: Boolean) {
-    var showLicenses by remember { mutableStateOf(false) }
-    if (showLicenses) {
-        LicensesContent(onBack = { showLicenses = false })
-        return
+    var page by remember { mutableStateOf<Page?>(null) }
+    // The page last open: the ring goes back to its row.
+    var recent by remember { mutableStateOf<Page?>(null) }
+    val back = { page = null }
+    val rise = risePx()
+    AnimatedContent(
+        targetState = page,
+        transitionSpec = { Motion.riseIn(rise) },
+        label = "settings page",
+    ) { shown ->
+        when (shown) {
+            null -> PageList(byController, recent) {
+                recent = it
+                page = it
+            }
+            Page.Account -> AccountPage(back)
+            Page.Picture -> PicturePage(back)
+            Page.Controller -> ControllerPage(back)
+            Page.Buttons -> ButtonsContent(back)
+            Page.Sound -> SoundPage(back)
+            Page.Updates -> UpdatesPage(back)
+            Page.Privacy -> PrivacyPage(back)
+            Page.Help -> HelpPage(back)
+            Page.Licenses -> LicensesContent(back)
+        }
     }
-    var showButtons by remember { mutableStateOf(false) }
-    if (showButtons) {
-        ButtonsContent(onBack = { showButtons = false })
-        return
-    }
-    val context = LocalContext.current
-    val settings = remember { AppSettings.of(context) }
-    // Only a visual context has a display (this one always is): otherwise there is no HDR to offer.
-    val screenHdr = remember { runCatching { context.display?.isHdr == true }.getOrDefault(false) }
-    var signedIn by remember { mutableStateOf(!Pairing.accountId(context).isNullOrBlank()) }
-    // Read again after a sign-in from here.
-    val onlineId = remember(signedIn) { Pairing.onlineId(context) }
-    var signingIn by remember { mutableStateOf(false) }
+}
 
-    var quality by remember { mutableStateOf(settings.quality) }
-    var frameRate by remember { mutableIntStateOf(settings.frameRate) }
-    var hdr by remember { mutableStateOf(settings.hdr) }
-    var smoother by remember { mutableStateOf(settings.smootherMotion) }
-    var haptics by remember { mutableStateOf(settings.haptics) }
-    var touch by remember { mutableStateOf(settings.touchControls) }
-    var glyphs by remember { mutableStateOf(settings.glyphs) }
-    var muted by remember { mutableStateOf(settings.muted) }
-    var updateMode by remember { mutableStateOf(settings.updateMode) }
-    var countInstall by remember { mutableStateOf(settings.countInstall) }
-    val volume = remember { SliderState(settings.volume) }
-    // With a controller, start on the first choice so the ring is inside the drawer. Options is
-    // taken before Compose sees it, so [byController] says a controller opened it.
-    val first = remember { FocusRequester() }
+/** The account on top, the categories, then the pages about the app itself: Apple's sidebar. */
+@Composable
+private fun PageList(byController: Boolean, recent: Page?, open: (Page) -> Unit) {
+    val context = LocalContext.current
+    val signedIn = remember { !Pairing.accountId(context).isNullOrBlank() }
+    val onlineId = remember { Pairing.onlineId(context) }
+    // With a controller the ring starts inside the drawer: on the row last opened, or the account.
+    // Options is taken before Compose sees it, so [byController] says a controller opened it.
+    val start = remember { FocusRequester() }
     val inputMode = LocalInputModeManager.current
-    LaunchedEffect(Unit) { if (byController || inputMode.inputMode == InputMode.Keyboard) runCatching { first.requestFocus() } }
+    LaunchedEffect(Unit) { if (byController || inputMode.inputMode == InputMode.Keyboard) runCatching { start.requestFocus() } }
+    fun at(item: Page) = if (item == (recent ?: Page.Account)) Modifier.focusRequester(start) else Modifier
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         Text(
             "Settings",
-            style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 24.dp, bottom = 8.dp).semantics { heading() },
+            style = Type.screen,
+            modifier = Modifier.padding(start = GroupInset + 4.dp, end = GroupInset, top = 24.dp).semantics { heading() },
         )
+        FormSection {
+            FormRow(
+                if (signedIn) onlineId ?: "PlayStation Network" else "Sign In",
+                at(Page.Account).clickable(role = Role.Button) { open(Page.Account) },
+                note = if (signedIn) (if (onlineId == null) "Signed in" else "PlayStation Network") else "with PlayStation Network",
+                titleStyle = Type.headline,
+                trailing = { ChevronForward() },
+            )
+        }
+        FormSection {
+            for (item in listOf(Page.Picture, Page.Controller, Page.Buttons, Page.Sound, Page.Privacy)) PageRow(item, at(item), open)
+        }
+        FormSection {
+            for (item in listOf(Page.Updates, Page.Help, Page.Licenses)) PageRow(item, at(item), open)
+        }
+    }
+}
 
-        Section("Account", first = true) {
-            if (signedIn) {
-                // Signed in, but the sign-in itself is gone (key lost, ran out, an older build):
-                // pairing still knows the account, play over the internet needs a new sign-in.
-                val kept = remember(signedIn, signingIn) { KeystoreTokenStore(context).isKept() }
-                Item(onlineId ?: "Signed in", trailing = { Row {
+@Composable
+private fun PageRow(item: Page, modifier: Modifier, open: (Page) -> Unit) {
+    FormRow(item.title, modifier.clickable(role = Role.Button) { open(item) }, trailing = { ChevronForward() })
+}
+
+/** The PlayStation Network sign-in. */
+@Composable
+private fun AccountPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    var signedIn by remember { mutableStateOf(!Pairing.accountId(context).isNullOrBlank()) }
+    // Read again after a sign-in from here.
+    val onlineId = remember(signedIn) { Pairing.onlineId(context) }
+    var signingIn by remember { mutableStateOf(false) }
+    // Signed in, but the sign-in itself is gone (key lost, ran out, an older build): pairing
+    // still knows the account, play over the internet needs a new sign-in.
+    val kept = remember(signedIn, signingIn) { KeystoreTokenStore(context).isKept() }
+    // The focused button goes away on a sign-in or a sign-out; the ring finds the new one.
+    SettingsPage(Page.Account.title, onBack, refocus = signedIn) { first ->
+        FormSection {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = RowPad, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    if (signedIn) onlineId ?: "PlayStation Network" else "PlayStation Network",
+                    style = Type.title2, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (signedIn) "Signed in to PlayStation Network. Couchjet uses your account to set up a PlayStation on ${context.thisDevice}."
+                    else "Sign in to set up a PlayStation on ${context.thisDevice}. Your password goes to Sony, not to Couchjet.",
+                    style = Type.body, color = Tone.secondary, textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                if (!signedIn) {
+                    PrimaryButton(
+                        "Sign In…", { signingIn = true },
+                        Modifier.padding(top = 14.dp).focusRequester(first), size = ControlSize.Large,
+                    )
+                } else {
                     if (!kept) {
-                        TextButton(onClick = { signingIn = true }, modifier = Modifier.focusRing(CircleShape)) {
-                            Text("Sign in again", color = Tone.primary)
-                        }
+                        Text(
+                            "Sign in again to play over the internet.",
+                            style = Type.callout, color = Tone.secondary, textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                        GlassButton("Sign In Again…", { signingIn = true }, Modifier.padding(top = 10.dp).focusRequester(first))
                     }
-                    TextButton(
+                    // Consoles already set up keep working; only play over the internet stops.
+                    GlassButton(
+                        "Sign Out",
                         onClick = {
                             Pairing.signOut(context)
                             signedIn = false
-                            // The focused button is gone; keep a controller user in the drawer.
-                            runCatching { first.requestFocus() }
                         },
-                        modifier = Modifier.focusRing(CircleShape),
-                    ) { Text("Sign out", color = Tone.danger) }
-                } })
-            } else {
-                // Signing in here lets the account's consoles play over the internet.
-                Item("Not signed in", dim = true, trailing = {
-                    TextButton(onClick = { signingIn = true }, modifier = Modifier.focusRing(CircleShape)) {
-                        Text("Sign in", color = Tone.primary)
-                    }
-                })
+                        modifier = Modifier.padding(top = 14.dp).then(if (kept) Modifier.focusRequester(first) else Modifier),
+                        color = Tone.danger,
+                    )
+                }
             }
         }
-        if (signingIn) {
-            SignInDialog(
-                onSignedIn = {
-                    signingIn = false
-                    signedIn = true
-                },
-                close = { signingIn = false },
-            )
-        }
+    }
+    if (signingIn) {
+        SignInDialog(
+            onSignedIn = {
+                signingIn = false
+                signedIn = true
+            },
+            close = { signingIn = false },
+        )
+    }
+}
 
-        Section("Picture", Modifier.selectableGroup()) {
-            Quality.entries.forEachIndexed { i, q ->
-                RadioItem(
-                    q.title,
-                    quality == q,
-                    if (i == 0) Modifier.focusRequester(first) else Modifier,
-                    supporting = if (q == Quality.Auto) "Matches the picture to your screen" else null,
-                ) {
-                    quality = q
-                    settings.quality = q
-                }
+@Composable
+private fun PicturePage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val settings = remember { AppSettings.of(context) }
+    // Only a visual context has a display (this one always is): otherwise there is no HDR to offer.
+    val screenHdr = remember { runCatching { context.display?.isHdr == true }.getOrDefault(false) }
+    var quality by remember { mutableStateOf(settings.quality) }
+    var frameRate by remember { mutableIntStateOf(settings.frameRate) }
+    var hdr by remember { mutableStateOf(settings.hdr) }
+    var smoother by remember { mutableStateOf(settings.smootherMotion) }
+    SettingsPage(Page.Picture.title, onBack) { first ->
+        FormSection {
+            PickerRow(
+                "Picture", Quality.entries, quality, { it.title }, Modifier.focusRequester(first),
+                // The chosen setting's use, upside and cost.
+                note = when (quality) {
+                    Quality.Auto -> "Picks what looks best on your screen. Good for most people."
+                    Quality.Sharp -> "The clearest picture. Needs strong Wi-Fi, or it may freeze or stutter."
+                    Quality.Balanced -> "Almost as clear, and more steady on ordinary Wi-Fi."
+                    Quality.Light -> "Blurrier, but keeps playing when Wi-Fi is weak or busy."
+                },
+            ) {
+                quality = it
+                settings.quality = it
             }
-            Item("Frame rate", supporting = "60 looks smoother. Applies next time you play.", below = {
-                Choices(listOf(60, 30), frameRate, { "$it fps" }) {
-                    frameRate = it
-                    settings.frameRate = it
-                }
-            })
+            PickerRow(
+                "Frame rate", listOf(60, 30), frameRate, { "$it fps" },
+                note = "60 looks smoother. Changes apply the next time you play.",
+            ) {
+                frameRate = it
+                settings.frameRate = it
+            }
+        }
+        FormSection {
             if (screenHdr) {
-                Toggle("Brighter colors (HDR)", hdr) {
+                ToggleRow("Brighter colors (HDR)", hdr, note = "Brighter highlights and richer color on an HDR screen.") {
                     hdr = it
                     settings.hdr = it
                 }
             }
-            Toggle("Smoother motion", smoother, supporting = "Turns 30 fps games into 60. Adds a short delay to what you press. Applies next time you play.") {
+            ToggleRow(
+                "Smoother motion", smoother,
+                note = "Turns 30 fps games into 60. Adds a short delay to what you press. Changes apply the next time you play.",
+            ) {
                 smoother = it
                 settings.smootherMotion = it
             }
         }
+    }
+}
 
-        Section("Controllers") {
-            Toggle("Vibration", haptics) {
+@Composable
+private fun ControllerPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val settings = remember { AppSettings.of(context) }
+    var haptics by remember { mutableStateOf(settings.haptics) }
+    var touch by remember { mutableStateOf(settings.touchControls) }
+    var glyphs by remember { mutableStateOf(settings.glyphs) }
+    SettingsPage(Page.Controller.title, onBack) { first ->
+        FormSection {
+            ToggleRow("Vibration", haptics, Modifier.focusRequester(first), note = "Feel hits, engines and footsteps in your hands.") {
                 haptics = it
                 settings.haptics = it
             }
-            Item(
-                "Buttons",
-                Modifier.clickable(role = Role.Button) { showButtons = true },
-                ring = true,
-                supporting = "Choose what each controller button does in a game",
-            )
-            // A TV has no touchscreen to put controls on.
-            if (!context.isTv) {
-                Toggle("On-screen controls", touch, supporting = "Shown when no controller is connected") {
+        }
+        // A TV has no touchscreen to put controls on.
+        if (!context.isTv) {
+            FormSection {
+                ToggleRow("On-screen controls", touch, note = "Play by touch when no controller is connected.") {
                     touch = it
                     settings.touchControls = it
                 }
                 if (touch) {
-                    Item("Button symbols", below = {
-                        Choices(Glyphs.entries, glyphs, { it.name }) {
-                            glyphs = it
-                            settings.glyphs = it
-                        }
-                    })
+                    PickerRow("Button symbols", Glyphs.entries, glyphs, { it.name }) {
+                        glyphs = it
+                        settings.glyphs = it
+                    }
                 }
             }
         }
+    }
+}
 
-        Section("Sound") {
-            Item("Volume", dim = muted, below = {
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SoundPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val settings = remember { AppSettings.of(context) }
+    var muted by remember { mutableStateOf(settings.muted) }
+    val volume = remember { SliderState(settings.volume) }
+    SettingsPage(Page.Sound.title, onBack) { first ->
+        FormSection {
+            FormRow("Game volume", dim = muted, below = {
                 Slider(
                     volume,
                     { volume.value = it },
                     onValueChangeFinished = { settings.volume = volume.value },
                     enabled = !muted,
-                    modifier = Modifier.fillMaxWidth().focusRing(CircleShape)
+                    // Muted, the slider can't take the ring: it starts on Mute instead.
+                    modifier = Modifier.fillMaxWidth().then(if (muted) Modifier else Modifier.focusRequester(first))
                         // The stock step is 1% a press; a controller user wants 5%.
                         .onPreviewKeyEvent { e ->
                             val step = when (e.key) {
@@ -285,169 +411,374 @@ private fun SettingsContent(byController: Boolean) {
                         .semantics { contentDescription = "Game volume" },
                 )
             })
-            Toggle("Mute game sound", muted, supporting = "Silences the game on ${context.thisDevice} only") {
+            ToggleRow(
+                "Mute game sound", muted, if (muted) Modifier.focusRequester(first) else Modifier,
+                note = "Silences the game on ${context.thisDevice} only.",
+            ) {
                 muted = it
                 settings.muted = it
             }
         }
+    }
+}
 
+/** Settings › Software Update: the version, then how updates arrive and whether one is waiting. */
+@Composable
+private fun UpdatesPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val settings = remember { AppSettings.of(context) }
+    var updateMode by remember { mutableStateOf(settings.updateMode) }
+    SettingsPage(Page.Updates.title, onBack) { first ->
+        FormSection {
+            FormRow("Couchjet", ring = false, trailing = { Text(BuildConfig.VERSION_NAME, style = Type.body, color = Tone.secondary) })
+        }
         if (Updates.enabled) {
-            Section("Updates") {
+            FormSection {
                 val update by Updates.state.collectAsState()
-                Item("Install updates", supporting = "Automatically installs when you leave Couchjet, never during a game.", below = {
-                    Choices(UpdateMode.entries, updateMode, { it.title }) {
-                        updateMode = it
-                        settings.updateMode = it
-                    }
-                })
+                PickerRow(
+                    "Install updates", UpdateMode.entries, updateMode, { it.title }, Modifier.focusRequester(first),
+                    note = "Automatically installs when you leave Couchjet, never during a game.",
+                ) {
+                    updateMode = it
+                    settings.updateMode = it
+                }
                 val ready = update.canAccept
-                val busy = update.busy
-                Item(
-                    update.summary(),
-                    supporting = if (ready) "Update now" else if (busy) null else "Check now",
-                    trailing = {
-                        if (!busy) TextButton(
-                            onClick = { if (ready) Updates.accept(context) else Updates.checkNow(context) },
-                            modifier = Modifier.focusRing(CircleShape),
-                        ) { Text(if (ready) "Update" else "Check") }
-                    },
-                )
+                if (update.busy) {
+                    // Under way: nothing to press until it is done.
+                    FormRow(update.summary(), ring = false)
+                } else {
+                    ActionRow(update.summary(), if (ready) "Update" else "Check Now") {
+                        if (ready) Updates.accept(context) else Updates.checkNow(context)
+                    }
+                }
+            }
+        } else {
+            FormSection {
+                FormRow("This copy of Couchjet was built from source, so it doesn’t check for updates.", ring = false, dim = true)
             }
         }
+    }
+}
 
-        Section("Privacy") {
-            Toggle(
-                "Count this install",
-                countInstall,
-                supporting = "Once a day, sends the app version and whether this is a phone or a TV. No account, no device ID, nothing about your consoles.",
+@Composable
+private fun PrivacyPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val settings = remember { AppSettings.of(context) }
+    var countInstall by remember { mutableStateOf(settings.countInstall) }
+    SettingsPage(Page.Privacy.title, onBack) { first ->
+        FormSection {
+            ToggleRow(
+                "Count this install", countInstall, Modifier.focusRequester(first),
+                note = "Once a day, sends the app version and whether this is a phone or a TV. No account, no device ID, nothing about your consoles.",
             ) {
                 countInstall = it
                 settings.countInstall = it
             }
         }
+    }
+}
 
-        Section("Help") {
-            var copied by remember { mutableStateOf(false) }
-            val scope = rememberCoroutineScope()
-            LaunchedEffect(copied) {
-                if (copied) {
-                    delay(4000)
-                    copied = false
+@Composable
+private fun HelpPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(4000)
+            copied = false
+        }
+    }
+    SettingsPage(Page.Help.title, onBack) { first ->
+        FormSection {
+            ActionRow(
+                "Report a problem", "Copy Report", Modifier.focusRequester(first),
+                note = if (copied) "Copied. Paste it into your report." else
+                    "Copies the app and Android versions, ${context.thisDevice}’s model, the picture you asked for, the last minute of your last game’s log, and the last crash if Couchjet crashed in the past 30 days. Your console’s name, network addresses and keys are left out.",
+            ) {
+                scope.launch {
+                    Diagnostics.copy(context)
+                    copied = true
                 }
             }
-            Item(
-                "Report a problem",
-                Modifier.clickable(role = Role.Button) {
-                    scope.launch {
-                        Diagnostics.copy(context)
-                        copied = true
-                    }
-                },
-                ring = true,
-                supporting = if (copied) "Copied. Paste it into your report." else
-                    "Copies the app and Android versions, ${context.thisDevice}’s model, the picture you asked for, the last minute of your last game’s log, and the last crash if Couchjet crashed in the past 30 days. Your console’s name, network addresses and keys are left out.",
+        }
+    }
+}
+
+/**
+ * A page in place of the list: Back and the page's name, then its sections. Back (the button,
+ * the gesture, Circle) returns to the list. With a controller the ring starts on the control
+ * that takes [first], or on Back when the page has none; [refocus] changing puts it there again,
+ * for a page whose focused button can go away.
+ */
+@Composable
+internal fun SettingsPage(
+    title: String,
+    onBack: () -> Unit,
+    refocus: Any? = Unit,
+    content: @Composable ColumnScope.(first: FocusRequester) -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    val back = remember { FocusRequester() }
+    val first = remember { FocusRequester() }
+    val inputMode = LocalInputModeManager.current
+    LaunchedEffect(refocus) {
+        if (inputMode.inputMode == InputMode.Keyboard) {
+            // A frame later, so the control that takes [first] is on screen.
+            withFrameNanos { }
+            if (runCatching { first.requestFocus() }.isFailure) runCatching { back.requestFocus() }
+        }
+    }
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        SubpageHeader(title, back, onBack)
+        content(first)
+    }
+}
+
+/**
+ * One group of a form: an optional [header] over it and [footer] under it, both quiet, and the
+ * rows on one rounded surface between them.
+ */
+@Composable
+internal fun FormSection(header: String? = null, footer: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.padding(horizontal = GroupInset).padding(top = 20.dp)) {
+        header?.let {
+            Text(
+                it, style = Type.footnote, color = Tone.secondary,
+                modifier = Modifier.padding(start = RowPad, end = RowPad, bottom = 8.dp).semantics { heading() },
             )
         }
+        Column(
+            Modifier.fillMaxWidth().clip(GroupShape).background(Tone.fill)
+                // Every row draws the line under itself; a pixel short, the group hides its last one.
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, (placeable.height - 1.dp.roundToPx()).coerceAtLeast(0)) { placeable.place(0, 0) }
+                },
+            content = content,
+        )
+        footer?.let {
+            Text(it, style = Type.footnote, color = Tone.secondary, modifier = Modifier.padding(start = RowPad, end = RowPad, top = 8.dp))
+        }
+    }
+}
 
-        Section("About") {
-            Item(
-                "Licenses",
-                Modifier.clickable(role = Role.Button) { showLicenses = true },
-                ring = true,
-                supporting = "Open-source packages in Couchjet",
+/**
+ * One row of a form: the [title] with its quiet [note] under it, and what the row shows or
+ * switches at the [trailing] end, centred on them. [modifier] carries the row's click, so the
+ * whole width is the target. [noteBelow] runs the note the full width, under a trailing value
+ * too long to share a line with it, and [below] holds a control that needs the full width (a slider).
+ * [line] false for a row that closes a group built row by row (a lazy list), which has no
+ * [FormSection] to hide its last line.
+ */
+@Composable
+internal fun FormRow(
+    title: String,
+    modifier: Modifier = Modifier,
+    note: String? = null,
+    dim: Boolean = false,
+    ring: Boolean = true,
+    noteBelow: Boolean = false,
+    titleStyle: TextStyle = Type.body,
+    titleMaxLines: Int = Int.MAX_VALUE,
+    line: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null,
+    below: (@Composable () -> Unit)? = null,
+) {
+    Column(
+        Modifier.fillMaxWidth()
+            .then(if (ring) Modifier.rowRing() else Modifier)
+            .then(modifier)
+            .drawBehind {
+                if (!line) return@drawBehind
+                val width = 1.dp.toPx()
+                val from = RowPad.toPx()
+                drawRect(Tone.line, Offset(from, size.height - width), Size(size.width - from, width))
+            }
+            .heightIn(min = 52.dp)
+            .padding(horizontal = RowPad, vertical = 11.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    title, style = titleStyle, color = if (dim) Tone.secondary else Tone.primary,
+                    maxLines = titleMaxLines, overflow = TextOverflow.Ellipsis,
+                )
+                if (!noteBelow) note?.let { Text(it, style = Type.subheadline, color = Tone.secondary) }
+            }
+            trailing?.invoke()
+        }
+        if (noteBelow) note?.let { Text(it, style = Type.subheadline, color = Tone.secondary, modifier = Modifier.padding(top = 2.dp)) }
+        below?.invoke()
+    }
+}
+
+/**
+ * The controller's ring for a row in a group, drawn just inside the row: the group clips its
+ * rows to its own rounded shape, so a ring outside the row (as on a button) would be cut off.
+ * It follows focus anywhere in the row, so a slider's row wears it too.
+ */
+@Composable
+private fun Modifier.rowRing(): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    val keys = LocalInputModeManager.current.inputMode == InputMode.Keyboard
+    val shown by animateFloatAsState(
+        if (focused && keys) 1f else 0f,
+        // As the app's other rings: it appears at once, and only the old one fades.
+        if (focused && keys) snap() else spring(stiffness = 1400f),
+        label = "row ring",
+    )
+    return onFocusChanged { focused = it.hasFocus }.drawWithContent {
+        drawContent()
+        if (shown > 0.01f) {
+            val width = 2.5.dp.toPx()
+            val inset = 3.dp.toPx() + width / 2
+            val radius = (Corner.group.toPx() - inset).coerceAtLeast(0f)
+            drawRoundRect(
+                Tone.primary.copy(alpha = shown),
+                topLeft = Offset(inset, inset),
+                size = Size(size.width - 2 * inset, size.height - 2 * inset),
+                cornerRadius = CornerRadius(radius),
+                style = Stroke(width),
             )
         }
     }
 }
 
-/** A Material list subheader over its rows, with a divider above every section but the first. */
-@Composable
-private fun Section(title: String, modifier: Modifier = Modifier, first: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
-    if (!first) HorizontalDivider(Modifier.padding(horizontal = 28.dp, vertical = 8.dp))
-    Text(
-        title,
-        style = MaterialTheme.typography.titleSmall,
-        color = HeaderBlue,
-        modifier = Modifier.padding(start = 28.dp, end = 28.dp, top = 12.dp, bottom = 4.dp).semantics { heading() },
-    )
-    Column(modifier, content = content)
-}
-
-/** One row of a radio list: [selected] shows in its radio button, and the whole row picks it. */
-@Composable
-internal fun RadioItem(
-    title: String,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    supporting: String? = null,
-    onClick: () -> Unit,
-) = Item(
-    title,
-    modifier.selectable(selected, role = Role.RadioButton, onClick = onClick),
-    ring = true,
-    supporting = supporting,
-    leading = { RadioButton(selected = selected, onClick = null) },
-)
-
-/**
- * One Material list item. [modifier] carries the row's click, so the whole width is the target,
- * and [ring] puts the controller ring round the row;
- * [below] holds a control that needs the full width (a slider or a segmented choice).
- */
-@Composable
-internal fun Item(
-    title: String,
-    modifier: Modifier = Modifier,
-    ring: Boolean = false,
-    supporting: String? = null,
-    dim: Boolean = false,
-    leading: (@Composable () -> Unit)? = null,
-    trailing: (@Composable () -> Unit)? = null,
-    below: (@Composable () -> Unit)? = null,
-) {
-    ListItem(
-        headlineContent = { Text(title, color = if (dim) Tone.secondary else Tone.primary) },
-        modifier = Modifier.padding(horizontal = RowInset).then(if (ring) Modifier.focusRing(RowShape) else Modifier)
-            .clip(RowShape).then(modifier),
-        supportingContent = if (supporting == null && below == null) null else {
-            {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    supporting?.let { Text(it) }
-                    below?.invoke()
-                }
-            }
-        },
-        leadingContent = leading,
-        trailingContent = trailing,
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent, supportingColor = Tone.secondary),
-    )
-}
-
 /** The whole row toggles, so the target is the full width and not just the switch. */
 @Composable
-private fun Toggle(title: String, checked: Boolean, supporting: String? = null, onChange: (Boolean) -> Unit) {
-    Item(
+internal fun ToggleRow(title: String, checked: Boolean, modifier: Modifier = Modifier, note: String? = null, onChange: (Boolean) -> Unit) {
+    FormRow(
         title,
-        Modifier.toggleable(checked, role = Role.Switch, onValueChange = onChange),
-        ring = true,
-        supporting = supporting,
+        modifier.toggleable(checked, role = Role.Switch, onValueChange = onChange),
+        note = note,
         trailing = { Switch(checked = checked, onCheckedChange = null) },
     )
 }
 
-/** Two or three short choices as Material's single-choice segmented buttons. */
+/**
+ * A choice among a few, as Apple's menu picker: what is chosen shows at the row's end, and the
+ * row opens a menu of all of them with the chosen one ticked. With a controller the menu opens
+ * on that one.
+ */
 @Composable
-private fun <T> Choices(options: List<T>, selected: T, label: (T) -> String, onPick: (T) -> Unit) {
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        options.forEachIndexed { i, o ->
-            val shape = SegmentedButtonDefaults.itemShape(i, options.size)
-            SegmentedButton(
-                selected = o == selected,
-                onClick = { onPick(o) },
-                shape = shape,
-                modifier = Modifier.focusRing(shape),
-                label = { Text(label(o)) },
-            )
+internal fun <T> PickerRow(
+    title: String,
+    options: List<T>,
+    selected: T,
+    label: (T) -> String,
+    modifier: Modifier = Modifier,
+    note: String? = null,
+    onPick: (T) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    val picked = remember { FocusRequester() }
+    val inputMode = LocalInputModeManager.current
+    LaunchedEffect(open) {
+        if (open && inputMode.inputMode == InputMode.Keyboard) {
+            withFrameNanos { }
+            runCatching { picked.requestFocus() }
         }
+    }
+    FormRow(
+        title,
+        modifier.clickable(role = Role.DropdownList) { open = true },
+        note = note,
+        noteBelow = true,
+        trailing = {
+            Box {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        label(selected), style = Type.body, color = Tone.secondary,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.widthIn(max = 160.dp),
+                    )
+                    UpDownGlyph()
+                }
+                DropdownMenu(
+                    expanded = open,
+                    onDismissRequest = { open = false },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = RoundedCornerShape(Corner.menu),
+                ) {
+                    for (option in options) {
+                        DropdownMenuItem(
+                            text = { Text(label(option)) },
+                            onClick = {
+                                open = false
+                                onPick(option)
+                            },
+                            // Every item keeps the tick's room, so the names line up.
+                            leadingIcon = { if (option == selected) CheckGlyph() else Spacer(Modifier.size(16.dp)) },
+                            modifier = if (option == selected) Modifier.focusRequester(picked) else Modifier,
+                        )
+                    }
+                }
+            }
+        },
+    )
+}
+
+/**
+ * A row with one thing to do, named on a small capsule at its end as Apple's bordered button.
+ * The whole row is the target, so a finger and a remote both have more than the capsule to hit.
+ */
+@Composable
+internal fun ActionRow(
+    title: String,
+    action: String,
+    modifier: Modifier = Modifier,
+    note: String? = null,
+    onClick: () -> Unit,
+) {
+    FormRow(
+        title,
+        modifier.clickable(role = Role.Button, onClickLabel = action, onClick = onClick),
+        note = note,
+        trailing = {
+            Text(
+                action,
+                style = Type.subheadline.copy(fontWeight = FontWeight.Medium),
+                color = Tone.primary,
+                maxLines = 1,
+                modifier = Modifier.background(Tone.glass, CircleShape).padding(horizontal = 14.dp, vertical = 7.dp),
+            )
+        },
+    )
+}
+
+// Glyphs, drawn here on the stroke of the theme's own.
+
+/** A right chevron: the row opens a page. */
+@Composable
+private fun ChevronForward() = Chevron(Tone.secondary, Modifier.size(14.dp))
+
+/** Two chevrons, one up and one down: the row opens a menu of choices. */
+@Composable
+private fun UpDownGlyph() {
+    Canvas(Modifier.size(14.dp)) {
+        val w = size.width
+        drawPath(Path().apply {
+            moveTo(w * 0.26f, w * 0.38f)
+            lineTo(w * 0.5f, w * 0.14f)
+            lineTo(w * 0.74f, w * 0.38f)
+            moveTo(w * 0.26f, w * 0.62f)
+            lineTo(w * 0.5f, w * 0.86f)
+            lineTo(w * 0.74f, w * 0.62f)
+        }, Tone.secondary, style = Stroke(width = w * 0.13f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+/** A tick beside the choice in use. */
+@Composable
+private fun CheckGlyph() {
+    Canvas(Modifier.size(16.dp)) {
+        val w = size.width
+        drawPath(Path().apply {
+            moveTo(w * 0.16f, w * 0.54f)
+            lineTo(w * 0.4f, w * 0.78f)
+            lineTo(w * 0.86f, w * 0.24f)
+        }, Tone.primary, style = Stroke(width = w * 0.13f, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }

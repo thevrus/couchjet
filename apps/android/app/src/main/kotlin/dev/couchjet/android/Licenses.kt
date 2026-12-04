@@ -2,8 +2,11 @@ package dev.couchjet.android
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
@@ -11,18 +14,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -38,9 +41,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 
 /** One license text and the packages it covers. */
@@ -78,37 +79,47 @@ fun LicensesContent(onBack: () -> Unit) {
     LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
             SubpageHeader("Licenses", back, onBack)
-            Text(
-                "Couchjet is free software under the GNU AGPL 3.0. It is built with these open-source packages, each under its own license.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Tone.secondary,
-                modifier = Modifier.padding(start = 28.dp, end = 28.dp, bottom = 8.dp),
-            )
+            FormSection {
+                FormRow(
+                    "Couchjet is free software under the GNU AGPL 3.0. It is built with these open-source packages, each under its own license.",
+                    dim = true, ring = false,
+                )
+            }
         }
+        // One group, built a row at a time so a long list stays lazy: the first row rounds the
+        // group's top, the last its bottom, and the last draws no line under itself.
         itemsIndexed(entries) { index, entry ->
             val isOpen = index in open
-            ListItem(
-                headlineContent = {
-                    Text(
-                        entry.packages,
-                        color = Tone.primary,
-                        maxLines = if (isOpen) Int.MAX_VALUE else 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                supportingContent = if (!isOpen) null else {
-                    {
-                        Text(
-                            entry.text,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp),
-                            modifier = Modifier.padding(top = 8.dp),
-                        )
-                    }
-                },
-                modifier = Modifier.padding(horizontal = RowInset).focusRing(RowShape).clip(RowShape)
-                    .clickable(role = Role.Button) { if (isOpen) open.remove(index) else open.add(index) },
-                colors = ListItemDefaults.colors(containerColor = Color.Transparent, supportingColor = Tone.secondary),
-            )
+            // The disclosure mark turns down as the text opens, as a disclosure group's does.
+            val turn by animateFloatAsState(if (isOpen) 90f else 0f, Motion.swap(), label = "disclosure")
+            val top = if (index == 0) Corner.group else 0.dp
+            val bottom = if (index == entries.lastIndex) Corner.group else 0.dp
+            Box(
+                Modifier
+                    .padding(horizontal = GroupInset)
+                    .padding(top = if (index == 0) 20.dp else 0.dp)
+                    .clip(RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom))
+                    .background(Tone.fill),
+            ) {
+                FormRow(
+                    entry.packages,
+                    Modifier.clickable(role = Role.Button) { if (isOpen) open.remove(index) else open.add(index) },
+                    titleMaxLines = if (isOpen) Int.MAX_VALUE else 3,
+                    line = index != entries.lastIndex,
+                    trailing = { Chevron(Tone.secondary, Modifier.size(14.dp).rotate(turn)) },
+                    below = if (!isOpen) null else {
+                        {
+                            // A license is set as its file is: fixed width, at caption size.
+                            Text(
+                                entry.text,
+                                style = Type.caption.copy(fontFamily = FontFamily.Monospace),
+                                color = Tone.secondary,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                            )
+                        }
+                    },
+                )
+            }
         }
     }
 }
@@ -123,7 +134,7 @@ internal fun SubpageHeader(title: String, back: FocusRequester, onBack: () -> Un
         ) { ChevronBack(Tone.primary) }
         Text(
             title,
-            style = MaterialTheme.typography.headlineSmall,
+            style = Type.title2,
             modifier = Modifier.padding(start = 4.dp).semantics { heading() },
         )
     }
@@ -131,13 +142,17 @@ internal fun SubpageHeader(title: String, back: FocusRequester, onBack: () -> Un
 
 /** A left chevron for the Back button. */
 @Composable
-private fun ChevronBack(color: Color) {
-    Canvas(Modifier.size(18.dp)) {
+private fun ChevronBack(color: Color) = Chevron(color, Modifier.size(18.dp).rotate(180f))
+
+/** A chevron pointing right, on the stroke of the app's other line glyphs. */
+@Composable
+internal fun Chevron(color: Color, modifier: Modifier) {
+    Canvas(modifier) {
         val w = size.width
         drawPath(Path().apply {
-            moveTo(w * 0.64f, w * 0.14f)
-            lineTo(w * 0.3f, w * 0.5f)
-            lineTo(w * 0.64f, w * 0.86f)
+            moveTo(w * 0.36f, w * 0.14f)
+            lineTo(w * 0.7f, w * 0.5f)
+            lineTo(w * 0.36f, w * 0.86f)
         }, color, style = Stroke(width = w * 0.13f, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }

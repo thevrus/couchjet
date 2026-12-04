@@ -1,5 +1,9 @@
 package dev.couchjet.android
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.foundation.text.BasicTextField
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -12,17 +16,17 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -34,12 +38,9 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.insert
 import androidx.compose.foundation.text.input.maxLengthTrim
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -55,16 +56,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -183,19 +183,20 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
     )
 
     Sheet(onDismissRequest = { if (!busy) close() }, sheetState = sheetState) {
-        Column(Modifier.padding(horizontal = Layout.gutter).padding(bottom = 28.dp).imePadding()) {
-            Text("Set Up ${console.name}", style = Type.screen.copy(fontSize = 26.sp))
+        // Apple's form sheet: title, instructions, one field, a status line, then Cancel and the action.
+        Column(Modifier.padding(horizontal = Layout.sheet).padding(bottom = Layout.sheet).imePadding()) {
+            Text("Set Up ${console.name}", style = Type.title2)
             if (account == null) {
                 Text(
                     "Step 1 of 2. Sign in to PlayStation Network so your PlayStation knows ${context.thisDevice} is yours. " +
                         "Your password goes to Sony, not to Couchjet. Then you’ll type a code from " +
                         (if (context.isTv) "your PlayStation’s screen" else "your TV") + ", so stay near the console.",
-                    style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 8.dp),
+                    style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 6.dp),
                 )
-                Row(Modifier.fillMaxWidth().padding(top = 22.dp), horizontalArrangement = Arrangement.End) {
-                    QuietButton("Cancel", close)
-                    Spacer(Modifier.width(8.dp))
-                    PrimaryButton("Sign In", { signingIn = true })
+                // No field on this step: its room and the status line stay, so both steps are one shape.
+                FormStatus(null, top = 20.dp)
+                FormActions(onCancel = close) {
+                    PrimaryButton("Sign In", { signingIn = true }, size = ControlSize.Large)
                 }
             } else {
                 val submit = {
@@ -227,30 +228,26 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                     (if (console.state == ConsoleState.Resting) "Turn on ${console.name} first. " else "") +
                         if (console.isPs5) "On your PlayStation 5, go to Settings ›\u00A0System ›\u00A0Remote Play ›\u00A0Pair Device (Link Device on older system software). Type the 8-digit code you see on your TV."
                         else "On your PlayStation 4, go to Settings ›\u00A0Remote Play Connection Settings ›\u00A0Add Device. Type the 8-digit code you see on your TV.",
-                    style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 8.dp),
+                    style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 6.dp),
                 )
                 LaunchedEffect(codeState) { snapshotFlow { codeState.text.toString() }.collect { if (it.isNotEmpty()) error = null } }
                 CodeField(codeState, enabled = !busy, onDone = { submit() })
-                error?.let { Text(it, style = Type.body, color = Tone.danger, modifier = Modifier.padding(top = 10.dp)) }
+                // Under the field it belongs to, pulled left so its first word lines up with the text above.
                 QuietButton(
                     "Use a different PlayStation Network account",
                     {
-                        if (!busy) {
-                            Pairing.signOut(context)
-                            account = null
-                            error = null
-                        }
+                        Pairing.signOut(context)
+                        account = null
+                        error = null
                     },
-                    modifier = Modifier.padding(top = 6.dp),
+                    modifier = Modifier.offset(x = (-12).dp),
+                    prominent = true,
+                    enabled = !busy,
                 )
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 12.dp),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    QuietButton("Cancel", { if (!busy) close() })
-                    Spacer(Modifier.width(8.dp))
-                    PrimaryButton(if (busy) "Setting Up…" else "Set Up", { submit() }, enabled = code.length == 8 && !busy)
+                // The quiet button above carries its own padding, which is the gap here.
+                FormStatus(error, top = 0.dp)
+                FormActions(onCancel = { if (!busy) close() }) {
+                    PrimaryButton("Set Up", { submit() }, enabled = code.length == 8, size = ControlSize.Large, busy = busy)
                 }
             }
         }
@@ -267,32 +264,40 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
     }
 }
 
-/** Eight digits, shown as two groups of four, the way the console shows them. */
+/**
+ * Eight digits, shown as two groups of four, the way the console shows them, on the app's plain
+ * field.
+ */
 @Composable
 private fun CodeField(state: TextFieldState, enabled: Boolean, onDone: () -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    OutlinedTextField(
+    val style = Type.code.copy(color = Tone.primary, textAlign = TextAlign.Center)
+    BasicTextField(
         state = state,
         enabled = enabled,
         lineLimits = TextFieldLineLimits.SingleLine,
         inputTransformation = DigitsOnly.maxLengthTrim(8),
         outputTransformation = { if (length > 4) insert(4, " ") },
-        placeholder = { Text("0000 0000", style = codeStyle, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) },
-        textStyle = codeStyle.copy(textAlign = TextAlign.Center),
+        textStyle = style,
+        cursorBrush = SolidColor(Tone.primary),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
         onKeyboardAction = { onDone() },
-        shape = RoundedCornerShape(14.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = Tone.primary.copy(alpha = 0.6f),
-            unfocusedBorderColor = Tone.primary.copy(alpha = 0.18f),
-            cursorColor = Tone.primary,
-        ),
-        modifier = Modifier.fillMaxWidth().padding(top = 18.dp).focusRequester(focus),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 20.dp)
+            .focusRequester(focus)
+            .field()
+            .padding(vertical = 12.dp)
+            .semantics { contentDescription = "8-digit code" },
+        decorator = { inner ->
+            Box(contentAlignment = Alignment.Center) {
+                if (state.text.isEmpty()) Text("0000 0000", style = style, color = Tone.faint)
+                inner()
+            }
+        },
     )
 }
-
-private val codeStyle = Type.screen.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 30.sp, letterSpacing = 4.sp)
 
 private object DigitsOnly : InputTransformation {
     override fun TextFieldBuffer.transformInput() {
@@ -314,6 +319,8 @@ fun SignInDialog(onSignedIn: () -> Unit, close: () -> Unit) {
     var finishing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
+    // Sony's page has finished its first load; until then the web view is blank.
+    var loaded by remember { mutableStateOf(false) }
     val redirectPrefix = remember { psnRedirectUrl() }
 
     // Nothing from a sign-in outlives it: cleared before loading too, in case the app was
@@ -340,10 +347,21 @@ fun SignInDialog(onSignedIn: () -> Unit, close: () -> Unit) {
         }
     }
 
+    // Sony's page fills a phone. Where there is room (a tablet, a TV) it is Apple's 480 by 640 sheet.
+    // A phone on its side is wide but short: Sony's page keeps the whole screen there.
+    val roomy = LocalConfiguration.current.let { it.screenWidthDp >= 600 && it.screenHeightDp >= 600 }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(Tone.raised).windowInsetsPadding(Layout.safe)) {
+        Box(
+            if (roomy) Modifier.fillMaxSize().windowInsetsPadding(Layout.safe).padding(24.dp) else Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+        Column(
+            if (roomy) Modifier.widthIn(max = 480.dp).heightIn(max = 640.dp).clip(RoundedCornerShape(Corner.panel)).background(Tone.raised)
+            else Modifier.fillMaxSize().background(Tone.raised).windowInsetsPadding(Layout.safe),
+        ) {
             Row(
-                Modifier.fillMaxWidth().padding(start = Layout.gutter, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                // Cancel carries 12 of its own, so the row's 20 a side holds on both edges.
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Sign in to PlayStation Network", style = Type.headline, modifier = Modifier.weight(1f))
@@ -384,6 +402,10 @@ fun SignInDialog(onSignedIn: () -> Unit, close: () -> Unit) {
                                             if (caught(url)) view.stopLoading()
                                         }
 
+                                        override fun onPageFinished(view: WebView, url: String?) {
+                                            loaded = true
+                                        }
+
                                         // A renderer that died (reclaimed in the background) must not take the app with it.
                                         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                                             done = true
@@ -408,22 +430,28 @@ fun SignInDialog(onSignedIn: () -> Unit, close: () -> Unit) {
                         )
                     }
                 }
+                // Until Sony's page has drawn, the view is blank: say that something is coming.
+                if (!loaded && !finishing && error == null) {
+                    Spinner(size = 22.dp)
+                }
                 if (finishing) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(Modifier.size(22.dp), color = Tone.primary, strokeWidth = 2.dp)
+                        Spinner(size = 22.dp)
                         Text("Finishing sign-in…", style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 12.dp))
                     }
                 }
                 error?.let { e ->
-                    Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.padding(Layout.sheet), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(e, style = Type.body, color = Tone.primary, textAlign = TextAlign.Center)
                         PrimaryButton("Try Again", {
                             error = null
+                            loaded = false
                             attempt++
-                        }, modifier = Modifier.padding(top = 18.dp))
+                        }, modifier = Modifier.padding(top = 14.dp), size = ControlSize.Large)
                     }
                 }
             }
+        }
         }
     }
 }

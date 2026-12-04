@@ -25,18 +25,64 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.EaseInOut
+import androidx.compose.animation.core.EaseOut
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import android.animation.ValueAnimator
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.sqrt
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
@@ -46,11 +92,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -381,10 +427,12 @@ class StreamActivity : ComponentActivity() {
     private fun InputDevice.chargeText(): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !batteryState.isPresent) return null
         val level = batteryState.capacity.takeIf { !it.isNaN() && it >= 0f }
+        val charging = batteryState.status == BatteryState.STATUS_CHARGING
+        // The row is already named Controller: the figure alone, as the Mac's readout has it.
         return when {
-            batteryState.status == BatteryState.STATUS_CHARGING -> "Charging"
-            level == null -> null
-            else -> "Battery ${(level * 100).toInt()}%"
+            level == null -> if (charging) "Charging" else null
+            charging -> "${(level * 100).roundToInt()}%, charging"
+            else -> "${(level * 100).roundToInt()}%"
         }
     }
 
@@ -404,7 +452,7 @@ class StreamActivity : ComponentActivity() {
         }
         val ptr = NativeWindow.fromSurface(holder.surface)
         if (ptr == 0L) {
-            phase = Phase.Failed("Couldn’t connect", "Couldn't open the screen for the picture.")
+            phase = Phase.Failed("Couldn’t connect", "Couldn’t open the screen for the picture.")
             return
         }
         lastInput = SystemClock.elapsedRealtime()
@@ -485,7 +533,7 @@ class StreamActivity : ComponentActivity() {
             // A panic in the engine arrives as InternalException.
             Log.e(TAG, "start failed", e)
             Diagnostics.log.end(report, "could not start: ${e.javaClass.simpleName}")
-            phase = Phase.Failed("Couldn’t connect", "Couldn't start the stream.")
+            phase = Phase.Failed("Couldn’t connect", "Couldn’t start the stream.")
             return
         }
         holdWifi(true)
@@ -624,8 +672,8 @@ class StreamActivity : ComponentActivity() {
         return when (f) {
             EngineFailure.Unreachable ->
                 if (overInternet) "$name isn’t answering. Make sure it’s plugged in and connected to the internet, then try again."
-                else "Couldn't reach your PlayStation. Check that it is on and on the same network."
-            EngineFailure.CannotWake -> "Couldn't wake your PlayStation. Turn it on and try again."
+                else "Couldn’t reach your PlayStation. Check that it is on and on the same network."
+            EngineFailure.CannotWake -> "Couldn’t wake your PlayStation. Turn it on and try again."
             EngineFailure.Busy -> "Someone else is playing $name remotely. When they stop, try again."
             EngineFailure.RemotePlayOff -> "Remote Play is turned off on $name. On your PlayStation, go to Settings ›\u00A0System ›\u00A0Remote Play and turn on Enable Remote Play."
             EngineFailure.ConnectionLost ->
@@ -650,24 +698,36 @@ class StreamActivity : ComponentActivity() {
                     stopStream()
                     finish()
                 }
+                // With animations removed in the system settings, screens change with a plain fade.
+                val still = remember { !ValueAnimator.areAnimatorsEnabled() }
+                val menuOpen = statsOpen && phase is Phase.Streaming
                 if (live) {
                     if (touchOn) {
-                        TouchControls(pad, controlsVisible, onVisibleChange = { controlsVisible = it }, onEnd = end, onStats = { openStats() })
+                        // The controls step aside while the menu is up: the game stays bright behind
+                        // the figures, with nothing else drawn over it. Only their drawing fades:
+                        // they stay as they were underneath, so a held button isn't let go.
+                        val controlsAlpha by animateFloatAsState(if (menuOpen) 0f else 1f, Motion.toggle(), label = "controls")
+                        Box(Modifier.fillMaxSize().graphicsLayer { alpha = controlsAlpha }) {
+                            TouchControls(pad, controlsVisible, onVisibleChange = { controlsVisible = it }, onEnd = end, onStats = { openStats() })
+                        }
                     } else {
                         EndOnTap(end) { openStats() }
                     }
                 }
-                if (statsOpen && phase is Phase.Streaming) StreamReadout(consoleName, stats, controllerCharge, statsByKeys, onClose = { statsOpen = false })
-                AnimatedVisibility(phase is Phase.Reconnecting, enter = fadeIn(), exit = fadeOut()) { Reconnecting() }
-                // The connecting screen opens onto the game: it swells a little and fades out.
-                // The last connecting state is kept for the fade, so its words and light don't change mid-exit.
+                AnimatedVisibility(menuOpen, enter = fadeIn(Motion.toggle()), exit = fadeOut(Motion.toggle())) {
+                    StreamReadout(consoleName, stats, controllerCharge, statsByKeys, onClose = { statsOpen = false }, onEnd = end, open = menuOpen)
+                }
+                AnimatedVisibility(phase is Phase.Reconnecting, enter = fadeIn(Motion.toggle()), exit = fadeOut(Motion.toggle())) { Reconnecting() }
+                // The connecting screen opens onto the game: light crosses it, then it opens from
+                // the middle out (about 1.1 s, drawn by Connecting itself, which stays up that long).
+                // The last connecting state is kept for it, so its words don't change on the way out.
                 (phase as? Phase.Connecting)?.let { lastConnecting = it }
                 AnimatedVisibility(
                     phase is Phase.Connecting,
-                    enter = fadeIn(),
-                    exit = fadeOut(tween(450, easing = Strong)) + scaleOut(tween(450, easing = Strong), targetScale = 1.08f),
+                    enter = fadeIn(Motion.toggle()),
+                    exit = if (still) fadeOut(Motion.leave()) else fadeOut(snap(delayMillis = ARRIVAL_MS)),
                 ) {
-                    Connecting(lastConnecting, active = phase is Phase.Connecting)
+                    Connecting(lastConnecting, active = phase is Phase.Connecting, still = still)
                 }
                 (phase as? Phase.Failed)?.let { f ->
                     MessageScreen(
@@ -701,45 +761,132 @@ class StreamActivity : ComponentActivity() {
                 // TalkBack can't tap through a gesture detector: give it the same action.
                 .semantics { onClick(label = "Show End button") { shown = true; true } },
         ) {
-            if (shown) {
+            AnimatedVisibility(
+                shown,
+                Modifier.align(Alignment.TopEnd),
+                enter = fadeIn(Motion.toggle()),
+                exit = fadeOut(Motion.toggle()),
+            ) {
+                // The same capsules as the menu's own row.
                 Row(
-                    Modifier.align(Alignment.TopEnd).windowInsetsPadding(Layout.safe).padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    Modifier.windowInsetsPadding(Layout.safe).padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    GlassButton("Stats", onClick = { shown = false; onStats() }, modifier = Modifier.semantics { contentDescription = "Stream stats" })
-                    GlassButton("End", onClick = onEnd, modifier = Modifier.semantics { contentDescription = "End stream" })
+                    StreamPill("Stats", onClick = { shown = false; onStats() }, label = "Stream stats")
+                    StreamPill("End", onClick = onEnd, label = "End stream")
                 }
             }
         }
     }
 
+    /**
+     * The connecting screen, as on the Mac: the app's ink, a ring of light streams turning about
+     * the middle, and the console's name inside it with one line for what is happening now. When
+     * the first picture is in ([active] turns false) the waiting words fall away, the name swells,
+     * light crosses the screen, and the dark opens from the middle onto the game.
+     */
     @Composable
-    private fun Connecting(state: Phase.Connecting, active: Boolean) {
-        Backdrop(if (state.resting) Mood.Rest else Mood.Standby, consoleId, quiet = true) {
-            // While connecting it takes every touch, so nothing reaches the controls under it;
-            // while it fades onto the game, touches go through.
-            Column(
-                Modifier.fillMaxSize()
-                    .then(if (active) Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } } else Modifier)
-                    .padding(Layout.gutter),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(consoleName, style = Type.screen, color = Tone.primary, maxLines = 1)
-                Text(
-                    when {
+    private fun Connecting(state: Phase.Connecting, active: Boolean, still: Boolean) {
+        val leaving = !active && !still
+        // Beat one: the waiting controls fall away, the name swells, light crosses the screen.
+        val lift = animateFloatAsState(if (leaving) 1f else 0f, tween(350, easing = EaseOut), label = "lift")
+        val cross = animateFloatAsState(if (leaving) 1f else 0f, tween(1000, easing = EaseInOut), label = "cross")
+        // Beat two: the screen opens from the centre onto the game.
+        val open = animateFloatAsState(if (leaving) 1f else 0f, tween(700, delayMillis = 350, easing = Strong), label = "open")
+        BoxWithConstraints(
+            Modifier.fillMaxSize()
+                // While connecting it takes every touch, so nothing reaches the controls under it.
+                // Until it starts opening onto the game, then touches go through.
+                .then(if (active || open.value == 0f) Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } } else Modifier),
+            contentAlignment = Alignment.Center,
+        ) {
+            // The ring takes most of the short side, within bounds, and the words stay inside its
+            // clear middle (the chord of it at the height the name's line sits above the centre).
+            val across = (minOf(maxWidth, maxHeight) * 0.8f).coerceIn(340.dp, 600.dp)
+            val clear = across.value * 0.4f * 0.76f
+            val room = (2f * sqrt(clear * clear - 64f * 64f)).dp
+            val reach = hypot(maxWidth.value, maxHeight.value) * 1.3f
+
+            // Only the dark is drawn here, in a layer of its own, so the hole cuts it and nothing else.
+            Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+                drawRect(Tone.ink)
+                val l = lift.value
+                if (l > 0f) {
+                    // The arrival's light: one band entering off one edge and leaving off the other.
+                    val band = size.width * 0.3f
+                    val x = (size.width - band) / 2 + size.width * (2f * cross.value - 1f)
+                    rotate(16f) {
+                        drawRect(
+                            Brush.horizontalGradient(listOf(Color.Transparent, ArrivalLight.copy(alpha = 0.5f), Color.Transparent), startX = x, endX = x + band),
+                            topLeft = Offset(x, -size.height / 2), size = Size(band, size.height * 2),
+                            alpha = l, blendMode = BlendMode.Plus,
+                        )
+                    }
+                }
+                val o = open.value
+                if (o > 0f) {
+                    // A widening hole with a soft edge: the game shows through from the middle out.
+                    val r = reach.dp.toPx() / 2 * o
+                    drawCircle(
+                        Brush.radialGradient(0f to Color.Black, 0.8f to Color.Black, 1f to Color.Transparent, center = center, radius = r),
+                        r, center, blendMode = BlendMode.DstOut,
+                    )
+                }
+            }
+            // It draws in a breath as the light crosses, then its rim rides out on the edge of the opening.
+            Vortex(
+                target = if (leaving) 1.35f else if (state.waking) 0.4f else 1f,
+                seconds = if (state.waking && !leaving) 3.5f else 0.7f,
+                still = still,
+                glow = across / 40,
+                modifier = Modifier.requiredSize(across).graphicsLayer {
+                    val o = open.value
+                    val s = if (o > 0f) 0.94f + (reach / across.value - 0.94f) * o else 1f - 0.06f * lift.value
+                    scaleX = s
+                    scaleY = s
+                    alpha = 1f - o
+                },
+            )
+            Column(Modifier.width(room), horizontalAlignment = Alignment.CenterHorizontally) {
+                BasicText(
+                    consoleName,
+                    style = Type.screen.copy(color = Tone.primary, textAlign = TextAlign.Center),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    autoSize = TextAutoSize.StepBased(minFontSize = 19.sp, maxFontSize = 32.sp),
+                    modifier = Modifier.graphicsLayer {
+                        val s = 1f + 0.12f * lift.value
+                        scaleX = s
+                        scaleY = s
+                        alpha = 1f - open.value
+                    },
+                )
+                Column(
+                    Modifier.graphicsLayer {
+                        alpha = 1f - lift.value
+                        translationY = 10.dp.toPx() * lift.value
+                    },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    val step = when {
                         state.waking -> "Waking up…"
                         state.reaching == Reaching.AskingPsn -> "Asking PlayStation Network…"
                         state.reaching == Reaching.FindingPath -> "Finding a path…"
                         else -> "Connecting…"
-                    },
-                    style = Type.status, color = Tone.secondary, modifier = Modifier.padding(top = 4.dp),
-                )
-                CircularProgressIndicator(Modifier.padding(top = 24.dp).size(20.dp), color = Tone.primary, strokeWidth = 2.dp)
-                GlassButton("Cancel", enabled = active, onClick = {
-                    stopStream()
-                    finish()
-                }, modifier = Modifier.padding(top = 28.dp))
+                    }
+                    // One step fades into the next.
+                    Crossfade(step, Modifier.padding(top = 6.dp), animationSpec = if (still) snap() else Motion.swap(), label = "step") {
+                        Text(
+                            it, style = Type.title3.copy(fontWeight = FontWeight.Normal), color = Tone.secondary,
+                            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    GlassButton("Cancel", enabled = active, onClick = {
+                        stopStream()
+                        finish()
+                    // A little closer on the smallest ring, so the capsule stays clear of the streams.
+                    }, modifier = Modifier.padding(top = if (across < 400.dp) 20.dp else 28.dp))
+                }
             }
         }
     }
@@ -748,48 +895,73 @@ class StreamActivity : ComponentActivity() {
     private fun Reconnecting() {
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
             Column(
-                Modifier.glass(RoundedCornerShape(20.dp)).padding(horizontal = 28.dp, vertical = 20.dp),
+                Modifier.glass(RoundedCornerShape(Corner.panel)).padding(horizontal = Layout.sheet, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                CircularProgressIndicator(Modifier.size(20.dp), color = Tone.primary, strokeWidth = 2.dp)
+                Spinner(color = Tone.primary)
                 Text("Reconnecting…", style = Type.status, color = Tone.primary, modifier = Modifier.padding(top = 14.dp))
             }
         }
     }
 
+    /**
+     * The console's login passcode, asked for before the game starts: a title, what to type, one
+     * field, a status line that keeps its height so the buttons don't jump, and Cancel beside the
+     * one action, as the Mac's sheet. The digits live only in this dialog's state.
+     */
     @Composable
     private fun PasscodeDialog(wrong: Boolean) {
-        var code by remember(wrong) { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = {},
-            containerColor = Tone.raised,
-            shape = RoundedCornerShape(24.dp),
-            title = { Text("Enter your PlayStation passcode") },
-            text = {
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { v -> code = v.filter { it in '0'..'9' }.take(4) },
-                    singleLine = true,
-                    isError = wrong,
-                    supportingText = if (wrong) ({ Text("Wrong passcode") }) else null,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+        val typed = remember(wrong) { TextFieldState() }
+        val code = typed.text.toString()
+        val focus = remember { FocusRequester() }
+        val tv = LocalContext.current.isTv
+        // The field takes the keyboard at once. Not on a TV, where the remote reaches it and its
+        // keyboard would cover the dialog before anyone asked for it.
+        LaunchedEffect(wrong) { if (!tv) runCatching { focus.requestFocus() } }
+        val send = {
+            if (code.length == 4) {
+                try {
+                    stream?.submitPasscode(code)
+                    passcodeWrong = null
+                } catch (e: FfiException) {
+                    Log.w(TAG, "passcode refused")
+                }
+            }
+        }
+        Dialog(onDismissRequest = {}, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
+            Column(Modifier.widthIn(max = 440.dp).background(Tone.raised, RoundedCornerShape(Corner.panel)).padding(Layout.sheet)) {
+                Text("Enter Passcode", style = Type.title2, color = Tone.primary)
+                Text(
+                    "Type the 4-digit passcode you use to log in on $consoleName.",
+                    style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 6.dp),
                 )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = code.length == 4,
-                    onClick = {
-                        try {
-                            stream?.submitPasscode(code)
-                            passcodeWrong = null
-                        } catch (e: FfiException) {
-                            Log.w(TAG, "passcode refused")
-                        }
+                BasicSecureTextField(
+                    state = typed,
+                    inputTransformation = {
+                        val kept = asCharSequence().filter { it in '0'..'9' }.take(4).toString()
+                        if (kept != asCharSequence().toString()) replace(0, length, kept)
                     },
-                ) { Text("OK", color = if (code.length == 4) Tone.primary else Tone.secondary) }
-            },
-            dismissButton = { TextButton(onClick = { stream?.stop() }) { Text("Cancel", color = Tone.secondary) } },
-        )
+                    // Hidden as typed, never the last digit shown: the screen may be a TV in a full room.
+                    textObfuscationMode = TextObfuscationMode.Hidden,
+                    // Four digits in four places, set a little wider apart than the pairing code's eight.
+                    textStyle = Type.code.copy(color = Tone.primary, letterSpacing = 8.sp, textAlign = TextAlign.Center),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+                    onKeyboardAction = { send() },
+                    cursorBrush = SolidColor(Tone.primary),
+                    modifier = Modifier
+                        .padding(top = 20.dp)
+                        .fillMaxWidth()
+                        .focusRequester(focus)
+                        .field()
+                        .padding(vertical = 12.dp)
+                        .semantics { contentDescription = "Passcode" },
+                )
+                FormStatus(if (wrong) "That passcode didn’t work." else null)
+                FormActions(onCancel = { stream?.stop() }) {
+                    PrimaryButton("Continue", send, enabled = code.length == 4, size = ControlSize.Large)
+                }
+            }
+        }
     }
 
     companion object {
@@ -803,6 +975,8 @@ class StreamActivity : ComponentActivity() {
         const val EXTRA_PREVIEW = "preview"
         private const val IDLE_MS = 5 * 60_000L
         private const val END_SHOWN_MS = 3_000L
+        /** How long the connecting screen takes to open onto the game: the lift, then the opening. */
+        private const val ARRIVAL_MS = 1_100
         private const val SONY_VENDOR_ID = 0x054c
 
         /** The pad keys that move or press in the open readout; every other pad key is swallowed. */
@@ -811,5 +985,120 @@ class StreamActivity : ComponentActivity() {
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
         )
+    }
+}
+
+/** The arrival's light and the ring's brightest streams: the app's blue, lifted toward white. */
+private val ArrivalLight = lerp(Tone.blue, Color.White, 0.35f)
+private val Ice = Color(red = 0.84f, green = 0.92f, blue = 1f)
+
+private fun mix(low: Float, high: Float, t: Float) = low + (high - low) * t
+
+/** What never changes about one stream of the ring. */
+private class VortexStream(index: Int) {
+    /** A fixed number in 0...1 for each stream and trait, so the ring is the same every launch. */
+    private fun hash(index: Int, trait: Int): Float {
+        val x = sin(index * 127.1 + trait * 311.7) * 43758.5453
+        return (x - floor(x)).toFloat()
+    }
+
+    private val a = hash(index, 1)
+    private val b = hash(index, 2)
+    private val c = hash(index, 3)
+    private val d = hash(index, 4)
+
+    /** How far off the ring's middle line it runs (-1...1, most near 0), and how fast it laps. */
+    val stray = (2 * a - 1) * abs(2 * a - 1)
+    val speed = 1f + 1.3f * b
+    /** Where on the ring it starts, how long it is at full light, and its own slow swell. */
+    val start = c * 2 * PI.toFloat()
+    val length = 0.35f + 1.1f * c
+    val swellRate = 0.6f + d
+    val swellStart = b * 2 * PI.toFloat()
+    /** Deep blue to ice, most of them blue. */
+    val color = lerp(Tone.blue, Ice, d * d)
+    val glow = mix(0.25f, 1f, b)
+    val weight = 0.8f + 2.4f * d * d
+}
+
+private val VortexStreams = List(84) { VortexStream(it) }
+
+/** Each stream is drawn as this many pieces, fading from its head to its tail. */
+private const val VORTEX_STEPS = 14
+
+/**
+ * The connecting screen's one moving thing, as the Mac's: a ring of light streams turning about
+ * the middle on plain dark, in the app's blues. While the console wakes ([target] low) the streams
+ * are few, dim and scattered, and gather slowly. Once Couchjet is reaching it they draw into a
+ * bright, fast ring. Both the turn and the light are eased frame to frame over about [seconds], so
+ * a change of state bends the motion and never jumps it. [still] holds the ring where it is.
+ */
+@Composable
+private fun Vortex(target: Float, seconds: Float, still: Boolean, glow: Dp, modifier: Modifier = Modifier) {
+    val flow = remember { floatArrayOf(0f, 0f) } // how far it has turned, how lit it is
+    val frame = remember { mutableLongStateOf(0L) }
+    val goal by rememberUpdatedState(target)
+    val pace by rememberUpdatedState(seconds)
+    LaunchedEffect(still) {
+        if (still) return@LaunchedEffect
+        var last = 0L
+        while (true) {
+            withFrameNanos { now ->
+                if (last != 0L) {
+                    val step = ((now - last) / 1e9f).coerceIn(0f, 1f / 15f)
+                    flow[1] += (goal - flow[1]) * minOf(step * 3f / pace, 1f)
+                    flow[0] += step * mix(0.3f, 1f, flow[1])
+                }
+                last = now
+                frame.longValue = now
+            }
+        }
+    }
+    val draw: DrawScope.() -> Unit = {
+        frame.longValue // redraw on every frame of the loop above
+        // A held ring can't ease into its state, so it shows it at once.
+        vortex(turn = flow[0], energy = if (still) goal else flow[1])
+    }
+    Box(modifier) {
+        // Drawn twice: once out of focus for the light each stream throws, once sharp. Android 11
+        // can't blur a layer and gets the sharp one alone.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Canvas(Modifier.fillMaxSize().blur(glow, BlurredEdgeTreatment.Unbounded), draw)
+        }
+        Canvas(Modifier.fillMaxSize(), draw)
+    }
+}
+
+private fun DrawScope.vortex(turn: Float, energy: Float) {
+    val ring = size.width * 0.4f
+    val lit = minOf(energy, 1f)
+    // Most streams run near the ring's middle line and a few stray. Asleep, they scatter wider.
+    val scatter = mix(0.22f, 0.10f, lit)
+    val reach = mix(0.45f, 1f, lit)
+    val brightness = mix(0.12f, 1f, energy)
+    val thickness = size.width / 360f
+    for (stream in VortexStreams) {
+        val stray = stream.stray * scatter
+        val head = turn * stream.speed * (1f - 1.5f * stray) + stream.start
+        val length = stream.length * reach
+        // Each stream is drawn inward along its length, and rides a slow swell of its own.
+        val middle = 1f + stray + 0.012f * sin(turn * stream.swellRate + stream.swellStart)
+        val light = (stream.glow * brightness).coerceAtMost(1f)
+        var from = center + Offset(cos(head), sin(head)) * (ring * middle)
+        for (i in 1..VORTEX_STEPS) {
+            val back = i / VORTEX_STEPS.toFloat()
+            val angle = head - back * length
+            val to = center + Offset(cos(angle), sin(angle)) * (ring * (middle + 0.07f * back * back))
+            // Full at the head, clear at the tail. Light adds up where streams cross, the way the
+            // app's glossy folds crest to white. Only the head is capped: a cap on every piece
+            // would add up to a bead at each joint.
+            drawLine(
+                stream.color.copy(alpha = light * (1f - (i - 0.5f) / VORTEX_STEPS)), from, to,
+                strokeWidth = thickness * stream.weight,
+                cap = if (i == 1) StrokeCap.Round else StrokeCap.Butt,
+                blendMode = BlendMode.Plus,
+            )
+            from = to
+        }
     }
 }

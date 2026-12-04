@@ -93,8 +93,8 @@ import kotlinx.coroutines.launch
 // top edge, white symbols. Under a finger the plate fills with light and the symbol goes dark, which
 // shows around the thumb. No colour, so the controls never argue with the game's picture.
 private val Plate = Color.Black.copy(alpha = 0.34f)
-private val Ink = Color.White.copy(alpha = 0.92f)
-private val PlateDown = Color.White.copy(alpha = 0.88f)
+private val Ink = Color.White.copy(alpha = 0.94f)
+private val PlateDown = Color.White.copy(alpha = 0.85f)
 private val InkDown = Color.Black.copy(alpha = 0.85f)
 /** The edge: bright where light catches the top, nearly gone at the bottom. Without bounds it
  *  spans whatever it is drawn into; bounded, it spans one circle drawn from y = 0. */
@@ -102,8 +102,9 @@ private fun lip(endY: Float = Float.POSITIVE_INFINITY) = Brush.verticalGradient(
     0f to Color.White.copy(alpha = 0.42f), 1f to Color.White.copy(alpha = 0.06f), endY = endY,
 )
 private val Lip = lip()
-/** The resting stick ring, drawn fainter than a control. */
-private val Line = Color.White.copy(alpha = 0.34f)
+/** The resting stick ring: a dark line under the light one, so it shows over a bright sky too. */
+private val Line = Color.White.copy(alpha = 0.4f)
+private val LineShade = Color.Black.copy(alpha = 0.22f)
 
 /** Which symbols the buttons wear. Stored in the app's preferences under [GLYPHS_KEY]. */
 enum class Glyphs { PlayStation, Xbox }
@@ -214,7 +215,7 @@ private fun Pad(
     }
     val wake = animateFloatAsState(
         if (idle) IDLE_ALPHA else AWAKE_ALPHA,
-        if (still) snap() else tween(if (idle) 900 else 120),
+        if (still) snap() else tween(if (idle) 1200 else 150),
         label = "wake",
     )
 
@@ -428,7 +429,8 @@ private fun PadButton(
         val p = press.value
         val margin = HitMargin.toPx()
         val shape = Size(size.width - margin * 2, size.height - margin * 2)
-        val corner = if (mark == Mark.Text && shape.width > shape.height) 16f * feel.u else shape.minDimension / 2
+        // Round when it is as wide as it is tall, a capsule when it isn't.
+        val corner = shape.minDimension / 2
         scale(if (feel.still) 1f else 1f - 0.07f * p) {
             val radius = CornerRadius(corner)
             drawRoundRect(lerp(Plate, PlateDown, p), Offset(margin, margin), shape, radius)
@@ -651,16 +653,16 @@ private fun Stick(feel: Feel, right: Boolean, modifier: Modifier, homeX: Dp, hom
         val thumb = at + if (held) knob else restKnob.value
         val p = presence.value
         val c = clicked.value
-        val line = Stroke(1.25f * u)
-        // At rest a faint ring where the thumb usually lands; under the thumb, smoked glass and a lit knob.
+        // At rest a faint ring where the thumb usually lands. Under the thumb, smoked glass and a lit knob.
         drawCircle(Plate.copy(alpha = Plate.alpha * p), 46f * u, at)
-        drawCircle(Line, 46f * u, at, alpha = 1f - p, style = line)
+        drawCircle(LineShade, 46f * u - 1.5f * u, at, alpha = 1f - p, style = Stroke(3f * u))
+        drawCircle(Line, 46f * u - 0.75f * u, at, alpha = 1f - p, style = Stroke(1.5f * u))
         val baseR = 46f * u
         if (p > 0f) translate(at.x - baseR, at.y - baseR) {
             drawCircle(baseLip, baseR, Offset(baseR, baseR), alpha = p, style = Stroke(u))
         }
         val knobRadius = 25f * u * (if (feel.still) 1f else 1f - 0.08f * c)
-        drawCircle(lerp(Color.White.copy(alpha = 0.16f + 0.34f * p), PlateDown, c), knobRadius, thumb)
+        drawCircle(Color.White.copy(alpha = 0.18f + 0.32f * p + 0.4f * c * p), knobRadius, thumb)
         if (p * (1f - c) > 0f) translate(thumb.x - knobRadius, thumb.y - knobRadius) {
             drawCircle(knobLip, knobRadius, Offset(knobRadius, knobRadius), alpha = p * (1f - c), style = Stroke(u))
         }

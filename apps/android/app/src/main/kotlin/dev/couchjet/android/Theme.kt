@@ -1,6 +1,23 @@
 package dev.couchjet.android
 
+import android.animation.ValueAnimator
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.EaseOut
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -37,6 +54,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
@@ -81,20 +99,104 @@ object Tone {
     val danger = Color(0xFFFF6961)
     /** Sheets and menus: a step off the ink, not the stock Material grey. */
     val raised = Color(0xFF14161B)
+    /** A quiet surface on whatever it sits on: a group of rows, a text field. No outline of its own. */
+    val fill = Color.White.copy(alpha = 0.07f)
+    /** The line between two rows of a group, and a rule in a menu. */
+    val line = Color.White.copy(alpha = 0.09f)
+    /** Glass's own pale fill: a glass button, a small capsule on a row, an empty track. */
+    val glass = Color.White.copy(alpha = 0.13f)
+    /** The quiet edge a text field gains while it has focus. */
+    val edge = Color.White.copy(alpha = 0.28f)
+    /** Words that aren't there yet or can't be used: a placeholder, a disabled label. */
+    val faint = Color(0xFFEBEBF5).copy(alpha = 0.3f)
 }
 
-/** Type roles, matching `heroTitle()` and `screenTitle()` on Apple. */
+/** The app's four corner radii. Capsules and circles are [CircleShape]. */
+object Corner {
+    /** A panel that floats: a dialog, the stream's pane, the reconnecting card. */
+    val panel = 28.dp
+    /** A group of rows in a form. */
+    val group = 22.dp
+    val menu = 16.dp
+    /** A text field, and the ring round a line of quiet text. */
+    val field = 12.dp
+}
+
+/**
+ * Type roles, matching Apple's: `heroTitle()` and `screenTitle()`, then the system text styles the
+ * views name (`.title2`, `.title3`, `.headline`, `.body`, `.callout`, `.subheadline`, `.footnote`,
+ * `.caption`) at the sizes they have under a finger on iPad. Sizes are sp, so they follow the
+ * system's font size as Dynamic Type does.
+ */
 object Type {
     val hero = TextStyle(fontSize = 44.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp, lineHeight = 50.sp)
     val screen = TextStyle(fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp, lineHeight = 38.sp)
+    /** A sheet's or a page's own title: `.title2.weight(.bold)`. */
+    val title2 = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.2).sp, lineHeight = 28.sp)
+    /** `.title3.weight(.semibold)`: a line that stands where a button would, and a row's icon weight. */
+    val title3 = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, lineHeight = 25.sp)
+    /** The line under the console's name: `.title3.weight(.medium)`. */
     val status = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Medium, lineHeight = 25.sp)
     val headline = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp)
-    val body = TextStyle(fontSize = 16.sp, lineHeight = 21.sp)
-    val button = TextStyle(fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+    val body = TextStyle(fontSize = 17.sp, lineHeight = 22.sp)
+    /** Hints and notes: a step under body. */
+    val callout = TextStyle(fontSize = 16.sp, lineHeight = 21.sp)
+    val subheadline = TextStyle(fontSize = 15.sp, lineHeight = 20.sp)
+    val footnote = TextStyle(fontSize = 13.sp, lineHeight = 18.sp)
+    val caption = TextStyle(fontSize = 12.sp, lineHeight = 16.sp)
+    /** The label in a large capsule: `.title3.weight(.semibold)`. */
+    val button = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+    /**
+     * A code typed from another screen (the pairing code, a passcode, an address): data, so the
+     * one place a fixed-width face belongs.
+     */
+    val code = TextStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 34.sp, lineHeight = 41.sp, letterSpacing = 4.sp)
 }
 
+/**
+ * The app's motion, as `Motion` on Apple: springs for things that settle, fades for things that
+ * toggle or leave. `.smooth(duration:)` is a spring with no overshoot, so these are critically
+ * damped at the stiffness that gives the same time to rest.
+ */
+object Motion {
+    /** Decelerates to rest with no overshoot, the way the system's own panels arrive (0.45 s). */
+    fun <T> settle(): FiniteAnimationSpec<T> = spring(dampingRatio = 1f, stiffness = 195f)
+    /** The same settle, quicker, for content swapped in place (0.25 s). */
+    fun <T> swap(): FiniteAnimationSpec<T> = spring(dampingRatio = 1f, stiffness = 632f)
+    /** A brief fade for an overlay that opens and closes on demand. */
+    fun <T> toggle(): FiniteAnimationSpec<T> = tween(150, easing = EaseOut)
+    /** Short, so a page on its way out never sits as a ghost behind the one arriving. */
+    fun <T> leave(): FiniteAnimationSpec<T> = tween(120, easing = EaseOut)
+    /** How far new content rises as it arrives (`AnyTransition.rise`). */
+    val rise = 14.dp
+
+    /**
+     * Apple's `rise`: new content comes up [px] (from [risePx]) as it comes into focus, and the old
+     * content just fades.
+     */
+    fun riseIn(px: Int): ContentTransform =
+        (fadeIn(swap(), initialAlpha = 0.2f) + slideInVertically(swap()) { px }) togetherWith fadeOut(leave())
+}
+
+/**
+ * [Motion.rise] in pixels, or none with animations off (Developer options, Accessibility, Battery
+ * Saver), which keeps the fade only as Reduce Motion does on Apple.
+ */
+@Composable
+fun risePx(): Int = if (ValueAnimator.areAnimatorsEnabled()) with(LocalDensity.current) { Motion.rise.roundToPx() } else 0
+
 object Layout {
-    val gutter = 28.dp
+    /** A sheet's or a dialog's own margin, Apple's 28 on every screen. */
+    val sheet = 28.dp
+
+    /**
+     * The margin every screen keeps from its edges: Apple's 40 wherever there is room for it (a
+     * tablet, a phone on its side), and 28 on a phone held upright, where 40 a side would leave
+     * the hero's buttons no room. A TV keeps the 28 too: its overscan margin is added on top.
+     */
+    val gutter: Dp
+        @Composable @ReadOnlyComposable get() =
+            if (LocalConfiguration.current.screenWidthDp >= 600 && !LocalContext.current.isTv) 40.dp else Compact
 
     /**
      * Where content may go: the system's safe area, and on a TV the overscan margin too. Android's
@@ -108,7 +210,9 @@ object Layout {
             return remember(system, tv) { if (tv) system.union(TvOverscan) else system }
         }
 
-    private val TvOverscan = (48.dp - gutter).let { side -> WindowInsets(left = side, top = 27.dp, right = side, bottom = 27.dp) }
+    private val Compact = 28.dp
+
+    private val TvOverscan = (48.dp - Compact).let { side -> WindowInsets(left = side, top = 27.dp, right = side, bottom = 27.dp) }
 }
 
 /** The app's one curve for things arriving and leaving: fast at first, so the change shows at once. */
@@ -126,6 +230,21 @@ private val Colors: ColorScheme = darkColorScheme(
     onSurface = Tone.primary,
     onSurfaceVariant = Tone.secondary,
     error = Tone.danger,
+)
+
+/**
+ * Material's own components (menus, text fields, switches' rows) set in the app's roles, so a bare
+ * Text is body and a menu item reads at the size Apple's menus do.
+ */
+private val Typeface = Typography(
+    titleLarge = Type.title2,
+    titleMedium = Type.headline,
+    bodyLarge = Type.body,
+    bodyMedium = Type.callout,
+    bodySmall = Type.footnote,
+    labelLarge = Type.body,
+    labelMedium = Type.footnote,
+    labelSmall = Type.caption,
 )
 
 /**
@@ -157,15 +276,15 @@ fun Sheet(
  */
 @Composable
 fun CouchjetTheme(opaque: Boolean = true, content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = Colors) {
+    MaterialTheme(colorScheme = Colors, typography = Typeface) {
         // Surface sets the content colour: bare Text would otherwise be black on ink.
         Surface(color = if (opaque) Tone.ink else Color.Transparent, contentColor = Tone.primary, content = content)
     }
 }
 
-/** Presses give a little under the finger, like Apple's glass buttons; nothing moves on its own. */
+/** Presses give a little under the finger, like Apple's glass buttons. Nothing moves on its own. */
 @Composable
-private fun Modifier.squish(source: MutableInteractionSource): Modifier {
+internal fun Modifier.squish(source: MutableInteractionSource): Modifier {
     val pressed by source.collectIsPressedAsState()
     val scale by animateFloatAsState(
         if (pressed) 0.96f else 1f,
@@ -212,6 +331,15 @@ private fun Modifier.ring(focused: Boolean, shape: Shape): Modifier {
     }
 }
 
+/**
+ * Apple's two control sizes in use: `.extraLarge` for the hero's Play, `.large` for the column of
+ * actions on a message screen and in a sheet. Both clear Android's 48 dp touch target.
+ */
+enum class ControlSize(val height: Dp, val label: TextStyle) {
+    Large(50.dp, Type.headline),
+    ExtraLarge(56.dp, Type.button),
+}
+
 /** The one action that matters on a screen: a white capsule with black text, as on Apple. */
 @Composable
 fun PrimaryButton(
@@ -220,31 +348,48 @@ fun PrimaryButton(
     modifier: Modifier = Modifier,
     icon: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
+    size: ControlSize = ControlSize.ExtraLarge,
+    /** Work it started is going on: a spinner takes the label's place and it can't be pressed. */
+    busy: Boolean = false,
 ) {
     val source = remember { MutableInteractionSource() }
-    Row(
+    val usable = enabled && !busy
+    Box(
         modifier
             .squish(source)
             .focusRing(source)
-            .height(56.dp)
+            .height(size.height)
             .defaultMinSize(minWidth = 132.dp)
-            .background(if (enabled) Color.White else Color.White.copy(alpha = 0.35f), CircleShape)
-            .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .background(if (usable) Color.White else Color.White.copy(alpha = 0.35f), CircleShape)
+            .clickable(source, indication = null, enabled = usable, role = Role.Button, onClick = onClick)
             .padding(horizontal = 26.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
+        contentAlignment = Alignment.Center,
     ) {
-        icon?.invoke()
-        Text(title, style = Type.button, color = Color.Black, maxLines = 1)
+        // The label keeps its place under the spinner, so the capsule doesn't change width.
+        Row(
+            Modifier.graphicsLayer { alpha = if (busy) 0f else 1f },
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            icon?.invoke()
+            Text(title, style = size.label, color = Color.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (busy) Spinner(color = Color.Black)
     }
+}
+
+/** Work is going on and there is no telling how long: the small ring beside a line, or alone. */
+@Composable
+fun Spinner(modifier: Modifier = Modifier, size: Dp = 16.dp, color: Color = Tone.secondary) {
+    CircularProgressIndicator(modifier.size(size), color = color, strokeWidth = 2.dp)
 }
 
 /**
  * Glass over the backdrop: a pale fill and a lip of light along the top edge that fades
  * toward the bottom, so the edge is felt rather than drawn.
  */
-fun Modifier.glass(shape: androidx.compose.ui.graphics.Shape = CircleShape): Modifier = this
-    .background(Color.White.copy(alpha = 0.13f), shape)
+fun Modifier.glass(shape: Shape = CircleShape): Modifier = this
+    .background(Tone.glass, shape)
     .border(
         1.dp,
         Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.04f))),
@@ -252,7 +397,14 @@ fun Modifier.glass(shape: androidx.compose.ui.graphics.Shape = CircleShape): Mod
     )
 
 @Composable
-fun GlassButton(title: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+fun GlassButton(
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    /** [Tone.danger] names the one action that takes something away, as a destructive role does on Apple. */
+    color: Color = Tone.primary,
+) {
     val source = remember { MutableInteractionSource() }
     Box(
         modifier
@@ -264,7 +416,8 @@ fun GlassButton(title: String, onClick: () -> Unit, modifier: Modifier = Modifie
             .padding(horizontal = 24.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(title, style = Type.headline, color = if (enabled) Tone.primary else Tone.secondary)
+        // Regular beside the primary's semibold, as Apple's glass buttons under a prominent one.
+        Text(title, style = Type.body, color = if (enabled) color else Tone.faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -282,23 +435,69 @@ fun GlassCircle(onClick: () -> Unit, label: String, modifier: Modifier = Modifie
     ) { content() }
 }
 
-/** Quiet text action: the secondary choice beside a primary button, never a second button. */
+/**
+ * Quiet text action, as Apple's borderless button in `.callout.weight(.medium)`: the secondary
+ * choice beside a primary button, never a second button. [prominent] for the one of a pair that
+ * goes ahead (Sign In beside Not Now): bright, where the other stays quiet.
+ */
 @Composable
-fun QuietButton(title: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun QuietButton(title: String, onClick: () -> Unit, modifier: Modifier = Modifier, prominent: Boolean = false, enabled: Boolean = true) {
     val source = remember { MutableInteractionSource() }
     Text(
         title,
-        style = Type.headline.copy(fontWeight = FontWeight.Medium),
-        color = Tone.secondary,
+        style = Type.callout.copy(fontWeight = FontWeight.Medium),
+        color = if (!enabled) Tone.faint else if (prominent) Tone.primary else Tone.secondary,
         modifier = modifier
             .squish(source)
-            .focusRing(source, RoundedCornerShape(12.dp))
-            .clickable(source, indication = null, role = Role.Button, onClick = onClick)
+            .focusRing(source, RoundedCornerShape(Corner.field))
+            .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 14.dp),
     )
 }
 
-// Glyphs, drawn here: the Material icon packs aren't in the app, and these four are all it needs.
+// The form sheet's parts, as Apple's `FormSheet`: a title, instructions, one field, a status line
+// and Cancel beside the one action. Adding a console, setting one up and its passcode all use them.
+
+/**
+ * A plain text field's surface: a quiet fill and no outline until it has focus, and then only a
+ * quiet one, so what is typed is the only thing drawn.
+ */
+@Composable
+fun Modifier.field(): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(Corner.field)
+    return focusRing(shape)
+        .onFocusChanged { focused = it.isFocused }
+        .background(Tone.fill, shape)
+        .border(1.dp, if (focused) Tone.edge else Color.Transparent, shape)
+}
+
+/**
+ * The line under a form's field: what went wrong ([error]) or what is going on. It keeps its
+ * height when there is nothing to say, so the buttons under it don't jump.
+ */
+@Composable
+fun FormStatus(message: String?, modifier: Modifier = Modifier, error: Boolean = true, top: Dp = 8.dp) {
+    Text(
+        message ?: " ", style = Type.callout, color = if (error) Tone.danger else Tone.secondary,
+        modifier = modifier.padding(top = top).then(if (message == null) Modifier.clearAndSetSemantics {} else Modifier),
+    )
+}
+
+/** Cancel beside the form's one action, at the trailing edge. */
+@Composable
+fun FormActions(onCancel: () -> Unit, modifier: Modifier = Modifier, primary: @Composable () -> Unit) {
+    Row(
+        modifier.fillMaxWidth().padding(top = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        QuietButton("Cancel", onCancel)
+        primary()
+    }
+}
+
+// Glyphs, drawn here: the Material icon packs aren't in the app, and these few are all it needs.
 
 /** A filled play triangle with softened corners, optically centred (nudged right of its box). */
 @Composable
