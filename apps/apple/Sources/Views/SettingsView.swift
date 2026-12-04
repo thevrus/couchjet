@@ -19,6 +19,8 @@ enum SettingKey {
     /// Filter the picture's colour more finely, for crisper coloured text and icons.
     static let chroma = "picture.chroma"
     static let frameRate = "picture.frameRate"
+    /// How the 16:9 picture meets a screen of another shape (`PictureFit`).
+    static let pictureFit = "picture.fit"
     static let haptics = "controls.haptics"
     static let adaptiveTriggers = "controls.adaptiveTriggers"
     static let microphone = "controls.microphone"
@@ -533,6 +535,7 @@ private struct PicturePage: View {
     @AppStorage(SettingKey.upscale) private var upscale = false
     @AppStorage(SettingKey.generatedFrames) private var generatedFrames = false
     @AppStorage(SettingKey.frameRate) private var frameRate = 60
+    @AppStorage(SettingKey.pictureFit) private var pictureFit = PictureFit.fit
     @AppStorage(SettingKey.pictureInPicture) private var pictureInPicture = false
     /// Read again whenever a display comes, goes or changes refresh rate.
     @State private var smoothMotion = GeneratedFramesReach.now
@@ -545,6 +548,15 @@ private struct PicturePage: View {
         case .balanced: "Almost as clear, and more steady on ordinary Wi-Fi."
         case .light: "Blurrier, but keeps playing when Wi-Fi is weak or busy."
         }
+    }
+
+    /// The chosen fit's description. On iPad and iPhone, also how to zoom by hand.
+    private var pictureFitNote: String {
+        #if os(iOS)
+        pictureFit.note + " Pinch to zoom in, double tap to zoom back out. Works while the on-screen controls are hidden."
+        #else
+        pictureFit.note
+        #endif
     }
 
     /// Smoother motion's description, naming the displays it works on when some can't.
@@ -579,6 +591,13 @@ private struct PicturePage: View {
                     Text("60 looks smoother. Changes apply the next time you play.")
                 }
                 .padChoice("frameRate", $frameRate, in: [60, 30])
+                Picker(selection: $pictureFit) {
+                    ForEach(PictureFit.allCases) { Text($0.title).tag($0) }
+                } label: {
+                    Text("Picture fit")
+                    Text(pictureFitNote)
+                }
+                .padChoice("pictureFit", $pictureFit, in: PictureFit.allCases)
             }
             Section {
                 Toggle(isOn: $hdr) {

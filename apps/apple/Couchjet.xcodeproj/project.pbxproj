@@ -16,6 +16,7 @@
 		18F27ACAA57A4330D045AAD6 /* LastCrashTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65EE38CDDD6A0948A82E7D7C /* LastCrashTests.swift */; };
 		1FBA12141F7483A0A7583897 /* LANEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D07B83B78EBD1FD490F0E303 /* LANEngine.swift */; };
 		216159039AD3333242E745AC /* InstallCount.swift in Sources */ = {isa = PBXBuildFile; fileRef = C74E510CFCE2EC8E5F60368D /* InstallCount.swift */; };
+		219FD4C46DE74C16B672CD49 /* PictureFitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0618E061F53DD9E33833923A /* PictureFitTests.swift */; };
 		23ABDEAAB95725CFBFA5A0AE /* PictureInPicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 051AD1EF2AD634A41E5A44FF /* PictureInPicture.swift */; };
 		24B5D73DF6887F2ACDE9EAD1 /* Library.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCD03F7EC238CC5C3B9FFF7F /* Library.swift */; };
 		267CDDF272FDDE162FAF3D1A /* Motion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6ADE3234AC916470A9E5A5E6 /* Motion.swift */; };
@@ -79,6 +80,7 @@
 		B8EEA4A073C2ABB9B40EE33B /* CouchjetWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CBB7203A4213C9964F4E451A /* CouchjetWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		BA838BD5C77D93C92898B25F /* VPN.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14C4D29E6414F4427EEB66ED /* VPN.swift */; };
 		BE1C94CA5229411DBEBB2E36 /* UpdateNotice.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4E0A5379CA34B2128B81614 /* UpdateNotice.swift */; };
+		BF0F310DB6E40E90F5D4258A /* PictureFit.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3AA6664F884F711DC050128 /* PictureFit.swift */; };
 		C1BE21001C610AD9D5B75919 /* LastCrash.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19CCEF2C2A1350D355ADECB6 /* LastCrash.swift */; };
 		C1E39AC2C7F8A4D28E920212 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 94A6CBAE4ABEAB2DC991E85E /* AppIcon.icon */; };
 		C58FFEE10F3822DA9C4581FD /* MiniWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4362AD6DD0E2B7CD95B0B3B6 /* MiniWindow.swift */; };
@@ -96,6 +98,7 @@
 		D84A25E69CDB9B348389C719 /* ButtonMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D4FB2920FF8BEA81746EE8 /* ButtonMap.swift */; };
 		D8CF767D6462E6CE57236EAD /* VideoLayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA55BE070C430BAA5884D026 /* VideoLayer.swift */; };
 		D9147AA1D4C8AF07D21D55C5 /* BluetoothBattery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 621DB061654DC6672BE8648E /* BluetoothBattery.swift */; };
+		DCDA3CFE0809B8B65D195217 /* PictureFit.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3AA6664F884F711DC050128 /* PictureFit.swift */; };
 		DEA99421796C58650211E35E /* DiagnosticsReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 565FDEC6B6717608DA2ADEF5 /* DiagnosticsReport.swift */; };
 		E0AE1C696A9D55E25FDC89CB /* UpdateNotice.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4E0A5379CA34B2128B81614 /* UpdateNotice.swift */; };
 		E171F82DB18F1488627DE51F /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60A347B6CD0981C13192847 /* LibraryView.swift */; };
@@ -165,6 +168,7 @@
 
 /* Begin PBXFileReference section */
 		051AD1EF2AD634A41E5A44FF /* PictureInPicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureInPicture.swift; sourceTree = "<group>"; };
+		0618E061F53DD9E33833923A /* PictureFitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureFitTests.swift; sourceTree = "<group>"; };
 		0A2D4F5C92A5D911644D86E1 /* LastFrames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LastFrames.swift; sourceTree = "<group>"; };
 		0BF4E2C7C0A9BD0F4F8574F3 /* rp_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rp_ffi.swift; sourceTree = "<group>"; };
 		0DF39CEDDC68AE2C1879D054 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
@@ -215,6 +219,7 @@
 		CBB7203A4213C9964F4E451A /* CouchjetWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = CouchjetWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		CCD03F7EC238CC5C3B9FFF7F /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
 		D07B83B78EBD1FD490F0E303 /* LANEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANEngine.swift; sourceTree = "<group>"; };
+		D3AA6664F884F711DC050128 /* PictureFit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureFit.swift; sourceTree = "<group>"; };
 		D74BD623E62BAB0484758BA2 /* ConsoleDetail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsoleDetail.swift; sourceTree = "<group>"; };
 		D9CCF04B79513F835534038A /* Controllers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Controllers.swift; sourceTree = "<group>"; };
 		DE3F1757E2A6660162EF9CC0 /* ButtonMapTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ButtonMapTests.swift; sourceTree = "<group>"; };
@@ -286,6 +291,7 @@
 				706392489B02BD928DE6180B /* InstallCountTests.swift */,
 				65EE38CDDD6A0948A82E7D7C /* LastCrashTests.swift */,
 				2048F08A492D390EF4B7B2A4 /* MiniWindowTests.swift */,
+				0618E061F53DD9E33833923A /* PictureFitTests.swift */,
 				264CADC2F547165A5F7BF8FD /* StreamSessionTests.swift */,
 				E4FB581ADA060100E9CA8672 /* VPNTests.swift */,
 				F9A15E178BF0A1F83FA08597 /* WidgetLinkTests.swift */,
@@ -351,6 +357,7 @@
 				35E2390803B612E13C1CD125 /* LicensesPage.swift */,
 				4362AD6DD0E2B7CD95B0B3B6 /* MiniWindow.swift */,
 				6ADE3234AC916470A9E5A5E6 /* Motion.swift */,
+				D3AA6664F884F711DC050128 /* PictureFit.swift */,
 				051AD1EF2AD634A41E5A44FF /* PictureInPicture.swift */,
 				1CF8FD14DC76CE6A8BBB6FB6 /* PSNSignIn.swift */,
 				FE3EC2592A8A94EB78867423 /* QuickMenu.swift */,
@@ -653,6 +660,7 @@
 				FDF7D2B8536E4BF7B602229F /* PSNSignIn.swift in Sources */,
 				02AC69DADDD4CDF605A99A37 /* PadFocus.swift in Sources */,
 				A0C51F45DE4689B6F9680761 /* Pairing.swift in Sources */,
+				BF0F310DB6E40E90F5D4258A /* PictureFit.swift in Sources */,
 				23ABDEAAB95725CFBFA5A0AE /* PictureInPicture.swift in Sources */,
 				391374383F512AA64F87F16D /* Platform.swift in Sources */,
 				31D0C38BB57726FB9616AB09 /* QuickMenu.swift in Sources */,
@@ -688,6 +696,7 @@
 				D3D3C2E6498660ECBD117DE4 /* InstallCountTests.swift in Sources */,
 				18F27ACAA57A4330D045AAD6 /* LastCrashTests.swift in Sources */,
 				62016D9FEFAF7293FDE8C42C /* MiniWindowTests.swift in Sources */,
+				219FD4C46DE74C16B672CD49 /* PictureFitTests.swift in Sources */,
 				E708030C37DED572410CFBD0 /* StreamSessionTests.swift in Sources */,
 				754E9C025877FDD737219071 /* VPNTests.swift in Sources */,
 				1394EBD574818056D0886C9E /* WidgetLinkTests.swift in Sources */,
@@ -725,6 +734,7 @@
 				6FB68DE98F17CD23A06E4447 /* PSNSignIn.swift in Sources */,
 				7C23350B9464A47D2717B02A /* PadFocus.swift in Sources */,
 				4B79D45D37979957F0862446 /* Pairing.swift in Sources */,
+				DCDA3CFE0809B8B65D195217 /* PictureFit.swift in Sources */,
 				306DFF593415B1017E434A66 /* PictureInPicture.swift in Sources */,
 				EF58357EFC04C00E9DB51677 /* Platform.swift in Sources */,
 				568A602F0F4429B02C3A9380 /* QuickMenu.swift in Sources */,

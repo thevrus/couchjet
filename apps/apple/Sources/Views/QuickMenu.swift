@@ -25,6 +25,8 @@ struct QuickMenu: View {
     let deband: Bool
     /// The finer filter for the picture's colour, for crisper coloured text and icons.
     let chroma: Bool
+    /// The "Picture fit" setting, changed from here for the next frame.
+    @Binding var fit: PictureFit
     let turningOff: Bool
     /// Why the console didn't turn off, shown in place of the connection line.
     let notice: String?
@@ -172,6 +174,12 @@ struct QuickMenu: View {
                                    isOn: Binding(get: { deband }, set: { _ in toggleDeband() }))
                             Toggle("Crisper Color Edges",
                                    isOn: Binding(get: { chroma }, set: { _ in toggleChroma() }))
+                        }
+                        Section {
+                            Picker("Picture Fit", selection: $fit) {
+                                ForEach(PictureFit.allCases) { Text($0.title).tag($0) }
+                            }
+                            .pickerStyle(.menu)
                         }
                     }
                     .accessibilityLabel("Picture, \(quality.title)\(hdr == true ? ", HDR" : "")")

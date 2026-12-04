@@ -45,6 +45,10 @@ struct VideoLayerView: PlatformViewWrapper {
     var deband = false
     /// The "Crisper color edges" setting.
     var chroma = false
+    /// The "Picture fit" setting. Picture in Picture asks for `.fit`.
+    var fit = PictureFit.fit
+    /// A pinch on top of it (iPad and iPhone).
+    var zoom = PictureZoom.none
 
     final class Host: PlatformView {
         let metal: CAMetalLayer
@@ -58,6 +62,8 @@ struct VideoLayerView: PlatformViewWrapper {
         var generatedFrames = false { didSet { applyGeneratedFrames() } }
         var deband = false { didSet { metal.setValue(deband, forKey: "rpDeband") } }
         var chroma = false { didSet { metal.setValue(chroma, forKey: "rpChroma") } }
+        var fit = PictureFit.fit { didSet { if fit != oldValue { place() } } }
+        var zoom = PictureZoom.none { didSet { if zoom != oldValue { place() } } }
 
         init(video: VideoLayer) {
             metal = video.layer
@@ -124,28 +130,31 @@ struct VideoLayerView: PlatformViewWrapper {
         #if os(macOS)
         override func layout() {
             super.layout()
-            fit()
+            layOutPicture()
         }
 
         override func viewDidChangeBackingProperties() {
             super.viewDidChangeBackingProperties()
-            fit()
+            layOutPicture()
         }
         #else
         override func layoutSubviews() {
             super.layoutSubviews()
-            fit()
+            layOutPicture()
         }
         #endif
 
-        private func fit() {
+        private var layerScale: CGFloat {
+            #if os(macOS)
+            window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+            #else
+            window?.display?.scale ?? traitCollection.displayScale
+            #endif
+        }
+
+        private func layOutPicture() {
             // Also here: `window.screen` can still be nil when the view first joins its window.
             applyScreen()
-            #if os(macOS)
-            let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-            #else
-            let scale = window?.display?.scale ?? traitCollection.displayScale
-            #endif
             CATransaction.begin()
             defer { CATransaction.commit() }
             CATransaction.setDisableActions(true)
@@ -153,13 +162,25 @@ struct VideoLayerView: PlatformViewWrapper {
             metal.frame = bounds
             pip.frame = bounds
             #endif
-            metal.contentsScale = scale
-            // The picture is 16:9: size the drawable to the fitted rect, the layer letterboxes.
-            let fitted = min(bounds.width, bounds.height * 16 / 9)
-            guard fitted >= 1 else { return }
+            metal.contentsScale = layerScale
+            place()
+        }
+
+        /// Sizes the drawable to the picture as laid out (see `PictureGeometry`) and shows the
+        /// part of it on screen. No extra pass: the presenter draws into the drawable as for Fit,
+        /// and a crop or pinch only changes which part of it the layer shows.
+        private func place() {
+            guard let placed = PictureGeometry.layer(in: bounds.size, fit: fit, zoom: zoom, pixelScale: layerScale)
+            else { return }
+            CATransaction.begin()
+            defer { CATransaction.commit() }
+            // A pinch follows the fingers: no implicit animation of `contentsRect`.
+            CATransaction.setDisableActions(true)
             // Only on a real change: layout runs far more often than the size changes.
-            let size = CGSize(width: (fitted * scale).rounded(), height: (fitted * 9 / 16 * scale).rounded())
-            if metal.drawableSize != size { metal.drawableSize = size }
+            if metal.drawableSize != placed.drawable { metal.drawableSize = placed.drawable }
+            // Unit coordinates from the top left; a Mac layer's contents start at the bottom.
+            // The crop there is always centred, so only the pinch (iPad and iPhone) cares.
+            if metal.contentsRect != placed.contentsRect { metal.contentsRect = placed.contentsRect }
         }
     }
 
@@ -171,5 +192,7 @@ struct VideoLayerView: PlatformViewWrapper {
         view.generatedFrames = generatedFrames
         view.deband = deband
         view.chroma = chroma
+        view.fit = fit
+        view.zoom = zoom
     }
 }
