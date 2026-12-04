@@ -76,17 +76,17 @@ const inputs = [
   {
     name: "DualSense",
     where: "Wherever you play",
-    works: "Buttons, sticks, rumble, adaptive triggers, the full touchpad and motion sensors. Haptics over USB. Built, not yet tested by hand on Android.",
+    works: "Buttons, sticks and rumble. On Mac and iPad, also adaptive triggers, the full touchpad, motion sensors and haptics over USB. On Android, built but not yet tested by hand.",
   },
   {
     name: "Xbox and other controllers",
     where: "Wherever you play",
-    works: "Buttons and sticks, with Share or a paddle as the touchpad.",
+    works: "Buttons and sticks. On Mac and iPad, Share or a paddle stands in for the touchpad.",
   },
   {
     name: "Keyboard and mouse",
     where: "Mac",
-    works: "WASD, mouse to aim, mouse buttons for R2, L2 and R3. Adjustable mouse speed, all remappable. Option+Command gives the pointer back. Built, not yet tested by hand in a game.",
+    works: "WASD, mouse to aim, mouse buttons for R2, L2 and R3. All remappable. Built, not yet tested by hand in a game.",
   },
   {
     name: "On-screen touch controls",
@@ -97,11 +97,6 @@ const inputs = [
     name: "Android TV remote",
     where: "Android TV",
     works: "Built, not yet tested by hand on a real TV.",
-  },
-  {
-    name: "Button remapping",
-    where: "Per controller type",
-    works: "Remap any button for DualSense, Xbox or other. Built, not yet tested by hand. On iPad, not yet tried.",
   },
 ];
 
@@ -267,7 +262,7 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
         <ul class="mt-[clamp(2rem,5vh,3.5rem)]">
           {
             inputs.map((i) => (
-              <li class="grid gap-x-8 gap-y-1 border-t border-ink/12 py-5 sm:grid-cols-[14rem_11rem_1fr]">
+              <li class="grid gap-x-8 gap-y-1 border-t border-ink/12 py-5 lg:grid-cols-[14rem_11rem_1fr]">
                 <h3 class="font-display text-title font-semibold tracking-title text-ink">{i.name}</h3>
                 <p class="text-ui text-ink/88">{i.where}</p>
                 <p class="max-w-[36rem] text-ui text-ink/88">{i.works}</p>
