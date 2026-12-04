@@ -21,7 +21,7 @@ Sony says you need a DUALSHOCK 4, DualSense or DualSense Edge, unless you use to
 
 - Buttons and sticks work as a game pad. We have not listed the exact layout here.
 - Share, or a paddle, stands in for the touchpad.
-- You can remap any button per controller type (DualSense, Xbox, other).
+- You can remap any button per controller type (DualSense, DualShock 4, Xbox, other).
 - Adaptive triggers are a DualSense feature, and an Xbox pad does not have them.
 
 ## The Guide button

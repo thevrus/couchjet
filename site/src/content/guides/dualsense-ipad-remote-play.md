@@ -26,6 +26,7 @@ Sony states controller support for mobile but gives no pairing steps on its page
 | Controller | What Couchjet passes through |
 |---|---|
 | DualSense | Buttons, sticks, rumble, adaptive triggers, full touchpad, motion sensors |
+| DualShock 4 | Buttons, sticks, rumble, touchpad, motion sensors, but no adaptive triggers (not yet tested by hand) |
 | Xbox and other pads | Buttons and sticks; Share or a paddle acts as the touchpad |
 | None | On-screen touch controls with PlayStation or Xbox symbols |
 

@@ -219,6 +219,16 @@ struct KeyboardMouseTests {
         #expect(ButtonMap.saved(for: .dualSense, in: defaults) == .standard)
     }
 
+    /// A map saved while the DualShock 4 counted as "other" carries over.
+    @Test func dualShockFallsBackToTheOldOtherMap() throws {
+        let defaults = try #require(UserDefaults(suiteName: "dualShockOld-\(UUID().uuidString)"))
+        var map = ButtonMap.standard
+        map[.pad(.a)] = .circle
+        map.save(for: .other, in: defaults)
+        #expect(ButtonMap.saved(for: .dualShock, in: defaults) == map)
+        #expect(ButtonMap.saved(for: .dualSense, in: defaults) == .standard)
+    }
+
     // MARK: When the pointer is held
 
     private typealias Situation = PointerHold.Situation
@@ -354,7 +364,9 @@ struct KeyboardMouseTests {
         look.step(dx: 0, dy: 0, dt: 0.008, speed: 1)
         #expect(look.stick.magnitude > after * 0.5)
     }
+}
 
+struct DualShockTests {
     /// A DualShock 4 has its own kind, with the PlayStation names and Share where the
     /// DualSense has Create.
     @Test func dualShockHasPlayStationNames() {

@@ -1212,7 +1212,7 @@ private struct ControllerStatus: View {
 
     private var detail: String {
         guard let pad else {
-            return "Turn it on. For a new controller, hold PS + Create until the light flashes, then choose it in Bluetooth settings."
+            return "Turn it on. For a new controller, hold PS + Create (PS + Share on a DualShock 4) until the light flashes, then choose it in Bluetooth settings."
         }
         if pad.charging { return "Charging" }
         return pad.isDualSense ? "Ready" : "Ready · Some features need a DualSense"

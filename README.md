@@ -94,9 +94,11 @@ account with us, and anyone can read the code.
 ### Controls
 - **DualSense:** buttons, sticks and rumble everywhere. On Mac and iPad, also adaptive triggers,
   the full touchpad, motion sensors and haptics on the pad's own actuators over USB
+- **DualShock 4 on Mac and iPad:** buttons, sticks, rumble, the touchpad and motion sensors. No
+  adaptive triggers. Not yet tested by hand
 - **Xbox and other controllers.** On Mac and iPad, Share or a paddle acts as the touchpad
 - Stick drift check that sets a dead zone for your exact controller
-- **Remap buttons** per controller type (DualSense, Xbox, other) on Mac and iPad, one map on Android *new*
+- **Remap buttons** per controller type (DualSense, DualShock 4, Xbox, other) on Mac and iPad, one map on Android *new*
 - **Keyboard and mouse on Mac:** WASD, mouse to aim, mouse buttons for R2/L2/R3, adjustable
   mouse speed, all remappable; Option+Command gives the pointer back *new*
 - **On-screen touch controls** on iPad and Android, with PlayStation or Xbox symbols
@@ -164,9 +166,9 @@ another network, but not yet over a phone's mobile data, where some carriers blo
 **Is my PlayStation password safe?** You sign in on Sony's own sign-in page. Couchjet never sees
 your password; it keeps only the pairing key your console gives it, on your device.
 
-**Does it track me?** No ads, no analytics, no IDs. The app sends one anonymous count a day
-(platform and version only, sent to PostHog with a fresh random ID each time), and a build without a
-PostHog key sends nothing.
+**Does it track me?** No ads, no profile, no lasting ID. The app sends an anonymous install count
+once, then one count a day you open it (platform and version only, sent to PostHog with a fresh
+random ID each time). If you turned the count off in an earlier version, it stays off.
 
 **Is it faster than Sony's app?** We haven't measured them side by side yet, so we won't say.
 Results and method will be posted here once we have them.

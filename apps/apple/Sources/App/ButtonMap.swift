@@ -509,7 +509,10 @@ struct ButtonMap: Equatable, Codable, Sendable {
     }
 
     static func saved(for kind: ControllerKind, in defaults: UserDefaults = .standard) -> ButtonMap {
-        guard let data = defaults.data(forKey: SettingKey.buttonMap(kind)),
+        // A DualShock 4 counted as "other" before it had its own kind, so its map may still be there.
+        let data = defaults.data(forKey: SettingKey.buttonMap(kind))
+            ?? (kind == .dualShock ? defaults.data(forKey: SettingKey.buttonMap(.other)) : nil)
+        guard let data,
               let map = try? JSONDecoder().decode(ButtonMap.self, from: data) else { return .standard }
         return map
     }

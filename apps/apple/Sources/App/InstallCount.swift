@@ -67,6 +67,14 @@ enum InstallCount {
     static let platform = ThisDevice.isPhone ? "ios" : "ipados"
     #endif
 
+    /// The old "Count this install" switch. Only `false` is read, and nothing writes it now.
+
+    static let optedOutKey = "privacy.countInstall"
+
+    static func optedOut(_ defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: optedOutKey) as? Bool == false
+    }
+
     private static let installSentKey = "count.installSent"
     private static let lastActiveKey = "count.lastActiveDay"
 
@@ -79,6 +87,8 @@ enum InstallCount {
         guard let key = projectKey(bundle.object(forInfoDictionaryKey: "CouchjetPostHogKey") as? String),
               let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         else { return }
+        // Someone who turned off "Count this install" while the switch existed stays uncounted.
+        guard !optedOut(defaults) else { return }
         let today = day(now)
         let state = State(
             installSent: defaults.bool(forKey: installSentKey),
