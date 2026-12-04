@@ -66,6 +66,14 @@ data class Console(
     /** The account says Remote Play is off on it: nothing plays until it is turned on at the console. */
     val remotePlayIsOff: Boolean get() = playsOverInternet && internet?.remotePlay == false
 
+    /**
+     * Setup can go through the PlayStation account instead of a code from the TV: a PS5 not set up
+     * here that the account lists with Remote Play on. [internet] is filled only after PSN listed
+     * the account's consoles, which needs the sign-in kept on this device. A console set up
+     * already is set up again with a code: account setup never replaces keys. As on the Mac.
+     */
+    val canPairThroughAccount: Boolean get() = !isPaired && isPs5 && internet?.remotePlay == true
+
     val mood: Mood
         get() = when (state) {
             ConsoleState.Ready -> Mood.Standby

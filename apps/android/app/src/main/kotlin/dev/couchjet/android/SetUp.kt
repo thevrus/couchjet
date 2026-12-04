@@ -76,7 +76,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.rp_ffi.PairingException
+import uniffi.rp_ffi.PsnPairingException
 import uniffi.rp_ffi.pairConsole
+import uniffi.rp_ffi.pairConsolePsn
 import uniffi.rp_ffi.psnLoginUrl
 import uniffi.rp_ffi.psnRedirectUrl
 import uniffi.rp_ffi.psnSignIn
@@ -125,11 +127,31 @@ object Pairing {
         accountVersion++
     }
 
+    /** Where pairing keys live, created if missing; the stream screen reads the same place. */
+    private fun keysDir(context: Context): String = File(context.filesDir, "keys").apply { mkdirs() }.absolutePath
+
     /** Registers with the console and saves its keys. Takes up to about 10 s. */
     suspend fun pair(context: Context, address: String, pin: String) {
         val account = accountId(context) ?: throw NotSignedIn()
-        val dir = File(context.filesDir, "keys").apply { mkdirs() }.absolutePath
+        val dir = keysDir(context)
         withContext(Dispatchers.IO) { pairConsole(address, pin, account, dir) }
+    }
+
+    /**
+     * Registers with the console through the signed-in PlayStation account, no code from the TV,
+     * and saves its keys where [pair] does. [internetId] is the account's id for the console
+     * ([Console.internet]). Never replaces a saved pairing (Rust keeps the new keys aside), and
+     * is tried once: never retried here. A few seconds, up to about two minutes.
+     */
+    suspend fun pairThroughAccount(context: Context, internetId: String) {
+        val dir = keysDir(context)
+        withContext(Dispatchers.IO) { pairConsolePsn(internetId, dir) }
+    }
+
+    /** Plain words for a failed setup through the account; the type goes to the log only. */
+    fun accountProblem(context: Context, e: Throwable): String {
+        Log.w("Couchjet", "account setup failed: ${e.javaClass.simpleName}")
+        return accountProblemText(e, context.thisDevice)
     }
 
     /** Plain words for what went wrong; the technical detail goes to the log only. */
@@ -148,6 +170,18 @@ object Pairing {
 }
 
 class NotSignedIn : Exception("not signed in")
+
+/** The Mac's words for each way setup through the account can fail. Most point to the code. */
+fun accountProblemText(e: Throwable, device: String): String = when (e) {
+    is PsnPairingException.AlreadyPaired -> "This PlayStation is already set up on $device. Nothing was changed. To set it up again, use a code from your TV."
+    is PsnPairingException.NotLinked -> "This PlayStation isn’t linked to your PlayStation Network account anymore. Use a code from your TV instead."
+    is PsnPairingException.RemotePlayOff -> "Remote Play is off on this PlayStation. Turn it on in Settings › System › Remote Play, then try again."
+    is PsnPairingException.SignInNeeded -> "Sign in to PlayStation Network again, or use a code from your TV instead."
+    is PsnPairingException.Unreachable, is PsnPairingException.NoPath ->
+        "Your PlayStation didn’t answer. Make sure it’s on or in rest mode, then try again, or use a code from your TV."
+    is PsnPairingException.NotSaved -> "Your PlayStation answered, but setup couldn’t be saved on $device. Use a code from your TV instead."
+    else -> "Setup through your account didn’t finish. Try again, or use a code from your TV instead."
+}
 
 /** HTTPS on sony.com, playstation.com or sonyentertainmentnetwork.com, or a subdomain of one. */
 fun isSonyPage(url: android.net.Uri): Boolean = isSonyHost(url.scheme, url.host)
@@ -181,6 +215,8 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
     val code = codeState.text.toString()
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // The person chose the code from the TV over setup through the account.
+    var usesCode by remember { mutableStateOf(false) }
     // The sheet can't be closed while pairing; hiding it would leave the pair running unseen.
     Sheet(onDismissRequest = close, dismissible = !busy) {
         // Apple's form sheet: title, instructions, one field, a status line, then Cancel and the action.
@@ -201,6 +237,57 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                 FormStatus(null, top = 20.dp)
                 FormActions(onCancel = close) {
                     PrimaryButton("Sign In", { signingIn = true }, modifier = Modifier.focusRequester(primary), size = ControlSize.Large)
+                }
+            } else if (console.canPairThroughAccount && !usesCode) {
+                // The default where it can work: no code from the TV. One try per press, never
+                // retried on its own (each registration may add this device on the console again).
+                val internetId = console.internet?.id
+                val submit = {
+                    if (!busy && internetId != null) {
+                        busy = true
+                        error = null
+                        scope.launch {
+                            try {
+                                // Rust finishes and saves the keys even if the sheet goes away.
+                                withContext(NonCancellable) {
+                                    Pairing.pairThroughAccount(context, internetId)
+                                    onPaired()
+                                }
+                                close()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                error = Pairing.accountProblem(context, e)
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    }
+                }
+                Text(
+                    "${console.name} is linked to your PlayStation Network account, so ${context.thisDevice} can set it up " +
+                        "without a code from your TV. Keep it on or in rest mode. It can take up to a minute.",
+                    style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 6.dp),
+                )
+                val primary = remember { FocusRequester() }
+                val keys = LocalInputModeManager.current.inputMode == InputMode.Keyboard
+                LaunchedEffect(Unit) { if (keys) runCatching { primary.requestFocus() } }
+                QuietButton(
+                    "Use a code from your TV instead",
+                    {
+                        usesCode = true
+                        error = null
+                    },
+                    modifier = Modifier.padding(top = 14.dp).offset(x = (-12).dp),
+                    prominent = true,
+                    enabled = !busy,
+                )
+                FormStatus(error ?: if (busy) "Setting up through your account…" else null, error = error != null, top = 0.dp)
+                FormActions(onCancel = { if (!busy) close() }) {
+                    PrimaryButton(
+                        "Pair with your PlayStation account", { submit() },
+                        modifier = Modifier.focusRequester(primary), size = ControlSize.Large, busy = busy,
+                    )
                 }
             } else {
                 val submit = {
