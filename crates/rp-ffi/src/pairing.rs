@@ -1,14 +1,19 @@
-//! PSN sign-in and PIN pairing for the native apps. Platform-neutral: the app only shows the
-//! sign-in page and the code field.
+//! PSN sign-in and pairing for the native apps, with the PIN or through the PSN account.
+//! Platform-neutral: the app only shows the sign-in page and the code field.
 //!
 //! Every call here blocks on the network; the app runs them off the main thread.
-//! Sign-in tokens never leave rp-psn (it keeps them in the Keychain). `pair_console` writes the keys straight to the keys
-//! directory as a `.regist` file (`rp_core::RegistFile`); `console_keys` reads them back for
-//! the app's `EngineConfig`, the only place they cross this boundary.
+//! Sign-in tokens never leave rp-psn (it keeps them in the Keychain). `pair_console` and
+//! `pair_console_psn` write the keys straight to the keys directory as a `.regist` file
+//! (`rp_core::RegistFile`); `console_keys` reads them back for the app's `EngineConfig`, the
+//! only place they cross this boundary.
 
-use rp_core::{RegistFile, hex};
+use crate::EngineFailure;
+use crate::remote::{Stage, failure};
+use rp_core::{RegistFile, SessionError, hex};
+use rp_proto::regist::RegistResult;
 use std::net::IpAddr;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 /// The page the app shows for PSN sign-in.
 #[uniffi::export]
@@ -106,6 +111,134 @@ pub fn pair_console(host: String, pin: String, account_id: String, keys_dir: Str
     Ok(PairedConsole { nickname: p.nickname, mac, target })
 }
 
+/// Why pairing through the PSN account didn't finish. No variant carries a key, token, account
+/// id or console id.
+#[derive(Debug, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum PsnPairingError {
+    /// A pairing for this console (same name, or once the console has answered, same MAC) is
+    /// already saved. It is left as it is. When found only after the console registered this
+    /// device, the new keys are kept beside it in `<mac>.regist.new`, unused.
+    #[error("a pairing for this console is already saved")]
+    AlreadyPaired,
+    /// The console is not, or no longer, linked to the signed-in account.
+    #[error("the console isn't linked to this PlayStation Network account")]
+    NotLinked,
+    #[error("Remote Play is off on the console")]
+    RemotePlayOff,
+    /// No sign-in is kept, or Sony no longer accepts it: the person signs in again.
+    #[error("sign in to PlayStation Network again")]
+    SignInNeeded,
+    /// `detail` names the PSN step and status, never an id, token or address.
+    #[error("PlayStation Network didn't answer ({detail})")]
+    PsnUnavailable { detail: String },
+    /// The console didn't join the PSN session or didn't answer the registration.
+    #[error("the console didn't answer")]
+    Unreachable,
+    /// The console answered through PSN, but no direct connection to it could be made.
+    #[error("no direct connection to the console from this network")]
+    NoPath,
+    /// The console registered this device but the keys could not be saved as a pairing. They
+    /// are in `<mac>.regist.new` when even that could be written.
+    #[error("the keys could not be saved")]
+    NotSaved,
+    /// Anything else, in words for the log. Never holds a key or id.
+    #[error("{detail}")]
+    Other { detail: String },
+}
+
+impl From<EngineFailure> for PsnPairingError {
+    fn from(f: EngineFailure) -> Self {
+        match f {
+            EngineFailure::SignInNeeded => Self::SignInNeeded,
+            EngineFailure::PsnUnavailable { detail } => Self::PsnUnavailable { detail },
+            EngineFailure::Unreachable => Self::Unreachable,
+            EngineFailure::NoPath => Self::NoPath,
+            EngineFailure::RemotePlayOff => Self::RemotePlayOff,
+            EngineFailure::Other { message } => Self::Other { detail: message },
+            f @ (EngineFailure::CannotWake | EngineFailure::Busy | EngineFailure::ConnectionLost) => {
+                Self::Other { detail: format!("{f:?}") }
+            }
+        }
+    }
+}
+
+impl From<SessionError> for PsnPairingError {
+    fn from(e: SessionError) -> Self {
+        match e {
+            SessionError::Unreachable => Self::Unreachable,
+            SessionError::RemotePlayOff => Self::RemotePlayOff,
+            SessionError::Other(detail) => Self::Other { detail },
+            e => Self::Other { detail: e.to_string() },
+        }
+    }
+}
+
+/// Pairs with the PS5 `console_id` names (a `PsnLinkedConsole` id) through the signed-in PSN
+/// account, without a PIN: a PSN session and a hole punch, then the same registration a PIN
+/// pairing does, keyed by the session instead of the PIN. The keys are saved as PIN pairing
+/// saves them (`<keys_dir>/<mac>.regist`), so play on the home network reads them unchanged.
+///
+/// Never replaces a pairing: one already saved under the console's name stops it before PSN is
+/// asked, with nothing changed. One found only after the console registered this device (same
+/// MAC) is left as it is, and the new keys go to a side file: keys the console handed out are
+/// never dropped. Takes a few seconds, up to about two minutes when PSN or the console is slow.
+/// Logs nothing.
+#[uniffi::export]
+pub fn pair_console_psn(console_id: String, keys_dir: String) -> Result<PairedConsole, PsnPairingError> {
+    let consoles = crate::remote::account().consoles().map_err(|e| failure(&e, Stage::Account))?;
+    let console = consoles.iter().find(|c| c.duid.eq_ignore_ascii_case(&console_id)).ok_or(PsnPairingError::NotLinked)?;
+    if !console.remote_play {
+        return Err(PsnPairingError::RemotePlayOff);
+    }
+    // Never set: the app keeps its setup sheet open until this returns.
+    let stop = AtomicBool::new(false);
+    register_and_save(Path::new(&keys_dir), &console.name, || {
+        let link = crate::remote::link_to(console, &stop, &|| {}, &|_| {})
+            .map_err(|e| e.map_or_else(|| PsnPairingError::Other { detail: "stopped".into() }, Into::into))?;
+        Ok(rp_core::register_remote(link, &stop)?)
+    })
+}
+
+/// The steps of [`pair_console_psn`] around the registration, which `register` runs and which
+/// hands back the console's answer and the PSN link. The link is dropped (leaving the PSN
+/// session, a network call) only once the keys are on disk.
+fn register_and_save<L>(
+    dir: &Path,
+    name: &str,
+    register: impl FnOnce() -> Result<(RegistResult, L), PsnPairingError>,
+) -> Result<PairedConsole, PsnPairingError> {
+    // Before PSN: registering adds this device on the console, so a pairing already saved
+    // under this name stops it here. A folder that can't be read stops it too.
+    let found = RegistFile::existing(dir, None, Some(name))
+        .map_err(|e| PsnPairingError::Other { detail: format!("couldn't read the keys folder: {e}") })?;
+    if !found.is_empty() {
+        return Err(PsnPairingError::AlreadyPaired);
+    }
+    let (result, link) = register()?;
+    let file = RegistFile::from_result(&result);
+    let saved = save_new(&file, dir);
+    drop(link);
+    saved?;
+    Ok(PairedConsole {
+        nickname: result.server_nickname,
+        mac: file.mac.unwrap_or_default(),
+        target: file.target.unwrap_or_default(),
+    })
+}
+
+/// Saves `file` as a new pairing in `dir`. The MAC is known only now, so a pairing already
+/// there for the same MAC or nickname is checked for again: it is left alone and the keys go to
+/// a side file ([`RegistFile::save_aside`]), as does anything [`RegistFile::save`] fails on.
+fn save_new(file: &RegistFile, dir: &Path) -> Result<(), PsnPairingError> {
+    // A folder that cannot be read counts as a clash: nothing in it is put at risk.
+    let clash = RegistFile::existing(dir, file.mac.as_deref(), file.nickname.as_deref()).map_or(true, |f| !f.is_empty());
+    if !clash && file.save(dir).is_ok() {
+        return Ok(());
+    }
+    let _ = file.save_aside(dir);
+    Err(if clash { PsnPairingError::AlreadyPaired } else { PsnPairingError::NotSaved })
+}
+
 /// A paired console's keys, for `EngineConfig`. `Debug` never shows them.
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ConsoleKeys {
@@ -172,5 +305,176 @@ mod tests {
         assert!(console_keys(d, Some("001122334455".into()), "Living Room".into()).is_none());
         assert_eq!(format!("{:?}", ConsoleKeys { regist_key: vec![7; 16], rp_key: vec![8; 16] }), "ConsoleKeys { <redacted> }");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    use rp_proto::target::Target;
+    use std::cell::Cell;
+    use std::path::PathBuf;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rp-ffi-psn-pair-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> =
+            std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    /// What a PS5 answers a registration with. No console or PSN involved.
+    fn answer(mac: [u8; 6], nickname: &str, key: u8) -> RegistResult {
+        RegistResult {
+            target: Target::Ps5_1,
+            ap_ssid: String::new(),
+            ap_bssid: String::new(),
+            ap_key: String::new(),
+            ap_name: String::new(),
+            server_mac: mac,
+            server_nickname: nickname.into(),
+            rp_regist_key: [key; 16],
+            rp_key_type: 0,
+            rp_key: [key + 1; 16],
+        }
+    }
+
+    const MAC: [u8; 6] = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
+
+    /// Stands in for the PSN link: on drop (leaving the PSN session) it records whether the
+    /// keys were already on disk.
+    struct Link<'a> {
+        dir: &'a Path,
+        keys_on_disk_at_leave: &'a Cell<Option<bool>>,
+    }
+
+    impl Drop for Link<'_> {
+        fn drop(&mut self) {
+            let any = std::fs::read_dir(self.dir).unwrap().any(|e| {
+                let name = e.unwrap().file_name().to_string_lossy().into_owned();
+                name.ends_with(".regist") || name.contains(".regist.new")
+            });
+            self.keys_on_disk_at_leave.set(Some(any));
+        }
+    }
+
+    #[test]
+    fn psn_pairing_saves_keys_as_pin_pairing_does_before_leaving_psn() {
+        let dir = temp_dir("fresh");
+        let left = Cell::new(None);
+        let paired =
+            register_and_save(&dir, "Den", || Ok((answer(MAC, "Den", 1), Link { dir: &dir, keys_on_disk_at_leave: &left })))
+                .unwrap();
+        assert_eq!(paired, PairedConsole { nickname: "Den".into(), mac: "aabbccddeeff".into(), target: "Ps5_1".into() });
+        assert_eq!(left.get(), Some(true), "keys saved before the PSN session is left");
+        assert_eq!(files(&dir), ["aabbccddeeff.regist"]);
+        // What play on the home network reads: the same lookup the app uses after a PIN pairing.
+        let keys = console_keys(dir.to_string_lossy().into_owned(), Some("AABBCCDDEEFF".into()), "Den".into()).unwrap();
+        assert_eq!((keys.regist_key, keys.rp_key), (vec![1; 16], vec![2; 16]));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("aabbccddeeff.regist")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_pairing_saved_under_the_name_stops_it_before_psn_is_asked() {
+        let dir = temp_dir("same-name");
+        let old = RegistFile::from_result(&answer([1, 2, 3, 4, 5, 6], "Living Room", 7)).to_text();
+        std::fs::write(dir.join("old.regist"), &old).unwrap();
+        let asked = Cell::new(false);
+        let e = register_and_save(&dir, "LIVING ROOM", || -> Result<(RegistResult, ()), _> {
+            asked.set(true);
+            Err(PsnPairingError::Unreachable)
+        })
+        .unwrap_err();
+        assert_eq!(e, PsnPairingError::AlreadyPaired);
+        assert!(!asked.get(), "PSN must not be asked");
+        assert_eq!(std::fs::read_to_string(dir.join("old.regist")).unwrap(), old);
+        assert_eq!(files(&dir), ["old.regist"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The console was renamed since it was paired: only its answer (its MAC) shows the clash.
+    /// The old pairing stays as it was, and the keys the console handed out are kept aside.
+    #[test]
+    fn a_pairing_for_the_same_console_found_after_registering_keeps_both() {
+        let dir = temp_dir("same-mac");
+        let old = RegistFile::from_result(&answer(MAC, "Old Name", 7)).to_text();
+        std::fs::write(dir.join("aabbccddeeff.regist"), &old).unwrap();
+        let left = Cell::new(None);
+        let e = register_and_save(&dir, "New Name", || {
+            Ok((answer(MAC, "New Name", 1), Link { dir: &dir, keys_on_disk_at_leave: &left }))
+        })
+        .unwrap_err();
+        assert_eq!(e, PsnPairingError::AlreadyPaired);
+        assert_eq!(left.get(), Some(true));
+        assert_eq!(std::fs::read_to_string(dir.join("aabbccddeeff.regist")).unwrap(), old);
+        assert_eq!(files(&dir), ["aabbccddeeff.regist", "aabbccddeeff.regist.new"]);
+        let aside = RegistFile::load(&dir.join("aabbccddeeff.regist.new")).unwrap();
+        assert_eq!(aside, RegistFile::from_result(&answer(MAC, "New Name", 1)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_registration_saves_nothing() {
+        let dir = temp_dir("refused");
+        let e = register_and_save(&dir, "Den", || -> Result<(RegistResult, ()), _> {
+            Err(SessionError::Other("The console did not accept this PSN account for Remote Play".into()).into())
+        })
+        .unwrap_err();
+        assert!(matches!(e, PsnPairingError::Other { .. }));
+        assert!(files(&dir).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn keys_that_cannot_be_saved_are_reported_and_nothing_else_is_touched() {
+        let dir = temp_dir("not-a-folder");
+        // A file where the folder should be: neither the pairing nor the side file can go in.
+        let blocked = dir.join("keys");
+        std::fs::write(&blocked, "").unwrap();
+        let e = register_and_save(&blocked, "Den", || Ok((answer(MAC, "Den", 1), ()))).unwrap_err();
+        assert!(matches!(e, PsnPairingError::Other { .. } | PsnPairingError::AlreadyPaired | PsnPairingError::NotSaved), "{e:?}");
+        assert_eq!(files(&dir), ["keys"]);
+        assert_eq!(std::fs::read_to_string(&blocked).unwrap(), "");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn psn_pairing_errors_name_no_key_or_id() {
+        let all = [
+            PsnPairingError::AlreadyPaired,
+            PsnPairingError::NotLinked,
+            PsnPairingError::RemotePlayOff,
+            PsnPairingError::SignInNeeded,
+            PsnPairingError::from(EngineFailure::PsnUnavailable { detail: "create session: HTTP 503".into() }),
+            PsnPairingError::Unreachable,
+            PsnPairingError::NoPath,
+            PsnPairingError::NotSaved,
+            PsnPairingError::from(EngineFailure::Busy),
+        ];
+        for e in all {
+            let text = format!("{e} {e:?}");
+            assert!(!text.contains("0101") && !text.contains("aabbcc"), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_went_wrong_on_the_way_to_the_console_keeps_its_meaning() {
+        assert_eq!(PsnPairingError::from(EngineFailure::SignInNeeded), PsnPairingError::SignInNeeded);
+        assert_eq!(PsnPairingError::from(EngineFailure::RemotePlayOff), PsnPairingError::RemotePlayOff);
+        assert_eq!(PsnPairingError::from(EngineFailure::NoPath), PsnPairingError::NoPath);
+        assert_eq!(PsnPairingError::from(EngineFailure::Unreachable), PsnPairingError::Unreachable);
+        assert_eq!(PsnPairingError::from(SessionError::Unreachable), PsnPairingError::Unreachable);
+        assert_eq!(
+            PsnPairingError::from(failure(&rp_psn::Error::Status(503), Stage::Console)),
+            PsnPairingError::PsnUnavailable { detail: "session: HTTP 503".into() }
+        );
     }
 }

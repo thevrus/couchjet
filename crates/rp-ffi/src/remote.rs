@@ -250,9 +250,18 @@ pub(crate) fn link(
     finding_path: &dyn Fn(),
     path_found: &dyn Fn(bool),
 ) -> Result<RemoteLink, Option<EngineFailure>> {
-    let stopped = || stop.load(Ordering::SeqCst);
     let consoles = account().consoles().map_err(|e| failure(&e, Stage::Account))?;
-    let console = pick(&consoles, id)?;
+    link_to(pick(&consoles, id)?, stop, finding_path, path_found)
+}
+
+/// [`link`] to a console already picked from the account's list.
+pub(crate) fn link_to(
+    console: &PsnConsole,
+    stop: &AtomicBool,
+    finding_path: &dyn Fn(),
+    path_found: &dyn Fn(bool),
+) -> Result<RemoteLink, Option<EngineFailure>> {
+    let stopped = || stop.load(Ordering::SeqCst);
     // Declared before the session so that they outlive it: on an early return the session is
     // left first, then it stops counting as open, then the next attempt may start.
     let _opening = opening(stop).ok_or(None)?;
