@@ -485,6 +485,7 @@ private fun HelpPage(onBack: () -> Unit) {
         FormSection {
             ActionRow(
                 "Report a problem", "Copy Report", Modifier.focusRequester(first),
+                noteBelow = true,
                 note = if (copied) "Copied. Paste it into your report." else
                     "Copies the app and Android versions, ${context.thisDevice}’s model, the picture you asked for, the last minute of your last game’s log, and the last crash if Couchjet crashed in the past 30 days. Your console’s name, network addresses and keys are left out.",
             ) {
@@ -722,6 +723,7 @@ internal fun ActionRow(
     action: String,
     modifier: Modifier = Modifier,
     note: String? = null,
+    noteBelow: Boolean = false,
     usable: Boolean = true,
     onClick: () -> Unit,
 ) {
@@ -734,6 +736,7 @@ internal fun ActionRow(
             .clickable(role = Role.Button, onClickLabel = action) { if (usable) onClick() }
             .semantics { if (!usable) disabled() },
         note = note,
+        noteBelow = noteBelow,
         trailing = if (!usable) null else {
             {
                 Text(

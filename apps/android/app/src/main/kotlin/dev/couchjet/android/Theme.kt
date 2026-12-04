@@ -64,6 +64,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -455,7 +457,7 @@ fun PrimaryButton(
             .defaultMinSize(minWidth = 132.dp)
             .background(if (usable) Color.White else Color.White.copy(alpha = 0.35f), CircleShape)
             .press(source, usable, onClick)
-            .semantics { if (busy) stateDescription = "Working" }
+            .semantics { if (busy) stateDescription = "In progress" }
             .padding(horizontal = 26.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -574,7 +576,9 @@ fun Modifier.field(): Modifier {
 fun FormStatus(message: String?, modifier: Modifier = Modifier, error: Boolean = true, top: Dp = 8.dp) {
     Text(
         message ?: " ", style = Type.callout, color = if (error) Tone.danger else Tone.secondary,
-        modifier = modifier.padding(top = top).then(if (message == null) Modifier.clearAndSetSemantics {} else Modifier),
+        modifier = modifier.padding(top = top).then(
+            if (message == null) Modifier.clearAndSetSemantics {} else Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        ),
     )
 }
 

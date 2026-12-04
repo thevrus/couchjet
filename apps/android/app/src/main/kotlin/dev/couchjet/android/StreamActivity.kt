@@ -1136,9 +1136,12 @@ class StreamActivity : ComponentActivity() {
                     }
                     // One step fades into the next.
                     Crossfade(step, Modifier.padding(top = 6.dp), animationSpec = if (still) snap() else Motion.swap(), label = "step") {
-                        Text(
-                            it, style = Type.title3.copy(fontWeight = FontWeight.Normal), color = Tone.secondary,
-                            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
+                        // Two lines at most, shrinking so a large font scale stays clear of the ring.
+                        BasicText(
+                            it, style = Type.title3.copy(fontWeight = FontWeight.Normal, color = Tone.secondary, textAlign = TextAlign.Center),
+                            maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            autoSize = TextAutoSize.StepBased(minFontSize = Type.subheadline.fontSize, maxFontSize = Type.title3.fontSize),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     GlassButton("Cancel", enabled = active, onClick = {

@@ -380,8 +380,9 @@ private fun Hero(library: Library, console: Console, live: LiveSession?, onAdd: 
             // The hint says to search again, and the menu is a long way to go for it.
             if (console.remotePlayIsOff) {
                 QuietButton(
-                    "Search Again", { scope.launch { library.scan(askAccount = true) } },
-                    modifier = Modifier.offset(x = (-12).dp), prominent = true, enabled = !library.isScanning,
+                    "Search Again", { if (!library.isScanning) scope.launch { library.scan(askAccount = true) } },
+                    // Stays enabled so the remote keeps its focus here while a search runs.
+                    modifier = Modifier.offset(x = (-12).dp), prominent = true,
                 )
             }
         }
@@ -842,7 +843,7 @@ private fun AddConsoleSheet(library: Library, close: () -> Unit) {
     }
     // The Mac's form sheet: title, instructions, one field, a status line, Cancel beside the action.
     // An address is longer than a code, so it is set a size down and unspaced.
-    val field = Type.code.copy(fontSize = 28.sp, lineHeight = 34.sp, letterSpacing = 0.sp, textAlign = TextAlign.Center, color = Tone.primary)
+    val field = Type.code.copy(fontSize = 24.sp, lineHeight = 34.sp, letterSpacing = 0.sp, textAlign = TextAlign.Center, color = Tone.primary)
     // As on the Mac, it can't be closed while it looks: the search would carry on unseen.
     Sheet(onDismissRequest = close, dismissible = !busy) {
         Column(Modifier.padding(horizontal = Layout.sheet).padding(bottom = Layout.sheet).imePadding()) {
