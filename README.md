@@ -92,11 +92,11 @@ account with us, and anyone can read the code.
   Space, and keep playing with the controller while you do something else
 
 ### Controls
-- **DualSense:** buttons, sticks, rumble, adaptive triggers, the full touchpad and motion sensors,
-  plus haptics on the pad's own actuators over USB
-- **Xbox and other controllers**, with Share or a paddle as the touchpad
+- **DualSense:** buttons, sticks and rumble everywhere. On Mac and iPad, also adaptive triggers,
+  the full touchpad, motion sensors and haptics on the pad's own actuators over USB
+- **Xbox and other controllers.** On Mac and iPad, Share or a paddle acts as the touchpad
 - Stick drift check that sets a dead zone for your exact controller
-- **Remap any button** per controller type (DualSense, Xbox, other) *new*
+- **Remap buttons** per controller type (DualSense, Xbox, other) on Mac and iPad, one map on Android *new*
 - **Keyboard and mouse on Mac:** WASD, mouse to aim, mouse buttons for R2/L2/R3, adjustable
   mouse speed, all remappable; Option+Command gives the pointer back *new*
 - **On-screen touch controls** on iPad and Android, with PlayStation or Xbox symbols
