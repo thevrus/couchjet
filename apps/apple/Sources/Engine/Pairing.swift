@@ -148,6 +148,7 @@ enum PairingProblem: LocalizedError {
 /// code from the TV always works instead, so most of these point there.
 enum AccountPairingProblem: LocalizedError, Equatable {
     case alreadySetUp
+    case stillRunning
     case notLinked
     case remotePlayOff
     case signInNeeded
@@ -158,6 +159,7 @@ enum AccountPairingProblem: LocalizedError, Equatable {
     init(_ error: PsnPairingError) {
         switch error {
         case .AlreadyPaired: self = .alreadySetUp
+        case .AlreadyRunning: self = .stillRunning
         case .NotLinked: self = .notLinked
         case .RemotePlayOff: self = .remotePlayOff
         case .SignInNeeded: self = .signInNeeded
@@ -169,7 +171,8 @@ enum AccountPairingProblem: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .alreadySetUp: "This PlayStation is already set up on this \(ThisDevice.name). Nothing was changed. To set it up again, use a code from your TV."
+        case .alreadySetUp: "A PlayStation with this name is already set up on this \(ThisDevice.name). Nothing was changed. To set it up again, use a code from your TV."
+        case .stillRunning: "Setup through your account is still running. Wait a moment, then try again."
         case .notLinked: "This PlayStation isn’t linked to your PlayStation Network account anymore. Use a code from your TV instead."
         case .remotePlayOff: "Remote Play is off on this PlayStation. Turn it on in Settings ›\u{00A0}System ›\u{00A0}Remote Play, then try again."
         case .signInNeeded: "Sign in to PlayStation Network again, or use a code from your TV instead."

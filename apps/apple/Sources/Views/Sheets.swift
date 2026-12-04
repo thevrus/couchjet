@@ -40,7 +40,7 @@ struct PairingSheet: View {
             } else if usesAccount {
                 FormSheet(
                     title: "Set Up \(console.name)",
-                    instructions: "\(console.name) is linked to your PlayStation Network account, so this \(ThisDevice.name) can set it up without a code from your TV. Keep it on or in rest mode. It can take up to a minute.",
+                    instructions: "\(console.name) is linked to your PlayStation Network account, so this \(ThisDevice.name) can set it up without a code from your TV. Keep it on or in rest mode. It can take up to two minutes.",
                     message: error ?? (isPairing ? "Setting up through your account…" : nil), isError: error != nil,
                     primaryTitle: "Pair with your PlayStation account", isBusy: isPairing, canSubmit: true,
                     submit: { Task { await pairThroughAccount() } }
@@ -85,6 +85,8 @@ struct PairingSheet: View {
         .sheet(isPresented: $isSigningIn) {
             PSNSignInSheet {}
         }
+        // A swipe down on iPad would hide a setup that keeps running.
+        .interactiveDismissDisabled(isPairing)
     }
 
     private func useCode() {

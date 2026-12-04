@@ -173,7 +173,8 @@ class NotSignedIn : Exception("not signed in")
 
 /** The Mac's words for each way setup through the account can fail. Most point to the code. */
 fun accountProblemText(e: Throwable, device: String): String = when (e) {
-    is PsnPairingException.AlreadyPaired -> "This PlayStation is already set up on $device. Nothing was changed. To set it up again, use a code from your TV."
+    is PsnPairingException.AlreadyPaired -> "A PlayStation with this name is already set up on $device. Nothing was changed. To set it up again, use a code from your TV."
+    is PsnPairingException.AlreadyRunning -> "Setup through your account is still running. Wait a moment, then try again."
     is PsnPairingException.NotLinked -> "This PlayStation isn’t linked to your PlayStation Network account anymore. Use a code from your TV instead."
     is PsnPairingException.RemotePlayOff -> "Remote Play is off on this PlayStation. Turn it on in Settings › System › Remote Play, then try again."
     is PsnPairingException.SignInNeeded -> "Sign in to PlayStation Network again, or use a code from your TV instead."
@@ -266,7 +267,7 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                 }
                 Text(
                     "${console.name} is linked to your PlayStation Network account, so ${context.thisDevice} can set it up " +
-                        "without a code from your TV. Keep it on or in rest mode. It can take up to a minute.",
+                        "without a code from your TV. Keep it on or in rest mode. It can take up to two minutes.",
                     style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 6.dp),
                 )
                 val primary = remember { FocusRequester() }

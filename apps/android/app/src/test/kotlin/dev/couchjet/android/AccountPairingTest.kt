@@ -25,7 +25,7 @@ class AccountPairingTest {
     /** Plain words for every failure: no semicolon, no em dash, no PSN detail. */
     @Test fun everyFailureReadsPlainly() {
         val all = listOf(
-            PsnPairingException.AlreadyPaired(), PsnPairingException.NotLinked(), PsnPairingException.RemotePlayOff(),
+            PsnPairingException.AlreadyPaired(), PsnPairingException.AlreadyRunning(), PsnPairingException.NotLinked(), PsnPairingException.RemotePlayOff(),
             PsnPairingException.SignInNeeded(), PsnPairingException.PsnUnavailable("session: HTTP 503"),
             PsnPairingException.Unreachable(), PsnPairingException.NoPath(), PsnPairingException.NotSaved(),
             PsnPairingException.Other("udp clone: refused"),

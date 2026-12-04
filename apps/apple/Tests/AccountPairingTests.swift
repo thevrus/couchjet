@@ -24,7 +24,7 @@ struct AccountPairingTests {
     /// Every failure is plain words, with no semicolon or em dash, and none names an id.
     @Test func everyFailureReadsPlainly() {
         let all: [PsnPairingError] = [
-            .AlreadyPaired, .NotLinked, .RemotePlayOff, .SignInNeeded, .PsnUnavailable(detail: "session: HTTP 503"),
+            .AlreadyPaired, .AlreadyRunning, .NotLinked, .RemotePlayOff, .SignInNeeded, .PsnUnavailable(detail: "session: HTTP 503"),
             .Unreachable, .NoPath, .NotSaved, .Other(detail: "udp clone: refused"),
         ]
         for error in all {
