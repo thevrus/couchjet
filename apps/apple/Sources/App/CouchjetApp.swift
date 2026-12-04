@@ -37,8 +37,8 @@ struct CouchjetApp: App {
         _controllers = State(initialValue: controllers)
         // Shortcuts and Siri reach the same library the windows use.
         AppDependencyManager.shared.add(dependency: library)
-        // The anonymous install count: off with no PostHog key set, with the Settings switch off, in the
-        // mock and in the unit-test host.
+        // The anonymous install count: off with no PostHog key set, in the mock and in the
+        // unit-test host.
         let testHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         if !mock, !testHost {
             InstallCount.start()

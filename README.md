@@ -164,9 +164,9 @@ another network, but not yet over a phone's mobile data, where some carriers blo
 **Is my PlayStation password safe?** You sign in on Sony's own sign-in page. Couchjet never sees
 your password; it keeps only the pairing key your console gives it, on your device.
 
-**Does it track me?** No ads, no analytics, no IDs. There's an optional anonymous install count
-(platform and version only, sent to PostHog with a fresh random ID each time) that you can switch off
-in Settings › Privacy.
+**Does it track me?** No ads, no analytics, no IDs. The app sends one anonymous count a day
+(platform and version only, sent to PostHog with a fresh random ID each time), and a build without a
+PostHog key sends nothing.
 
 **Is it faster than Sony's app?** We haven't measured them side by side yet, so we won't say.
 Results and method will be posted here once we have them.

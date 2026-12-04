@@ -6,25 +6,20 @@ struct InstallCountTests {
     private let today = "2026-11-29"
 
     @Test func firstLaunchOwesInstallThenActive() {
-        let state = InstallCount.State(enabled: true, installSent: false, lastActiveDay: nil)
+        let state = InstallCount.State(installSent: false, lastActiveDay: nil)
         #expect(InstallCount.events(for: state, today: today) == [.install, .active])
     }
 
     @Test func oneActivePerUTCDay() {
-        let same = InstallCount.State(enabled: true, installSent: true, lastActiveDay: today)
+        let same = InstallCount.State(installSent: true, lastActiveDay: today)
         #expect(InstallCount.events(for: same, today: today).isEmpty)
-        let older = InstallCount.State(enabled: true, installSent: true, lastActiveDay: "2026-11-28")
+        let older = InstallCount.State(installSent: true, lastActiveDay: "2026-11-28")
         #expect(InstallCount.events(for: older, today: today) == [.active])
     }
 
     @Test func aRefusedInstallIsOwedAgain() {
-        let state = InstallCount.State(enabled: true, installSent: false, lastActiveDay: today)
+        let state = InstallCount.State(installSent: false, lastActiveDay: today)
         #expect(InstallCount.events(for: state, today: today) == [.install])
-    }
-
-    @Test func nothingWhenSwitchedOff() {
-        let state = InstallCount.State(enabled: false, installSent: false, lastActiveDay: nil)
-        #expect(InstallCount.events(for: state, today: today).isEmpty)
     }
 
     @Test func dayIsUTC() {

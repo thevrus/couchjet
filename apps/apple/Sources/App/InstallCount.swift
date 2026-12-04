@@ -3,14 +3,12 @@ import Foundation
 /// An anonymous count of installs and active days, per platform, sent to PostHog. It sends the event,
 /// the platform and the app version, and nothing else: no user or device ID (each event gets a fresh
 /// random ID), no console or PSN data, no cookies, no location lookup. A build with no
-/// `CouchjetPostHogKey` makes no network request, and neither does one where the person turned off
-/// "Count this install" in Settings.
+/// `CouchjetPostHogKey` makes no network request.
 enum InstallCount {
     enum Event: String, Sendable { case install, active }
 
     /// What is remembered between launches.
     struct State: Equatable, Sendable {
-        var enabled: Bool
         var installSent: Bool
         /// The UTC day (yyyy-MM-dd) the last `active` was accepted.
         var lastActiveDay: String?
@@ -19,7 +17,6 @@ enum InstallCount {
     /// Which events this launch owes the server: the install until it is accepted, then one
     /// `active` per UTC day.
     static func events(for state: State, today: String) -> [Event] {
-        guard state.enabled else { return [] }
         var owed: [Event] = []
         if !state.installSent { owed.append(.install) }
         if state.lastActiveDay != today { owed.append(.active) }
@@ -84,7 +81,6 @@ enum InstallCount {
         else { return }
         let today = day(now)
         let state = State(
-            enabled: defaults.object(forKey: SettingKey.countInstall) as? Bool ?? true,
             installSent: defaults.bool(forKey: installSentKey),
             lastActiveDay: defaults.string(forKey: lastActiveKey))
         let owed = events(for: state, today: today)

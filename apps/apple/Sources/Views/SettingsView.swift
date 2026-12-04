@@ -57,13 +57,11 @@ enum SettingKey {
     static let updateSkipped = "updates.skipped"
     /// Switching to another app keeps the game playing in a small window on top (Mac).
     static let pictureInPicture = "picture.pip"
-    /// The anonymous install count (InstallCount.swift). On unless turned off.
-    static let countInstall = "privacy.countInstall"
 }
 
 /// The pages of Settings, listed down a sidebar the way System Settings lists its own.
 enum SettingsPage: String, Hashable, CaseIterable {
-    case account, picture, controller, buttons, sound, updates, privacy, help, licenses
+    case account, picture, controller, buttons, sound, updates, help, licenses
 
     var title: String {
         switch self {
@@ -73,7 +71,6 @@ enum SettingsPage: String, Hashable, CaseIterable {
         case .buttons: "Buttons"
         case .sound: "Sound"
         case .updates: "Software Update"
-        case .privacy: "Privacy"
         case .help: "Help"
         case .licenses: "Licenses"
         }
@@ -87,7 +84,6 @@ enum SettingsPage: String, Hashable, CaseIterable {
         case .buttons: "circle.grid.cross.fill"
         case .sound: "speaker.wave.2.fill"
         case .updates: "gear.badge"
-        case .privacy: "hand.raised.fill"
         case .help: "questionmark"
         case .licenses: "doc.text.fill"
         }
@@ -102,13 +98,12 @@ enum SettingsPage: String, Hashable, CaseIterable {
         case .buttons: .orange
         case .sound: .red
         case .updates: .gray
-        case .privacy: .blue
         case .help: .gray
         case .licenses: .gray
         }
     }
 
-    static let categories: [SettingsPage] = [.picture, .controller, .buttons, .sound, .privacy]
+    static let categories: [SettingsPage] = [.picture, .controller, .buttons, .sound]
 }
 
 extension Color {
@@ -216,7 +211,6 @@ struct SettingsView: View {
         case .buttons: ButtonsPage()
         case .sound: SoundPage()
         case .updates: UpdatesPage()
-        case .privacy: PrivacyPage()
         case .help: HelpPage()
         case .licenses: LicensesPage()
         }
@@ -960,23 +954,6 @@ private struct SoundPage: View {
                     Text("Couchjet isn’t allowed to use the microphone. Turn it on in \(ThisDevice.privacySettings) › Microphone.")
                         .foregroundStyle(.secondary)
                 }
-            }
-        }
-        .formStyle(.grouped)
-    }
-}
-
-private struct PrivacyPage: View {
-    @AppStorage(SettingKey.countInstall) private var countInstall = true
-
-    var body: some View {
-        Form {
-            Section {
-                Toggle(isOn: $countInstall) {
-                    Text("Count this install")
-                    Text("Once a day, sends the app version and whether this is a Mac or an iPad. No account, no device ID, nothing about your consoles.")
-                }
-                .padToggle("countInstall", $countInstall)
             }
         }
         .formStyle(.grouped)

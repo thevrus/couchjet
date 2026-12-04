@@ -127,7 +127,7 @@ Couchjet is young, and we'd rather you know what's missing before you try it:
 - **Tested against one PS5.** PS4 support is built but untested.
 - **Features marked new** (Picture in Picture, keyboard and mouse, the Play widget, and remapping and the mic on iPad) pass automated checks but haven't been tried by hand yet.
 
-On privacy: you sign in on Sony's own page, and Couchjet never sees your password. No ads and no tracking. The only thing it sends is an optional anonymous install count (platform and version, with a fresh random ID each time) that you can switch off in Settings › Privacy.
+On privacy: you sign in on Sony's own page, and Couchjet never sees your password. No ads and no tracking. The only thing it sends is an anonymous count once a day (platform and version, with a fresh random ID each time).
 
 ## How do the features compare?
 
