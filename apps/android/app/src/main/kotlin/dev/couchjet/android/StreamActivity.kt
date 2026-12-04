@@ -25,16 +25,67 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.ComposeView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
+import java.io.File
+import kotlin.math.roundToInt
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.rp_ffi.EngineConfig
+import uniffi.rp_ffi.EngineEvent
+import uniffi.rp_ffi.EngineEvents
+import uniffi.rp_ffi.EngineFailure
+import uniffi.rp_ffi.EngineFix
+import uniffi.rp_ffi.EngineLink
+import uniffi.rp_ffi.EngineRemoteConfig
+import uniffi.rp_ffi.EngineStream
+import uniffi.rp_ffi.FfiException
+import uniffi.rp_ffi.consoleKeys
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.requiredSize
@@ -77,54 +128,9 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.math.sqrt
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicSecureTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.ComposeView
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.lifecycleScope
-import java.io.File
-import kotlin.math.roundToInt
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import uniffi.rp_ffi.EngineConfig
-import uniffi.rp_ffi.EngineEvent
-import uniffi.rp_ffi.EngineEvents
-import uniffi.rp_ffi.EngineFailure
-import uniffi.rp_ffi.EngineRemoteConfig
-import uniffi.rp_ffi.EngineStream
-import uniffi.rp_ffi.FfiException
-import uniffi.rp_ffi.consoleKeys
 
 private const val TAG = "Couchjet"
 
@@ -154,6 +160,8 @@ class StreamActivity : ComponentActivity() {
     private var lastConnecting = Phase.Connecting(waking = false, resting = false)
     /** Played over the internet: the console's PSN id, from the intent, in memory only. */
     private var internetId: String? = null
+    /** This screen's hold on [Live], which tells Home a game is open. */
+    private val liveOwner = Live.newOwner()
 
     /** Over the internet, what comes before connecting. */
     private enum class Reaching { AskingPsn, FindingPath }
@@ -169,11 +177,38 @@ class StreamActivity : ComponentActivity() {
     /** The engine's latest report; dashes until the first one of a stream. */
     private var stats by mutableStateOf(StreamStats())
 
-    /** The stream readout is up. While it is, nothing reaches the console: the pad's keys and sticks drive the readout instead. */
+    /** The quick menu (the readout and its controls) is up. While it is, nothing reaches the console: the pad's keys and sticks drive the menu instead. */
     private var statsOpen by mutableStateOf(false)
     private var statsByKeys = false
-    /** The pad's charge, read when the readout opens. */
+    /** The pad's charge, read when the quick menu opens. */
     private var controllerCharge by mutableStateOf<String?>(null)
+
+    /** The engine's connection verdict for this stream; null until it lands, and again from a reconnect on. */
+    private var netCheck by mutableStateOf<NetVerdict?>(null)
+    private var route by mutableStateOf<PlayRoute?>(null)
+    /** What the console sends, as words; null until it has said. */
+    private var pictureNow by mutableStateOf<String?>(null)
+    /** elapsedRealtime when this session's game first showed. */
+    private var playingSince by mutableStateOf<Long?>(null)
+    private var soundMuted by mutableStateOf(false)
+    /** The Picture quality and HDR the running stream asked for (a switch changes them once the engine takes it). */
+    private var runningQuality by mutableStateOf(Quality.Auto)
+    private var askedHdr by mutableStateOf(false)
+    /** This screen can show HDR: the quick menu offers the switch only then. */
+    private var displayHdr = false
+    /** The picture is being switched to this; its overlay covers the restart. */
+    private var switchingTo by mutableStateOf<String?>(null)
+    private var lastSwitching = ""
+    private var turningOff by mutableStateOf(false)
+    /** Why the console didn't turn off, in place of the connection line for a few seconds. */
+    private var turnOffNotice by mutableStateOf<String?>(null)
+    /** The notice over the game, and a network one the quick menu held back until it closes. */
+    private var notice by mutableStateOf<StreamNotice?>(null)
+    private var heldNotice: StreamNotice? = null
+    private var toldFramegenBehind = false
+    /** A controller is connected; without one, the quick menu offers PS, Create and Options. */
+    private var padsConnected by mutableStateOf(false)
+    private val padNames = mutableMapOf<Int, String>()
 
     /** Last input of any kind (touch, controller, keyboard, mouse); the screen may sleep (ending the stream) when it is old. */
     private var lastInput = SystemClock.elapsedRealtime()
@@ -198,17 +233,34 @@ class StreamActivity : ComponentActivity() {
 
     private val deviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) {
-            if (isController(InputDevice.getDevice(deviceId)) && controllers.add(deviceId)) controlsVisible = false
+            val device = InputDevice.getDevice(deviceId)
+            if (isController(device) && controllers.add(deviceId)) {
+                controlsVisible = false
+                padsConnected = true
+                val name = padName(device!!).also { padNames[deviceId] = it }
+                // Mid-game, a controller coming or going is worth a word, as on the Mac.
+                if (phase is Phase.Streaming) notice = StreamNotice(NoticeKind.PadIn, "$name connected")
+            }
         }
 
         override fun onInputDeviceRemoved(deviceId: Int) {
             gamepads.remove(deviceId)
             if (rumbleDevice == deviceId) rumbleDevice = null
             if (rumbling == deviceId) rumbling = null
-            if (controllers.remove(deviceId) && controllers.isEmpty()) controlsVisible = true
+            if (controllers.remove(deviceId)) {
+                if (controllers.isEmpty()) {
+                    controlsVisible = true
+                    padsConnected = false
+                }
+                val name = padNames.remove(deviceId)
+                if (name != null && phase is Phase.Streaming) notice = StreamNotice(NoticeKind.PadOut, "$name disconnected")
+            }
         }
 
-        override fun onInputDeviceChanged(deviceId: Int) {}
+        // A pad whose sticks are reported a moment after it connects counts from then on.
+        override fun onInputDeviceChanged(deviceId: Int) {
+            if (deviceId !in controllers) onInputDeviceAdded(deviceId)
+        }
     }
 
     // Every input event reaches the window through these, whatever handles it after.
@@ -318,8 +370,12 @@ class StreamActivity : ComponentActivity() {
         inputManager = getSystemService(InputManager::class.java).apply {
             registerInputDeviceListener(deviceListener, main)
             inputDeviceIds.filterTo(controllers) { isController(getInputDevice(it)) }
+            controllers.forEach { id -> getInputDevice(id)?.let { padNames[id] = padName(it) } }
         }
-        if (controllers.isNotEmpty()) controlsVisible = false
+        if (controllers.isNotEmpty()) {
+            controlsVisible = false
+            padsConnected = true
+        }
 
         val root = FrameLayout(this).apply { setBackgroundColor(android.graphics.Color.BLACK) }
         val surface = SurfaceView(this)
@@ -357,7 +413,7 @@ class StreamActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (statsOpen) {
-                    statsOpen = false
+                    closeMenu()
                     return
                 }
                 stopStream()
@@ -414,27 +470,182 @@ class StreamActivity : ComponentActivity() {
 
     private fun setBackgroundPreview(root: FrameLayout) = root.setBackgroundColor(0xFF1B2A3A.toInt())
 
-    /** Shows the readout over the game and lets go of the console's controls. */
+    /** Shows the quick menu over the game and lets go of the console's controls. Not mid-switch. */
     private fun openStats(byKeys: Boolean = false) {
-        if (phase !is Phase.Streaming) return
+        if (phase !is Phase.Streaming || switchingTo != null) return
         statsByKeys = byKeys
         pad.reset()
         controllerCharge = controllers.firstNotNullOfOrNull { InputDevice.getDevice(it)?.chargeText() }
+        // A notice already up would jump across the screen as its edge changes.
+        notice = null
         statsOpen = true
     }
 
-    /** The connected pad's charge as the readout words it; null when it can't say (Android 11, or no reading). */
-    private fun InputDevice.chargeText(): String? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !batteryState.isPresent) return null
-        val level = batteryState.capacity.takeIf { !it.isNaN() && it >= 0f }
-        val charging = batteryState.status == BatteryState.STATUS_CHARGING
-        // The row is already named Controller: the figure alone, as the Mac's readout has it.
-        return when {
-            level == null -> if (charging) "Charging" else null
-            charging -> "${(level * 100).roundToInt()}%, charging"
-            else -> "${(level * 100).roundToInt()}%"
+    /** Back to the game. A network notice the menu held back comes up now, as on the Mac. */
+    private fun closeMenu() {
+        if (!statsOpen) return
+        statsOpen = false
+        val held = heldNotice
+        if (held != null && phase is Phase.Streaming) {
+            heldNotice = null
+            notice = held
+        } else {
+            tellFramegenBehind()
         }
     }
+
+    /** The connected pad's charge as the Mac's readout words it ("64%, charging"); null when it can't say (Android 11, or no reading). */
+    private fun InputDevice.chargeText(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !batteryState.isPresent) return null
+        val level = batteryState.capacity.takeIf { !it.isNaN() && it >= 0f } ?: return null
+        return chargeWords(level, batteryState.status == BatteryState.STATUS_CHARGING)
+    }
+
+    /** A DualSense by its name, as the Mac says it; any other pad by the name it reports. */
+    private fun padName(device: InputDevice): String =
+        if (device.vendorId == SONY_VENDOR_ID && device.productId in DUALSENSE_PRODUCTS) "DualSense" else device.name
+
+    /** Smoother motion was asked for and this device can't make the frames in time: says so once. */
+    private fun tellFramegenBehind() {
+        if (!stats.framegenBehind || toldFramegenBehind || phase !is Phase.Streaming || statsOpen) return
+        toldFramegenBehind = true
+        notice = StreamNotice(NoticeKind.Smoothness, "Smoother motion paused. It’ll retry on its own.")
+    }
+
+    /** The rows the picture fills on this screen, for Automatic. */
+    private fun fit(): Int = resources.displayMetrics.let { fitRows(it.widthPixels, it.heightPixels) }
+
+    private val canRestart: Boolean get() = phase is Phase.Streaming && switchingTo == null && stream != null && internetId == null
+
+    /** Picture and HDR are fixed when a stream starts, so the engine restarts it inside the session; sound and controls carry on. */
+    private fun switchPicture(to: Quality) {
+        if (to == runningQuality || !canRestart) return
+        val settings = AppSettings.of(this)
+        settings.quality = to
+        restart(to.title, to, askedHdr) { settings.quality = runningQuality }
+    }
+
+    private fun switchHdr(on: Boolean) {
+        if (on == askedHdr || !canRestart) return
+        val settings = AppSettings.of(this)
+        settings.hdr = on
+        restart(if (on) "HDR" else "standard color", runningQuality, on) { settings.hdr = askedHdr }
+    }
+
+    /** [undo] puts the setting back when the engine refuses the change. */
+    private fun restart(name: String, quality: Quality, hdr: Boolean, undo: () -> Unit) {
+        val s = stream ?: return
+        val wantHdr = hdr && displayHdr
+        switchingTo = name
+        lastSwitching = name
+        try {
+            s.changePicture(quality.rows(fit()).toUInt(), quality.highQuality, wantHdr)
+            runningQuality = quality
+            askedHdr = wantHdr
+        } catch (e: Exception) {
+            // Refused, or a panic in the engine (InternalException): the stream carries on as it was.
+            Log.w(TAG, "picture change refused: ${e.javaClass.simpleName}")
+            undo()
+            switchingTo = null
+            notice = StreamNotice(NoticeKind.Problem, "Couldn’t change the picture.")
+        }
+    }
+
+    private fun toggleSound() {
+        soundMuted = !soundMuted
+        AppSettings.of(this).muted = soundMuted
+        stream?.setAudioMuted(soundMuted)
+    }
+
+    /** Puts the console in rest mode; the stream's end closes the screen. A refusal says so in the menu for a few seconds. */
+    private fun turnOff() {
+        val s = stream ?: return
+        if (turningOff || phase !is Phase.Streaming) return
+        turningOff = true
+        turnOffNotice = null
+        val gen = generation
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    s.rest()
+                    true
+                } catch (e: Exception) {
+                    Log.w(TAG, "rest refused: ${e.javaClass.simpleName}")
+                    false
+                }
+            }
+            // Home shows it asleep, as the Mac does. Before the generation check: the stream's
+            // end may already have arrived. Not one played over the internet: its Play goes
+            // through PSN whatever state it is in.
+            if (ok && internetId == null) Library.markResting(consoleId)
+            if (gen != generation) return@launch
+            turningOff = false
+            if (!ok) {
+                val message = "Couldn’t turn off $consoleName. It’s still on."
+                turnOffNotice = message
+                delay(4_000)
+                if (turnOffNotice == message) turnOffNotice = null
+            }
+        }
+    }
+
+    /** A short press of a console button from the quick menu, for a player with no controller. */
+    private fun tapButton(bit: UInt) {
+        pad.hold(MENU_POINTER, buttons = bit)
+        lifecycleScope.launch {
+            delay(TAP_MS)
+            pad.release(MENU_POINTER)
+        }
+    }
+
+    /** How this device reaches the network, so the engine's advice can say Wi-Fi or wired. */
+    private fun link(): EngineLink {
+        val net = getSystemService(ConnectivityManager::class.java) ?: return EngineLink.UNKNOWN
+        // Some builds throw here (a SecurityException); not knowing is fine.
+        val caps = runCatching { net.getNetworkCapabilities(net.activeNetwork) }.getOrNull() ?: return EngineLink.UNKNOWN
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> EngineLink.WIRED
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> EngineLink.WI_FI
+            else -> EngineLink.UNKNOWN
+        }
+    }
+
+    private val menuActions = object : QuickMenuActions {
+        override fun resume() = closeMenu()
+        override fun setQuality(q: Quality) {
+            closeMenu()
+            switchPicture(q)
+        }
+        override fun setHdr(on: Boolean) {
+            closeMenu()
+            switchHdr(on)
+        }
+        override fun toggleSound() = this@StreamActivity.toggleSound()
+        override fun press(button: UInt) = tapButton(button)
+        override fun stop() {
+            stopStream()
+            finish()
+        }
+        override fun stopAndTurnOff() = turnOff()
+    }
+
+    private fun menuModel() = QuickMenuModel(
+        consoleName = consoleName,
+        status = turnOffNotice ?: if (turningOff) "Turning off…"
+        else listOfNotNull(connectionStatus(netCheck, stats.rttMs), route?.title).joinToString(" · "),
+        failed = turnOffNotice != null,
+        stats = stats,
+        picture = pictureNow,
+        controller = controllerCharge,
+        playingSince = playingSince,
+        soundMuted = soundMuted,
+        quality = runningQuality,
+        hdr = if (displayHdr) askedHdr else null,
+        turningOff = turningOff,
+        consoleButtons = !padsConnected,
+        // The engine refuses a picture change for a session over the internet.
+        pictureChoices = internetId == null,
+    )
 
     private fun send() {
         stream?.setController(pad.toController())
@@ -459,11 +670,20 @@ class StreamActivity : ComponentActivity() {
         val gen = ++generation
         // Settings are read once per stream; a change in Settings applies to the next one.
         val settings = AppSettings.of(this)
-        val metrics = resources.displayMetrics
-        val picture = settings.picture(
-            fitRows(metrics.widthPixels, metrics.heightPixels),
-            displayHdr = runCatching { display?.isHdr == true }.getOrDefault(false),
-        )
+        displayHdr = runCatching { display?.isHdr == true }.getOrDefault(false)
+        val picture = settings.picture(fit(), displayHdr)
+        // What the quick menu reads for this session.
+        runningQuality = settings.quality
+        askedHdr = picture.hdr
+        soundMuted = settings.muted
+        netCheck = null
+        route = if (remote == null) PlayRoute.HomeNetwork else null
+        pictureNow = null
+        playingSince = null
+        switchingTo = null
+        turningOff = false
+        turnOffNotice = null
+        heldNotice = null
         rumbleOn = settings.haptics
         gamepads.setMap(settings.buttonMap)
         NativeWindow.smootherMotion(settings.smootherMotion)
@@ -509,17 +729,21 @@ class StreamActivity : ComponentActivity() {
         }
         phase = Phase.Connecting(waking = resting, resting = resting)
         passcodeWrong = null
+        // Read before the stream exists, so nothing between start() and keeping it can throw.
+        val link = link()
         try {
             // start() owns the window reference from here on, also when it throws.
             val started = if (remoteConfig != null) EngineStream.startRemote(remoteConfig, events, ptr.toULong())
             else EngineStream.start(lanConfig!!, events, ptr.toULong())
             stream = started.also {
+                it.setLink(link)
                 it.setAudioMuted(settings.muted)
                 it.setAudioVolume(settings.volume)
                 // Off: the engine sends haptics as Rumble events (zeroed by rumble()) instead of
                 // playing them on a USB DualSense's actuators itself.
                 it.setHapticsEnabled(settings.haptics)
             }
+            Live.connecting(liveOwner, consoleId)
         } catch (e: FfiException) {
             val detail = when (e) {
                 is FfiException.InvalidConfig -> e.detail
@@ -560,6 +784,7 @@ class StreamActivity : ComponentActivity() {
         statsOpen = false
         val s = stream ?: return
         stream = null
+        Live.ended(liveOwner)
         pad.reset()
         rumble(0f, 0f)
         s.stop()
@@ -576,22 +801,31 @@ class StreamActivity : ComponentActivity() {
                 val now = phase as? Phase.Connecting
                 if (now == null || now.waking || now.reaching != null) phase = Phase.Connecting(waking = false, resting = resting)
             }
+            // A picture switch reports as reconnecting too; its own overlay covers it then.
             EngineEvent.Reconnecting -> {
                 phase = Phase.Reconnecting
+                Live.connecting(liveOwner, consoleId)
                 statsOpen = false
                 stats = StreamStats()
+                netCheck = null // the verdict is measured again
+                heldNotice = null // it was about the connection before this
                 rumble(0f, 0f) // the console may not get to send a stop
             }
             is EngineEvent.Streaming -> {
                 if (phase !is Phase.Streaming) Library.markPlayed(this, consoleId)
                 phase = Phase.Streaming
+                Live.playing(liveOwner, consoleId)
                 resting = false
                 passcodeWrong = null
+                switchingTo = null
+                pictureNow = pictureSummary(event.width.toInt(), event.height.toInt(), event.hevc, event.hdr)
+                if (playingSince == null) playingSince = SystemClock.elapsedRealtime()
             }
             is EngineEvent.PasscodeNeeded -> passcodeWrong = event.wrong
             is EngineEvent.Diagnostics -> {} // logged in onEvent
             is EngineEvent.Ended -> {
                 passcodeWrong = null
+                switchingTo = null
                 val failure = event.failure
                 stopStream()
                 if (failure == null) finish()
@@ -605,13 +839,29 @@ class StreamActivity : ComponentActivity() {
             is EngineEvent.Rumble -> rumble(event.low, event.high)
             // Adaptive triggers: Android has no API for a controller's trigger motors, so the
             // effects can't reach a DualSense connected to the phone.
-            is EngineEvent.Stats -> stats = StreamStats.of(event.stats)
-            is EngineEvent.NetCheck, is EngineEvent.Triggers -> {}
+            is EngineEvent.Stats -> {
+                stats = StreamStats.of(event.stats)
+                tellFramegenBehind()
+            }
+            // Bad Wi-Fi or a VPN in the way gets a notice over the game; any other advice waits
+            // in the quick menu's connection line. With the menu up, the notice waits for it to close.
+            is EngineEvent.NetCheck -> {
+                val v = NetVerdict(event.check.grade, event.check.fix, event.check.advice)
+                netCheck = v
+                if (phase !is Phase.Streaming) return
+                val text = netNotice(v, runningQuality)
+                if (text == null) {
+                    heldNotice = null // a newer, better verdict replaces one still waiting
+                    return
+                }
+                val n = StreamNotice(if (v.fix == EngineFix.TURN_OFF_VPN) NoticeKind.Vpn else NoticeKind.Network, text)
+                if (statsOpen) heldNotice = n else notice = n
+            }
+            is EngineEvent.Triggers -> {}
             // Over the internet: PSN is asked for the console, then a way to it is found.
             EngineEvent.AskingPsn -> phase = Phase.Connecting(waking = false, resting = false, reaching = Reaching.AskingPsn)
             EngineEvent.FindingPath -> phase = Phase.Connecting(waking = false, resting = false, reaching = Reaching.FindingPath)
-            // The route isn't shown on Android yet; the report keeps it.
-            is EngineEvent.PathFound -> {}
+            is EngineEvent.PathFound -> route = if (event.sameNetwork) PlayRoute.HomeNetworkThroughPsn else PlayRoute.Internet
         }
     }
 
@@ -714,20 +964,28 @@ class StreamActivity : ComponentActivity() {
                         EndOnTap(end) { openStats() }
                     }
                 }
-                AnimatedVisibility(menuOpen, enter = fadeIn(Motion.toggle()), exit = fadeOut(Motion.toggle())) {
-                    StreamReadout(consoleName, stats, controllerCharge, statsByKeys, onClose = { statsOpen = false }, onEnd = end, open = menuOpen)
-                }
-                AnimatedVisibility(phase is Phase.Reconnecting, enter = fadeIn(Motion.toggle()), exit = fadeOut(Motion.toggle())) { Reconnecting() }
-                // The connecting screen opens onto the game: light crosses it, then it opens from
-                // the middle out (about 1.1 s, drawn by Connecting itself, which stays up that long).
-                // The last connecting state is kept for it, so its words don't change on the way out.
+                if (menuOpen) QuickMenu(menuModel(), statsByKeys, menuActions)
+                if (live) StreamNoticeHost(notice, atTop = statsOpen) { gone -> if (notice?.id == gone.id) notice = null }
+                AnimatedVisibility(phase is Phase.Reconnecting && switchingTo == null, enter = fadeIn(Motion.toggle()), exit = fadeOut(Motion.toggle())) { Reconnecting() }
+                AnimatedVisibility(
+                    switchingTo != null && live,
+                    enter = fadeIn(tween(300)),
+                    // The picture is back: get out of its way quickly.
+                    exit = fadeOut(tween(250)),
+                ) { SwitchingPicture(lastSwitching) }
+                // The connecting screen opens onto the game once the first picture is in: light
+                // crosses it, then it opens from the middle out (about 1.1 s, drawn by Connecting
+                // itself, which stays up that long). Leaving for anything else (a failure, which
+                // covers it) it just fades. The last connecting state is kept for the way out, so
+                // its words don't change as it leaves.
                 (phase as? Phase.Connecting)?.let { lastConnecting = it }
+                val arriving = live && !still
                 AnimatedVisibility(
                     phase is Phase.Connecting,
                     enter = fadeIn(Motion.toggle()),
-                    exit = if (still) fadeOut(Motion.leave()) else fadeOut(snap(delayMillis = ARRIVAL_MS)),
+                    exit = if (arriving) fadeOut(snap(delayMillis = ARRIVAL_MS)) else fadeOut(Motion.leave()),
                 ) {
-                    Connecting(lastConnecting, active = phase is Phase.Connecting, still = still)
+                    Connecting(lastConnecting, active = phase is Phase.Connecting, arriving = arriving, still = still)
                 }
                 (phase as? Phase.Failed)?.let { f ->
                     MessageScreen(
@@ -761,8 +1019,9 @@ class StreamActivity : ComponentActivity() {
                 // TalkBack can't tap through a gesture detector: give it the same action.
                 .semantics { onClick(label = "Show End button") { shown = true; true } },
         ) {
+            // Not under the quick menu, where the D-pad could reach End.
             AnimatedVisibility(
-                shown,
+                shown && !statsOpen,
                 Modifier.align(Alignment.TopEnd),
                 enter = fadeIn(Motion.toggle()),
                 exit = fadeOut(Motion.toggle()),
@@ -772,7 +1031,7 @@ class StreamActivity : ComponentActivity() {
                     Modifier.windowInsetsPadding(Layout.safe).padding(16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    StreamPill("Stats", onClick = { shown = false; onStats() }, label = "Stream stats")
+                    StreamPill("Menu", onClick = { shown = false; onStats() }, label = "Quick menu")
                     StreamPill("End", onClick = onEnd, label = "End stream")
                 }
             }
@@ -783,11 +1042,12 @@ class StreamActivity : ComponentActivity() {
      * The connecting screen, as on the Mac: the app's ink, a ring of light streams turning about
      * the middle, and the console's name inside it with one line for what is happening now. When
      * the first picture is in ([active] turns false) the waiting words fall away, the name swells,
-     * light crosses the screen, and the dark opens from the middle onto the game.
+     * light crosses the screen, and the dark opens from the middle onto the game ([arriving]).
      */
     @Composable
-    private fun Connecting(state: Phase.Connecting, active: Boolean, still: Boolean) {
-        val leaving = !active && !still
+    private fun Connecting(state: Phase.Connecting, active: Boolean, arriving: Boolean, still: Boolean) {
+        // Only the first picture opens it: a failure takes its place with a plain fade.
+        val leaving = !active && arriving
         // Beat one: the waiting controls fall away, the name swells, light crosses the screen.
         val lift = animateFloatAsState(if (leaving) 1f else 0f, tween(350, easing = EaseOut), label = "lift")
         val cross = animateFloatAsState(if (leaving) 1f else 0f, tween(1000, easing = EaseInOut), label = "cross")
@@ -796,8 +1056,8 @@ class StreamActivity : ComponentActivity() {
         BoxWithConstraints(
             Modifier.fillMaxSize()
                 // While connecting it takes every touch, so nothing reaches the controls under it.
-                // Until it starts opening onto the game, then touches go through.
-                .then(if (active || open.value == 0f) Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } } else Modifier),
+                // Once the picture is in, touches go through to the game, as on the Mac.
+                .then(if (active) Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } } else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             // The ring takes most of the short side, within bounds, and the words stay inside its
@@ -978,6 +1238,11 @@ class StreamActivity : ComponentActivity() {
         /** How long the connecting screen takes to open onto the game: the lift, then the opening. */
         private const val ARRIVAL_MS = 1_100
         private const val SONY_VENDOR_ID = 0x054c
+        /** DualSense and DualSense Edge. */
+        private val DUALSENSE_PRODUCTS = setOf(0x0ce6, 0x0df2)
+        /** The quick menu's own finger on the pad, apart from touches (0 and up) and controllers. */
+        private const val MENU_POINTER = Long.MIN_VALUE
+        private const val TAP_MS = 100L
 
         /** The pad keys that move or press in the open readout; every other pad key is swallowed. */
         private val READOUT_KEYS = setOf(
@@ -1023,8 +1288,11 @@ private class VortexStream(index: Int) {
 
 private val VortexStreams = List(84) { VortexStream(it) }
 
-/** Each stream is drawn as this many pieces, fading from its head to its tail. */
-private const val VORTEX_STEPS = 14
+/**
+ * Each stream is drawn as this many pieces, fading from its head to its tail: the Mac's own ten,
+ * which keeps a frame to 840 short lines (and twice that with the glow, from Android 12 on).
+ */
+private const val VORTEX_STEPS = 10
 
 /**
  * The connecting screen's one moving thing, as the Mac's: a ring of light streams turning about

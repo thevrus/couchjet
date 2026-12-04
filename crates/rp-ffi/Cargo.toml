@@ -35,3 +35,7 @@ rp-psn = { path = "../rp-psn" }
 # `NativeWindow.init`: the JVM and app context for cpal's Android device listing.
 jni-sys = "0.3.1"
 ndk-context = "0.1.1"
+# `NativeWindow.init` also sets up rp-psn's certificate checks (rustls-platform-verifier's
+# Android verifier). Same versions rp-psn already pulls in.
+jni = "0.22.4"
+rustls-platform-verifier = { version = "0.7.1", default-features = false }

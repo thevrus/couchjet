@@ -612,8 +612,9 @@ mod jni {
 
     /// `NativeWindow.init(context: Context)`: hands the JVM and the application context to
     /// `ndk-context`, which cpal reads to list Android audio devices (the DualSense haptics lookup
-    /// in rp-audio). Without it that lookup panics. Call once, before `EngineStream.start`; later
-    /// calls are ignored.
+    /// in rp-audio), and to `rustls-platform-verifier`, which checks the PSN servers' certificates
+    /// through Android. Without it the haptics lookup panics and the first PSN request aborts the
+    /// process. Call once, before any engine call; later calls are ignored.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_dev_couchjet_android_NativeWindow_init(
         env: *mut jni_sys::JNIEnv,
@@ -622,6 +623,16 @@ mod jni {
     ) {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
+            // SAFETY: the JVM calls this with its own valid env, and `context` is a live local
+            // reference in this native frame.
+            unsafe {
+                ::jni::EnvUnowned::from_raw(env.cast())
+                    .with_env(|env| {
+                        let context = ::jni::objects::JObject::from_raw(env, context.cast());
+                        rustls_platform_verifier::android::init_with_env(env, context)
+                    })
+                    .resolve::<::jni::errors::LogErrorAndDefault>();
+            }
             // SAFETY: the JVM calls this with its own valid env; `context` is a live local
             // reference. The global reference is kept for the life of the process, as
             // `ndk-context` requires.

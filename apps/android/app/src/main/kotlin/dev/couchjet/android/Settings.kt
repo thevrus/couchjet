@@ -79,6 +79,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -150,9 +151,32 @@ private enum class Page(val title: String) {
     Buttons("Buttons"),
     Sound("Sound"),
     Updates("Software Update"),
-    Privacy("Privacy"),
     Help("Help"),
     Licenses("Licenses"),
+}
+
+/** The Picture setting's use, upside and cost, under the choices. The Mac's words. */
+internal fun qualityNote(q: Quality): String = when (q) {
+    Quality.Auto -> "Picks what looks best on your screen. Good for most people."
+    Quality.Sharp -> "The clearest picture. Needs strong Wi-Fi, or it may freeze or stutter."
+    Quality.Balanced -> "Almost as clear, and more steady on ordinary Wi-Fi."
+    Quality.Light -> "Blurrier, but keeps playing when Wi-Fi is weak or busy."
+}
+
+/** Under the account's name: what the sign-in is for. The Mac's words, with [device] as "this phone" or "this TV". */
+internal fun accountNote(signedIn: Boolean, device: String): String =
+    if (signedIn) "Signed in to PlayStation Network. Couchjet uses your account to set up a PlayStation on $device."
+    else "Sign in to set up a PlayStation on $device. Your password goes to Sony, not to Couchjet."
+
+/**
+ * Why to sign in again while signed in, or null when there is no need: the name from an older
+ * sign-in wasn't kept (the Mac's case), or the sign-in itself is gone from the keystore, which
+ * play over the internet needs.
+ */
+internal fun signInAgainNote(onlineId: String?, kept: Boolean, device: String): String? = when {
+    onlineId == null -> "Sign in again once to show your PlayStation Network name here."
+    !kept -> "Playing over the internet needs the sign-in kept on $device. Signing in again may fix it."
+    else -> null
 }
 
 /** The list of pages, or the page picked from it. Each change is saved at once. */
@@ -179,7 +203,6 @@ private fun SettingsContent(byController: Boolean) {
             Page.Buttons -> ButtonsContent(back)
             Page.Sound -> SoundPage(back)
             Page.Updates -> UpdatesPage(back)
-            Page.Privacy -> PrivacyPage(back)
             Page.Help -> HelpPage(back)
             Page.Licenses -> LicensesContent(back)
         }
@@ -190,8 +213,9 @@ private fun SettingsContent(byController: Boolean) {
 @Composable
 private fun PageList(byController: Boolean, recent: Page?, open: (Page) -> Unit) {
     val context = LocalContext.current
-    val signedIn = remember { !Pairing.accountId(context).isNullOrBlank() }
-    val onlineId = remember { Pairing.onlineId(context) }
+    val accountVersion = Pairing.accountVersion
+    val signedIn = remember(accountVersion) { !Pairing.accountId(context).isNullOrBlank() }
+    val onlineId = remember(accountVersion) { Pairing.onlineId(context) }
     // With a controller the ring starts inside the drawer: on the row last opened, or the account.
     // Options is taken before Compose sees it, so [byController] says a controller opened it.
     val start = remember { FocusRequester() }
@@ -215,7 +239,7 @@ private fun PageList(byController: Boolean, recent: Page?, open: (Page) -> Unit)
             )
         }
         FormSection {
-            for (item in listOf(Page.Picture, Page.Controller, Page.Buttons, Page.Sound, Page.Privacy)) PageRow(item, at(item), open)
+            for (item in listOf(Page.Picture, Page.Controller, Page.Buttons, Page.Sound)) PageRow(item, at(item), open)
         }
         FormSection {
             for (item in listOf(Page.Updates, Page.Help, Page.Licenses)) PageRow(item, at(item), open)
@@ -232,13 +256,15 @@ private fun PageRow(item: Page, modifier: Modifier, open: (Page) -> Unit) {
 @Composable
 private fun AccountPage(onBack: () -> Unit) {
     val context = LocalContext.current
-    var signedIn by remember { mutableStateOf(!Pairing.accountId(context).isNullOrBlank()) }
-    // Read again after a sign-in from here.
-    val onlineId = remember(signedIn) { Pairing.onlineId(context) }
+    // Read again after a sign-in or sign-out, here or anywhere else, kept or not.
+    val accountVersion = Pairing.accountVersion
+    val signedIn = remember(accountVersion) { !Pairing.accountId(context).isNullOrBlank() }
+    val onlineId = remember(accountVersion) { Pairing.onlineId(context) }
     var signingIn by remember { mutableStateOf(false) }
     // Signed in, but the sign-in itself is gone (key lost, ran out, an older build): pairing
     // still knows the account, play over the internet needs a new sign-in.
-    val kept = remember(signedIn, signingIn) { KeystoreTokenStore(context).isKept() }
+    val kept = remember(accountVersion, signingIn) { KeystoreTokenStore(context).isKept() }
+    val again = if (signedIn) signInAgainNote(onlineId, kept, context.thisDevice) else null
     // The focused button goes away on a sign-in or a sign-out; the ring finds the new one.
     SettingsPage(Page.Account.title, onBack, refocus = signedIn) { first ->
         FormSection {
@@ -251,8 +277,7 @@ private fun AccountPage(onBack: () -> Unit) {
                     style = Type.title2, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    if (signedIn) "Signed in to PlayStation Network. Couchjet uses your account to set up a PlayStation on ${context.thisDevice}."
-                    else "Sign in to set up a PlayStation on ${context.thisDevice}. Your password goes to Sony, not to Couchjet.",
+                    accountNote(signedIn, context.thisDevice),
                     style = Type.body, color = Tone.secondary, textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 8.dp),
                 )
@@ -262,9 +287,9 @@ private fun AccountPage(onBack: () -> Unit) {
                         Modifier.padding(top = 14.dp).focusRequester(first), size = ControlSize.Large,
                     )
                 } else {
-                    if (!kept) {
+                    if (again != null) {
                         Text(
-                            "Sign in again to play over the internet.",
+                            again,
                             style = Type.callout, color = Tone.secondary, textAlign = TextAlign.Center,
                             modifier = Modifier.padding(top = 8.dp),
                         )
@@ -275,9 +300,8 @@ private fun AccountPage(onBack: () -> Unit) {
                         "Sign Out",
                         onClick = {
                             Pairing.signOut(context)
-                            signedIn = false
                         },
-                        modifier = Modifier.padding(top = 14.dp).then(if (kept) Modifier.focusRequester(first) else Modifier),
+                        modifier = Modifier.padding(top = 14.dp).then(if (again == null) Modifier.focusRequester(first) else Modifier),
                         color = Tone.danger,
                     )
                 }
@@ -285,13 +309,8 @@ private fun AccountPage(onBack: () -> Unit) {
         }
     }
     if (signingIn) {
-        SignInDialog(
-            onSignedIn = {
-                signingIn = false
-                signedIn = true
-            },
-            close = { signingIn = false },
-        )
+        // Pairing.accountVersion brings the page up to date, kept or not.
+        SignInDialog(onSignedIn = { signingIn = false }, close = { signingIn = false })
     }
 }
 
@@ -310,12 +329,7 @@ private fun PicturePage(onBack: () -> Unit) {
             PickerRow(
                 "Picture", Quality.entries, quality, { it.title }, Modifier.focusRequester(first),
                 // The chosen setting's use, upside and cost.
-                note = when (quality) {
-                    Quality.Auto -> "Picks what looks best on your screen. Good for most people."
-                    Quality.Sharp -> "The clearest picture. Needs strong Wi-Fi, or it may freeze or stutter."
-                    Quality.Balanced -> "Almost as clear, and more steady on ordinary Wi-Fi."
-                    Quality.Light -> "Blurrier, but keeps playing when Wi-Fi is weak or busy."
-                },
+                note = qualityNote(quality),
             ) {
                 quality = it
                 settings.quality = it
@@ -443,36 +457,14 @@ private fun UpdatesPage(onBack: () -> Unit) {
                     settings.updateMode = it
                 }
                 val ready = update.canAccept
-                if (update.busy) {
-                    // Under way: nothing to press until it is done.
-                    FormRow(update.summary(), ring = false)
-                } else {
-                    ActionRow(update.summary(), if (ready) "Update" else "Check Now") {
-                        if (ready) Updates.accept(context) else Updates.checkNow(context)
-                    }
+                // Under way: nothing to press until it is done, but the ring stays on the row.
+                ActionRow(update.summary(), if (ready) "Update" else "Check Now", usable = !update.busy) {
+                    if (ready) Updates.accept(context) else Updates.checkNow(context)
                 }
             }
         } else {
             FormSection {
                 FormRow("This copy of Couchjet was built from source, so it doesn’t check for updates.", ring = false, dim = true)
-            }
-        }
-    }
-}
-
-@Composable
-private fun PrivacyPage(onBack: () -> Unit) {
-    val context = LocalContext.current
-    val settings = remember { AppSettings.of(context) }
-    var countInstall by remember { mutableStateOf(settings.countInstall) }
-    SettingsPage(Page.Privacy.title, onBack) { first ->
-        FormSection {
-            ToggleRow(
-                "Count this install", countInstall, Modifier.focusRequester(first),
-                note = "Once a day, sends the app version and whether this is a phone or a TV. No account, no device ID, nothing about your consoles.",
-            ) {
-                countInstall = it
-                settings.countInstall = it
             }
         }
     }
@@ -730,20 +722,28 @@ internal fun ActionRow(
     action: String,
     modifier: Modifier = Modifier,
     note: String? = null,
+    usable: Boolean = true,
     onClick: () -> Unit,
 ) {
+    var focused by remember { mutableStateOf(false) }
     FormRow(
         title,
-        modifier.clickable(role = Role.Button, onClickLabel = action, onClick = onClick),
+        modifier
+            .onFocusChanged { focused = it.isFocused }
+            .focusProperties { canFocus = usable || focused }
+            .clickable(role = Role.Button, onClickLabel = action) { if (usable) onClick() }
+            .semantics { if (!usable) disabled() },
         note = note,
-        trailing = {
-            Text(
-                action,
-                style = Type.subheadline.copy(fontWeight = FontWeight.Medium),
-                color = Tone.primary,
-                maxLines = 1,
-                modifier = Modifier.background(Tone.glass, CircleShape).padding(horizontal = 14.dp, vertical = 7.dp),
-            )
+        trailing = if (!usable) null else {
+            {
+                Text(
+                    action,
+                    style = Type.subheadline.copy(fontWeight = FontWeight.Medium),
+                    color = Tone.primary,
+                    maxLines = 1,
+                    modifier = Modifier.background(Tone.glass, CircleShape).padding(horizontal = 14.dp, vertical = 7.dp),
+                )
+            }
         },
     )
 }

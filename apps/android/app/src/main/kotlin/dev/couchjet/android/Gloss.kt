@@ -1,13 +1,24 @@
 package dev.couchjet.android
 
 import android.animation.ValueAnimator
+import android.content.Context
 import android.graphics.RuntimeShader
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.opengl.GLES20
+import java.util.concurrent.atomic.AtomicReference
+import android.view.TextureView
+import android.os.HandlerThread
+import android.os.Handler
+import android.opengl.EGLConfig
+import android.opengl.EGL14
+import android.graphics.SurfaceTexture
 import android.os.Build
+import android.util.Log
 import android.view.Surface
+import android.view.View
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
@@ -18,16 +29,13 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -36,9 +44,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -72,9 +84,11 @@ private fun seedFor(key: String): FloatArray {
  * The full-screen glossy blue surface behind the library and the connecting screen: one of two
  * looks (thick liquid or a fan of soft-lit blades behind reeded glass) drawn from a seed per
  * [key]. It moves as the device is tilted: the folds and the light answer the way it leans and
- * hold still when it does, when nothing is drawn at all (a device with no gravity sensor drifts slowly instead). A finger on it
- * brings the light to it and a tap sends a slow ring through it. Animations off (or Battery Saver) holds it still.
- * Android 12 and older, without runtime shaders, get the near-black with a still blue wash.
+ * hold still when it does, when nothing is drawn at all (a device with no gravity sensor, a TV
+ * among them, drifts slowly instead, as the Mac does). A finger on it brings the light to it and
+ * a tap sends a slow ring through it. Animations off (or Battery Saver) holds it still.
+ * Android 13 and newer draw it as a runtime shader. Older ones (the Shield's Android TV 11) run
+ * the same source on OpenGL ES, so every device shows the Mac's picture.
  */
 @Composable
 fun Backdrop(
@@ -110,41 +124,44 @@ fun Backdrop(
     ) {
         // A shader's colours don't interpolate, so a new console or state fades in over the old one.
         Crossfade(targetState = mood to key, animationSpec = tween(600, easing = LinearEasing), label = "backdrop") { (m, k) ->
+            val lit = if (quiet) m.lit * 0.5f else m.lit
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                GlossLayer(m, seedFor(k), if (quiet) m.lit * 0.5f else m.lit, touch)
+                GlossLayer(m, seedFor(k), lit, touch)
             } else {
-                Box(Modifier.fillMaxSize().background(Brush.linearGradient(
-                    0f to Color(0xFF003791).copy(alpha = 0.55f * m.lit),
-                    0.6f to Tone.ink,
-                    start = Offset(Float.POSITIVE_INFINITY, 0f), end = Offset(0f, Float.POSITIVE_INFINITY),
-                )))
+                GlGlossLayer(m, remember(k) { seedFor(k) }, lit, touch)
             }
         }
         content()
     }
 }
 
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+/**
+ * Where the picture is in its slow movement: the drift clock, the eased tilt and the light that
+ * follows a finger. [frame] changes whenever there is something new to draw.
+ */
+private class Drift(val still: Boolean) {
+    val time = mutableFloatStateOf(0f)
+    val frame = mutableLongStateOf(0L)
+    /** x, y, hold. */
+    val pointer = floatArrayOf(0f, 0f, 0f)
+    /** Which way is down across the screen as it is turned now (x right, y down), eased. */
+    val tilt = floatArrayOf(0f, 0f)
+}
+
+/** Runs the picture's movement while the app is in front, so it resumes where it paused. */
 @Composable
-private fun GlossLayer(mood: Mood, seed: FloatArray, lit: Float, touch: Touch) {
-    val density = LocalDensity.current.density
-    val shader = remember { RuntimeShader(GLOSS_SOURCE) }
-    val brush = remember(shader) { ShaderBrush(shader) }
-    val time = remember { mutableFloatStateOf(0f) }
-    val frame = remember { mutableLongStateOf(0L) }
-    val pointer = remember { floatArrayOf(0f, 0f, 0f) } // x, y, hold
-    // Which way is down across the screen as it is turned now (x right, y down), eased.
-    val tilt = remember { floatArrayOf(0f, 0f) }
+private fun rememberDrift(touch: Touch): Drift {
+    // Still with animations removed (Developer options or Accessibility) and under Battery Saver.
+    val motion = remember { Drift(still = !ValueAnimator.areAnimatorsEnabled()) }
     val view = LocalView.current
     val sensors = LocalContext.current.getSystemService(SensorManager::class.java)
-    // False with animations removed (Developer options or Accessibility) and under Battery Saver.
-    val still = remember { !ValueAnimator.areAnimatorsEnabled() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val pointer = motion.pointer
+    val tilt = motion.tilt
 
-    // It moves only while the app is in front, so the picture resumes where it paused and the
-    // sensor rests with it.
-    LaunchedEffect(still) {
-        if (still) return@LaunchedEffect
+    // The sensor rests with the picture.
+    LaunchedEffect(motion) {
+        if (motion.still) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             // Which way is down in the device's own frame (x right, y up), once the sensor has
             // spoken. Fused gravity (gyroscope and accelerometer) reports the push that holds the
@@ -189,7 +206,7 @@ private fun GlossLayer(mood: Mood, seed: FloatArray, lit: Float, touch: Touch) {
                                 leaning = true
                             } else {
                                 // No reading: drift slowly instead.
-                                time.floatValue += dt * 0.7f
+                                motion.time.floatValue += dt * 0.7f
                                 moved = true
                             }
                             // The light eases after the finger, and lets go when it lifts.
@@ -202,7 +219,7 @@ private fun GlossLayer(mood: Mood, seed: FloatArray, lit: Float, touch: Touch) {
                             if (moved || touch.down || pointer[2] > 0.002f || rippling) {
                                 shownX = tilt[0]
                                 shownY = tilt[1]
-                                frame.longValue = now
+                                motion.frame.longValue = now
                             }
                         }
                     }
@@ -214,29 +231,281 @@ private fun GlossLayer(mood: Mood, seed: FloatArray, lit: Float, touch: Touch) {
             }
         }
     }
+    return motion
+}
+
+/** Seconds since the last press, for the ring; long past when there was none or motion is off. */
+private fun pressAge(touch: Touch, still: Boolean): Float =
+    if (touch.pressAt == 0L || still) 9f else (System.nanoTime() - touch.pressAt) / 1e9f
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+@Composable
+private fun GlossLayer(mood: Mood, seed: FloatArray, lit: Float, touch: Touch) {
+    val density = LocalDensity.current.density
+    val shader = remember { RuntimeShader(AGSL_SOURCE) }
+    val brush = remember(shader) { ShaderBrush(shader) }
+    val motion = rememberDrift(touch)
 
     Box(
         Modifier.fillMaxSize().drawBehind {
-            frame.longValue // redraw whenever the loop above says the picture changed
+            motion.frame.longValue // redraw whenever the motion says the picture changed
             shader.setFloatUniform("size", size.width, size.height)
-            shader.setFloatUniform("time", time.floatValue)
+            shader.setFloatUniform("time", motion.time.floatValue)
             shader.setFloatUniform("lit", lit)
             shader.setFloatUniform("tint", mood.tint.red, mood.tint.green, mood.tint.blue, mood.warmth)
             shader.setFloatUniform("seed", seed[0], seed[1], seed[2], seed[3])
-            shader.setFloatUniform("pointer", pointer[0], pointer[1])
-            shader.setFloatUniform("hold", pointer[2])
+            shader.setFloatUniform("pointer", motion.pointer[0], motion.pointer[1])
+            shader.setFloatUniform("hold", motion.pointer[2])
             shader.setFloatUniform("scale", density)
-            val age = if (touch.pressAt == 0L || still) 9f else (System.nanoTime() - touch.pressAt) / 1e9f
             shader.setFloatUniform("press", touch.press.x, touch.press.y)
-            shader.setFloatUniform("pressAge", age)
-            shader.setFloatUniform("tilt", tilt[0], tilt[1])
+            shader.setFloatUniform("pressAge", pressAge(touch, motion.still))
+            shader.setFloatUniform("tilt", motion.tilt[0], motion.tilt[1])
             drawRect(brush)
         },
     )
 }
 
-/** The Mac and iPad shader (`Gloss.swift`), in AGSL. Both put the origin top left, y down. */
-private const val GLOSS_SOURCE = """
+/** One frame of the picture, handed from the main thread to the GL thread whole. */
+private class Frame(
+    val mood: Mood,
+    val seed: FloatArray,
+    val lit: Float,
+    val time: Float,
+    val pointer: FloatArray,
+    val press: FloatArray,
+    val pressAge: Float,
+    val tilt: FloatArray,
+    val scale: Float,
+)
+
+/**
+ * The backdrop on OpenGL ES 2, for Android 12 and older, which have no runtime shaders. A
+ * TextureView, not a SurfaceView: it draws in the window like any other view, so the
+ * crossfade, a screen's fade-out and the video surface under the connecting screen all
+ * stack the way they do with the runtime shader.
+ */
+@Composable
+private fun GlGlossLayer(mood: Mood, seed: FloatArray, lit: Float, touch: Touch) {
+    val density = LocalDensity.current.density
+    val motion = rememberDrift(touch)
+    AndroidView(
+        factory = ::GlossView,
+        modifier = Modifier.fillMaxSize(),
+        onRelease = GlossView::release,
+        update = { view ->
+            motion.frame.longValue // runs again whenever the motion says the picture changed
+            view.draw(
+                Frame(
+                    mood = mood,
+                    seed = seed,
+                    lit = lit,
+                    time = motion.time.floatValue,
+                    pointer = motion.pointer.copyOf(),
+                    press = floatArrayOf(touch.press.x, touch.press.y),
+                    pressAge = pressAge(touch, motion.still),
+                    tilt = motion.tilt.copyOf(),
+                    scale = density,
+                ),
+            )
+        },
+    )
+}
+
+/**
+ * Draws [Frame]s on its own GL thread whenever it is handed one. It is a picture, never a
+ * control, so the remote's focus and TalkBack pass over it.
+ */
+private class GlossView(context: Context) : TextureView(context), TextureView.SurfaceTextureListener {
+    private val thread = HandlerThread("backdrop").apply { start() }
+    private val handler = Handler(thread.looper)
+    private val renderer = GlossRenderer()
+    /** The newest frame not yet drawn; frames that pile up are skipped, not queued. */
+    private val pending = AtomicReference<Frame?>(null)
+    private var latest: Frame? = null
+
+    init {
+        surfaceTextureListener = this
+        isFocusable = false
+        isFocusableInTouchMode = false
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    fun draw(frame: Frame) {
+        latest = frame
+        if (pending.getAndSet(frame) == null) handler.post(::drawPending)
+    }
+
+    private fun drawPending() {
+        pending.getAndSet(null)?.let(renderer::draw)
+    }
+
+    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+        handler.post { renderer.attach(texture, width, height) }
+        // The picture as it was, at once: the motion may be holding still.
+        latest?.let(::draw)
+    }
+
+    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
+        handler.post { renderer.resize(width, height) }
+        latest?.let(::draw)
+    }
+
+    override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+        // The texture is released once the GL thread has let go of it, or at once when that
+        // thread has already ended (the view released first).
+        val queued = handler.post {
+            renderer.detach()
+            texture.release()
+        }
+        if (!queued) texture.release()
+        return false
+    }
+
+    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {}
+
+    fun release() {
+        handler.post { renderer.detach() }
+        thread.quitSafely()
+    }
+}
+
+/** EGL and the shader program, touched only on the view's GL thread. */
+private class GlossRenderer {
+    private var display = EGL14.EGL_NO_DISPLAY
+    private var context = EGL14.EGL_NO_CONTEXT
+    private var surface = EGL14.EGL_NO_SURFACE
+    private var program = 0
+    private var width = 0f
+    private var height = 0f
+    private val uniforms = HashMap<String, Int>()
+    private val corners = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        .put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)).also { it.position(0) }
+
+    fun attach(texture: SurfaceTexture, w: Int, h: Int) {
+        display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        val version = IntArray(2)
+        if (!EGL14.eglInitialize(display, version, 0, version, 1)) return fail("eglInitialize")
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val count = IntArray(1)
+        val wanted = intArrayOf(
+            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_NONE,
+        )
+        if (!EGL14.eglChooseConfig(display, wanted, 0, configs, 0, 1, count, 0) || count[0] == 0) return fail("eglChooseConfig")
+        val config = configs[0]
+        context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
+        if (context == EGL14.EGL_NO_CONTEXT) return fail("eglCreateContext")
+        surface = EGL14.eglCreateWindowSurface(display, config, texture, intArrayOf(EGL14.EGL_NONE), 0)
+        if (surface == EGL14.EGL_NO_SURFACE) return fail("eglCreateWindowSurface")
+        if (!EGL14.eglMakeCurrent(display, surface, surface, context)) return fail("eglMakeCurrent")
+        uniforms.clear()
+        program = link(compile(GLES20.GL_VERTEX_SHADER, GLSL_VERTEX), compile(GLES20.GL_FRAGMENT_SHADER, GLSL_FRAGMENT))
+        GLES20.glClearColor(Tone.ink.red, Tone.ink.green, Tone.ink.blue, 1f)
+        resize(w, h)
+    }
+
+    fun resize(w: Int, h: Int) {
+        if (surface == EGL14.EGL_NO_SURFACE) return
+        GLES20.glViewport(0, 0, w, h)
+        width = w.toFloat()
+        height = h.toFloat()
+    }
+
+    fun draw(frame: Frame) {
+        if (surface == EGL14.EGL_NO_SURFACE) return
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        // Without a program (a driver that refused it) the ink shows.
+        if (program != 0) {
+            GLES20.glUseProgram(program)
+            val corner = GLES20.glGetAttribLocation(program, "corner")
+            GLES20.glEnableVertexAttribArray(corner)
+            GLES20.glVertexAttribPointer(corner, 2, GLES20.GL_FLOAT, false, 0, corners)
+            val tint = frame.mood.tint
+            set("size", width, height)
+            set("time", frame.time)
+            set("lit", frame.lit)
+            set("tint", tint.red, tint.green, tint.blue, frame.mood.warmth)
+            set("seed", frame.seed[0], frame.seed[1], frame.seed[2], frame.seed[3])
+            set("pointer", frame.pointer[0], frame.pointer[1])
+            set("hold", frame.pointer[2])
+            set("scale", frame.scale)
+            set("press", frame.press[0], frame.press[1])
+            set("pressAge", frame.pressAge)
+            set("tilt", frame.tilt[0], frame.tilt[1])
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        }
+        EGL14.eglSwapBuffers(display, surface)
+    }
+
+    fun detach() {
+        if (display == EGL14.EGL_NO_DISPLAY) return
+        EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+        if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface)
+        if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
+        EGL14.eglReleaseThread()
+        // The display stays initialised: the app's own UI renderer shares it.
+        surface = EGL14.EGL_NO_SURFACE
+        context = EGL14.EGL_NO_CONTEXT
+        display = EGL14.EGL_NO_DISPLAY
+        program = 0
+    }
+
+    /** Leaves the view on ink and says why, once. */
+    private fun fail(step: String) {
+        Log.w(TAG, "backdrop: $step failed (0x${Integer.toHexString(EGL14.eglGetError())})")
+        detach()
+    }
+
+    private fun set(name: String, vararg v: Float) {
+        val at = uniforms.getOrPut(name) { GLES20.glGetUniformLocation(program, name) }
+        when (v.size) {
+            1 -> GLES20.glUniform1f(at, v[0])
+            2 -> GLES20.glUniform2f(at, v[0], v[1])
+            else -> GLES20.glUniform4f(at, v[0], v[1], v[2], v[3])
+        }
+    }
+
+    private fun compile(type: Int, source: String): Int {
+        val shader = GLES20.glCreateShader(type)
+        GLES20.glShaderSource(shader, source)
+        GLES20.glCompileShader(shader)
+        val ok = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, ok, 0)
+        if (ok[0] == 0) {
+            Log.w(TAG, "backdrop shader: ${GLES20.glGetShaderInfoLog(shader)}")
+            GLES20.glDeleteShader(shader)
+            return 0
+        }
+        return shader
+    }
+
+    private fun link(vertex: Int, fragment: Int): Int {
+        if (vertex == 0 || fragment == 0) return 0
+        val program = GLES20.glCreateProgram()
+        GLES20.glAttachShader(program, vertex)
+        GLES20.glAttachShader(program, fragment)
+        GLES20.glLinkProgram(program)
+        val ok = IntArray(1)
+        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, ok, 0)
+        if (ok[0] == 0) {
+            Log.w(TAG, "backdrop program: ${GLES20.glGetProgramInfoLog(program)}")
+            GLES20.glDeleteProgram(program)
+            return 0
+        }
+        return program
+    }
+
+    private companion object {
+        const val TAG = "Couchjet"
+    }
+}
+
+/**
+ * The Mac and iPad shader (`Gloss.swift`), written once for both of Android's shader languages:
+ * AGSL reads it as is, and OpenGL ES (GLSL) after [GLSL_HEADER] names AGSL's types. Both put the
+ * origin top left, y down. [gloss] is the colour of one pixel.
+ */
+private const val GLOSS_BODY = """
 uniform float2 size;
 uniform float time;
 uniform float lit;
@@ -333,13 +602,7 @@ float3 ramp(float lum) {
     return mix(color, ice, smoothstep(0.62, 1.15, lum));
 }
 
-// Film grain fixed to the pixels: a tooth for the gloss, and no banding in the dark.
-float3 grain(float2 pixel) {
-    float n = fract(sin(dot(floor(pixel), float2(12.9898, 78.233))) * 43758.5453);
-    return float3((n - 0.5) * 0.075);
-}
-
-half4 main(float2 position) {
+float3 gloss(float2 position) {
     float aspect = size.x / unit();
     float2 uv = position / size;
 
@@ -365,6 +628,36 @@ half4 main(float2 position) {
     }
     float seam = exp(-sq(f * rib / scale / 1.1));
     lum = lum * (0.88 + 0.20 * f) + 0.012 * f;
-    return half4(half3(ramp(lum * shade(uv) * lit) * (1.0 - 0.30 * seam) + grain(position)), 1.0);
+    return ramp(lum * shade(uv) * lit) * (1.0 - 0.30 * seam);
 }
+"""
+
+private const val AGSL_SOURCE = GLOSS_BODY + """
+half4 main(float2 position) { return half4(half3(gloss(position)), 1.0); }
+"""
+
+/**
+ * GLSL ES 1.00 has no float2 and friends, and the hash behind the blades needs
+ * full precision, which every GPU this app runs on has in fragment shaders.
+ */
+private const val GLSL_HEADER = """
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+#define float2 vec2
+#define float3 vec3
+#define float4 vec4
+"""
+
+/** GL counts rows from the bottom, [GLOSS_BODY] from the top. */
+private const val GLSL_FRAGMENT = GLSL_HEADER + GLOSS_BODY + """
+void main() { gl_FragColor = vec4(gloss(vec2(gl_FragCoord.x, size.y - gl_FragCoord.y)), 1.0); }
+"""
+
+/** Two triangles over the whole view. */
+private const val GLSL_VERTEX = """
+attribute vec2 corner;
+void main() { gl_Position = vec4(corner, 0.0, 1.0); }
 """

@@ -3,6 +3,8 @@ package dev.couchjet.android
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.roundToInt
+import uniffi.rp_ffi.EngineFix
+import uniffi.rp_ffi.EngineGrade
 import uniffi.rp_ffi.EngineStats
 
 /** What the engine measured over the last second, as the stream readout shows it. */
@@ -23,6 +25,8 @@ data class StreamStats(
     val receiveMs: Double = 0.0,
     val decodeMs: Double = 0.0,
     val displayMs: Double = 0.0,
+    /** Smoother motion is held back: this device makes the extra frames too slowly. */
+    val framegenBehind: Boolean = false,
 ) {
     /** A dash stands in until the first report lands, so a zero never passes for a reading. */
     val measured: Boolean get() = fps > 0 && rttMs.isFinite()
@@ -42,6 +46,7 @@ data class StreamStats(
             receiveMs = s.assemblyMs.toDouble(),
             decodeMs = s.decodeMs.toDouble(),
             displayMs = s.glassMs.toDouble(),
+            framegenBehind = s.framegenBehind,
         )
     }
 }
@@ -52,12 +57,16 @@ data class Headline(val label: String, val value: String, val unit: String)
 /** One of the three stages of a frame. */
 data class Stage(val name: String, val ms: Double, val text: String)
 
-/** The readout as words, in the Mac and iPad app's wording for the figures it shares with them. Pure, so the "measured" rules can be tested. */
+/** The readout as words, in the Mac and iPad app's wording. Pure, so the "measured" rules can be tested. */
 class Readout(
     private val s: StreamStats,
     private val locale: Locale = Locale.getDefault(),
-    /** The controller's charge as words, when a pad is connected and can say. */
+    /** The controller's charge as words ("64%, charging"), when a pad is connected and can say. */
     private val controller: String? = null,
+    /** [pictureSummary] once the console has said; a dash before. */
+    private val picture: String? = null,
+    /** [playingFor] of the time since the game first showed; the row is left out before that. */
+    private val playingFor: String? = null,
 ) {
     /** A figure once measured, with [unit] after it; a dash before that, or when it isn't a finite number. */
     private fun figure(v: Double, places: Int, unit: String = "") =
@@ -83,17 +92,70 @@ class Readout(
             return if (ok) stages.map { (it.ms / total).toFloat() } else emptyList()
         }
 
-    /** "Made smoother" only shows when the engine makes extra frames. */
+    /** The Mac's table, in its order. "Made smoother" only shows when the engine makes extra frames. */
     val rows: List<Pair<String, String>>
         get() = buildList {
+            add("Picture" to (picture ?: DASH))
             add("Sent by console" to if (s.measured) "${s.fpsNet} fps" else DASH)
             if (s.measured && s.fpsGenerated > 0) add("Made smoother" to "${s.fpsGenerated} fps")
             add("Data lost" to figure(s.lossPct, 1, "%"))
             add("Frames not shown" to if (s.measured) NumberFormat.getIntegerInstance(locale).format(s.framesDropped) else DASH)
             controller?.let { add("Controller" to it) }
+            playingFor?.let { add("Playing for" to it) }
         }
 
     companion object {
         const val DASH = "–"
     }
+}
+
+/** "1920 × 1080 · H.265 · HDR", as the Mac says what the console sends. */
+fun pictureSummary(width: Int, height: Int, hevc: Boolean, hdr: Boolean): String =
+    "$width × $height · ${if (hevc) "H.265" else "H.264"}" + if (hdr) " · HDR" else ""
+
+/** A running clock like the Mac's timer text: "0:05", "12:30", "1:02:03". */
+fun playingFor(elapsedMs: Long): String {
+    val total = (elapsedMs.coerceAtLeast(0) / 1000)
+    val h = total / 3600
+    val m = (total / 60) % 60
+    val s = total % 60
+    return if (h > 0) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s) else String.format(Locale.ROOT, "%d:%02d", m, s)
+}
+
+/** The controller's charge as the Mac's readout words it: "64%", or "64%, charging". */
+fun chargeWords(level: Float, charging: Boolean, locale: Locale = Locale.getDefault()): String =
+    NumberFormat.getPercentInstance(locale).format(level.coerceIn(0f, 1f).toDouble()) + if (charging) ", charging" else ""
+
+/** How a game reaches the console, as the Mac's game bar says it. */
+enum class PlayRoute(val title: String) {
+    HomeNetwork("Home network"),
+    HomeNetworkThroughPsn("Home network, through PSN"),
+    Internet("Internet, through PSN"),
+}
+
+/** The engine's verdict, the part the screen needs. Kept apart from the generated type so it can be tested. */
+data class NetVerdict(val grade: EngineGrade, val fix: EngineFix, val advice: String)
+
+/** The round trip in plain words, as the Mac's link quality says it. */
+fun linkLabel(rttMs: Double): String = when {
+    rttMs < 10 -> "Excellent"
+    rttMs < 25 -> "Good"
+    else -> "Fair"
+}
+
+/** The connection in one line, as the Mac's quick menu says it: the engine's advice once it has something to say. */
+fun connectionStatus(check: NetVerdict?, rttMs: Double): String {
+    val excellent = rttMs < 10
+    if (check != null && (check.grade != EngineGrade.GREAT || check.fix == EngineFix.TURN_OFF_VPN || excellent)) return check.advice
+    return linkLabel(rttMs)
+}
+
+/**
+ * The notice a verdict earns over the game, or null: poor connections and a VPN in the way.
+ * Fewer pixels help with lost data and jitter, not with a slow answer, so only those suggest the light picture.
+ */
+fun netNotice(check: NetVerdict, running: Quality): String? {
+    if (check.fix != EngineFix.TURN_OFF_VPN && check.grade != EngineGrade.POOR) return null
+    val suggestLight = check.fix in setOf(EngineFix.WIFI_BUSY, EngineFix.DROPPING_DATA, EngineFix.UNEVEN) && running != Quality.Light
+    return check.advice + if (suggestLight) " Or set Picture to ${Quality.Light.title}." else ""
 }

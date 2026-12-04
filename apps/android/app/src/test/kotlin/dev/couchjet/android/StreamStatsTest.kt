@@ -1,6 +1,8 @@
 package dev.couchjet.android
 
 import java.util.Locale
+import uniffi.rp_ffi.EngineFix
+import uniffi.rp_ffi.EngineGrade
 import uniffi.rp_ffi.EngineStats
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,14 +22,14 @@ class StreamStatsTest {
         val r = readout(StreamStats())
         assertEquals(listOf("–", "–", "–"), r.headlines.map { it.value })
         assertEquals(listOf("–", "–", "–"), r.stages.map { it.text })
-        assertEquals(listOf("–", "–", "–"), r.rows.map { it.second })
+        assertEquals(listOf("–", "–", "–", "–"), r.rows.map { it.second })
         assertTrue(r.shares.isEmpty())
     }
 
     @Test
     fun `the controller row shows only when a pad can say its charge`() {
         assertEquals(null, Readout(live, Locale.US).rows.firstOrNull { it.first == "Controller" })
-        assertEquals("Battery 64%", Readout(live, Locale.US, "Battery 64%").rows.first { it.first == "Controller" }.second)
+        assertEquals("64%", Readout(live, Locale.US, "64%").rows.first { it.first == "Controller" }.second)
     }
 
     @Test
@@ -37,7 +39,7 @@ class StreamStatsTest {
         assertEquals(listOf("fps", "ms", "Mbps"), r.headlines.map { it.unit })
         assertEquals(listOf("2.3 ms", "3.0 ms", "1.0 ms"), r.stages.map { it.text })
         assertEquals(
-            listOf("Sent by console" to "30 fps", "Data lost" to "0.0%", "Frames not shown" to "1,234"),
+            listOf("Picture" to "–", "Sent by console" to "30 fps", "Data lost" to "0.0%", "Frames not shown" to "1,234"),
             r.rows,
         )
     }
@@ -45,8 +47,8 @@ class StreamStatsTest {
     @Test
     fun `made smoother appears only when the engine makes frames`() {
         val rows = readout(live.copy(fpsGenerated = 30)).rows
-        assertEquals("Made smoother" to "30 fps", rows[1])
-        assertEquals(4, rows.size)
+        assertEquals("Made smoother" to "30 fps", rows[2])
+        assertEquals(5, rows.size)
     }
 
     @Test
@@ -64,7 +66,7 @@ class StreamStatsTest {
     fun `a data rate, loss or stage that is not a finite number is a dash and leaves the bar empty`() {
         val r = readout(live.copy(mbps = Double.NaN, lossPct = Double.POSITIVE_INFINITY, decodeMs = Double.NaN))
         assertEquals("–", r.headlines[2].value)
-        assertEquals("Data lost" to "–", r.rows[1])
+        assertEquals("Data lost" to "–", r.rows[2])
         assertEquals(listOf("2.3 ms", "–", "1.0 ms"), r.stages.map { it.text })
         assertTrue(r.shares.isEmpty())
     }
@@ -107,5 +109,61 @@ class StreamStatsTest {
         assertEquals(0, s.fpsNet)
         assertEquals(0, s.fpsGenerated)
         assertFalse(s.measured)
+    }
+
+    @Test
+    fun `the table follows the Mac's order, with the picture first and the clock last`() {
+        val rows = Readout(live, Locale.US, controller = "64%, charging", picture = "1920 × 1080 · H.265", playingFor = "1:30").rows
+        assertEquals(
+            listOf("Picture", "Sent by console", "Data lost", "Frames not shown", "Controller", "Playing for"),
+            rows.map { it.first },
+        )
+        assertEquals("1920 × 1080 · H.265", rows.first().second)
+        assertEquals("1:30", rows.last().second)
+    }
+
+    @Test
+    fun `the picture is worded as on the Mac`() {
+        assertEquals("1920 × 1080 · H.265", pictureSummary(1920, 1080, hevc = true, hdr = false))
+        assertEquals("1280 × 720 · H.264 · HDR", pictureSummary(1280, 720, hevc = false, hdr = true))
+    }
+
+    @Test
+    fun `the clock reads like the Mac's timer`() {
+        assertEquals("0:00", playingFor(0))
+        assertEquals("0:05", playingFor(5_999))
+        assertEquals("1:30", playingFor(90_000))
+        assertEquals("1:02:03", playingFor(3_723_000))
+    }
+
+    @Test
+    fun `the charge is a percentage, with charging after it`() {
+        assertEquals("64%", chargeWords(0.64f, charging = false, Locale.US))
+        assertEquals("100%, charging", chargeWords(1f, charging = true, Locale.US))
+    }
+
+    @Test
+    fun `the connection line is the engine's advice when it has something to say`() {
+        val great = NetVerdict(EngineGrade.GREAT, EngineFix.NONE, "Great: Wi-Fi, 5 ms")
+        assertEquals("Good", connectionStatus(null, 12.0))
+        assertEquals("Excellent", connectionStatus(null, 4.0))
+        assertEquals("Great: Wi-Fi, 5 ms", connectionStatus(great, 5.0))
+        assertEquals("Good", connectionStatus(great, 14.0))
+        val vpn = NetVerdict(EngineGrade.GREAT, EngineFix.TURN_OFF_VPN, "Turn off your VPN")
+        assertEquals("Turn off your VPN", connectionStatus(vpn, 14.0))
+        val ok = NetVerdict(EngineGrade.OK, EngineFix.USE_CABLE, "Good: Wi-Fi, 14 ms")
+        assertEquals("Good: Wi-Fi, 14 ms", connectionStatus(ok, 14.0))
+    }
+
+    @Test
+    fun `only a poor link or a VPN earns a notice, and only lost data or jitter suggests the light picture`() {
+        assertEquals(null, netNotice(NetVerdict(EngineGrade.OK, EngineFix.USE_CABLE, "x"), Quality.Auto))
+        assertEquals("Busy.", netNotice(NetVerdict(EngineGrade.POOR, EngineFix.SLOW_NETWORK, "Busy."), Quality.Auto))
+        assertEquals(
+            "Busy. Or set Picture to Smoothest on slow Wi-Fi.",
+            netNotice(NetVerdict(EngineGrade.POOR, EngineFix.WIFI_BUSY, "Busy."), Quality.Sharp),
+        )
+        assertEquals("Busy.", netNotice(NetVerdict(EngineGrade.POOR, EngineFix.UNEVEN, "Busy."), Quality.Light))
+        assertEquals("VPN.", netNotice(NetVerdict(EngineGrade.GREAT, EngineFix.TURN_OFF_VPN, "VPN."), Quality.Auto))
     }
 }

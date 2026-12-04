@@ -105,10 +105,6 @@ class AppSettings(private val prefs: SharedPreferences, private val tv: Boolean 
         get() = prefs.getLong(UPDATE_SKIPPED, 0)
         set(v) = prefs.edit().putLong(UPDATE_SKIPPED, v).apply()
 
-    /** The anonymous install count (Count.kt). On unless turned off. */
-    var countInstall: Boolean
-        get() = prefs.getBoolean(COUNT_INSTALL, true)
-        set(v) = prefs.edit().putBoolean(COUNT_INSTALL, v).apply()
 
     /**
      * [fit] is [fitRows] for this screen; [displayHdr] is whether it can show HDR.
@@ -130,7 +126,6 @@ class AppSettings(private val prefs: SharedPreferences, private val tv: Boolean 
         private const val UPDATE_MODE = "updates.mode"
         private const val UPDATE_CHECKED = "updates.checked"
         private const val UPDATE_SKIPPED = "updates.skipped"
-        internal const val COUNT_INSTALL = "privacy.countInstall"
 
         fun of(context: Context) = AppSettings(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), context.isTv)
     }

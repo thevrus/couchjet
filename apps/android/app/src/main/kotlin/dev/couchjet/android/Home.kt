@@ -69,6 +69,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -150,6 +151,8 @@ fun Home(library: Library, pad: HomePad, onSettings: () -> Unit) {
     LaunchedEffect(library, library.needsWelcome) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { library.keepSearching() }
     }
+    // "Stop and Turn Off" in a game: the console shows asleep at once.
+    LaunchedEffect(library) { library.followRests() }
     // A sign-in or sign-out (here, in setup or in Settings): the account's consoles are asked for again.
     val accountVersion = Pairing.accountVersion
     LaunchedEffect(library, accountVersion) { if (accountVersion > 0) library.accountChanged() }
@@ -197,6 +200,7 @@ fun Home(library: Library, pad: HomePad, onSettings: () -> Unit) {
 @Composable
 private fun ConsolePage(library: Library, console: Console, onAdd: () -> Unit, onSetUp: (Console) -> Unit, onSettings: () -> Unit, onSignIn: () -> Unit) {
     val context = LocalContext.current
+    val live by Live.session.collectAsState()
     val rise = risePx()
     Backdrop(console.mood, console.id) {
         BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(Layout.safe)) {
@@ -218,13 +222,8 @@ private fun ConsolePage(library: Library, console: Console, onAdd: () -> Unit, o
                 ) { id ->
                     // The console from the list, so the page keeps updating while it shows.
                     val c = library.console(id) ?: console
-                    Hero(library, c, onAdd = onAdd, onSetUp = { onSetUp(c) }, onSettings = onSettings, onSignIn = onSignIn, onPrimary = {
-                        when {
-                            // Over the internet needs no setup here: the account vouches for this device.
-                            c.playsOverInternet -> if (!c.remotePlayIsOff) playOverInternet(context, c)
-                            c.isPaired -> play(context, c)
-                            else -> onSetUp(c)
-                        }
+                    Hero(library, c, live, onAdd = onAdd, onSetUp = { onSetUp(c) }, onSettings = onSettings, onSignIn = onSignIn, onPrimary = {
+                        if (!startGame(context, c, live)) onSetUp(c)
                     })
                 }
             }
@@ -273,8 +272,9 @@ private fun ConsoleSwitcher(library: Library) {
 }
 
 @Composable
-private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSetUp: () -> Unit, onSettings: () -> Unit, onSignIn: () -> Unit, onPrimary: () -> Unit) {
+private fun Hero(library: Library, console: Console, live: LiveSession?, onAdd: () -> Unit, onSetUp: () -> Unit, onSettings: () -> Unit, onSignIn: () -> Unit, onPrimary: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     // "Played 2 hours ago" goes stale on a screen left open, so it is read again each minute.
     val minute by produceState(0) { while (true) { delay(60_000); value++ } }
@@ -286,7 +286,7 @@ private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSetUp:
             autoSize = TextAutoSize.StepBased(minFontSize = 26.sp, maxFontSize = 44.sp),
         )
         Text(
-            remember(console, library.hasScanned, minute) { statusLine(library, console) },
+            remember(console, library.hasScanned, minute, live) { statusLine(library, console, live) },
             style = Type.status, color = Tone.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 2.dp),
         )
@@ -304,7 +304,7 @@ private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSetUp:
                 )
             } else {
                 PrimaryButton(
-                    primaryTitle(console),
+                    primaryTitle(console, live),
                     onClick = onPrimary,
                     // Gives way (and its label shortens) before it would push "…" off a narrow
                     // screen at a large font size.
@@ -329,8 +329,15 @@ private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSetUp:
                             menu = false
                             onSetUp()
                         })
-                        rule()
                     }
+                    // A console on this network the account can also reach: the internet path, tried from home.
+                    if (canPlayOverInternet(console)) {
+                        DropdownMenuItem(text = { Text("Play Over the Internet") }, onClick = {
+                            menu = false
+                            playOverInternet(context, console)
+                        })
+                    }
+                    if ((console.isPaired && !console.isInternetOnly) || canPlayOverInternet(console)) rule()
                     DropdownMenuItem(
                         text = { Text("Remove from List", color = Tone.danger) },
                         onClick = {
@@ -355,6 +362,8 @@ private fun Hero(library: Library, console: Console, onAdd: () -> Unit, onSetUp:
             }
         }
         val hint = when {
+            // A game is open for it: the status line says so, and the main button goes back to it.
+            liveStatus(live, console.id) != null -> null
             console.remotePlayIsOff -> remotePlayOffSteps(console) + " Then search again."
             // Over the internet needs no setup, and the status and the connection row already say so.
             console.playsOverInternet || console.isPaired -> null
@@ -411,7 +420,9 @@ private fun setUpHint(context: Context): String {
     else "A one-time step: you’ll type $code. $after"
 }
 
-private fun statusLine(library: Library, c: Console): String {
+/** The status, plus when you last played when no game is open for it, as on the Mac. */
+private fun statusLine(library: Library, c: Console, live: LiveSession?): String {
+    liveStatus(live, c.id)?.let { return it }
     val status = library.statusLine(c)
     val played = library.playedAt(c) ?: return status
     val now = System.currentTimeMillis()
@@ -420,12 +431,36 @@ private fun statusLine(library: Library, c: Console): String {
     return "$status · Played $ago"
 }
 
-private fun primaryTitle(c: Console): String = when {
+/**
+ * A console on this network that the account can also reach: a way to try the internet path
+ * from home, as on the Mac.
+ */
+private fun canPlayOverInternet(c: Console): Boolean =
+    c.internet != null && !c.playsOverInternet && c.internet.remotePlay
+
+/** The Mac's words for the main button. A game already open for it is gone back to, not started again. */
+internal fun primaryTitle(c: Console, live: LiveSession?): String = when {
+    liveStatus(live, c.id) != null -> "Return to Game"
     c.playsOverInternet -> "Play"
     !c.isPaired -> "Set Up"
     c.state == ConsoleState.Resting -> "Wake and Play"
     c.state == ConsoleState.Unreachable -> "Try to Connect"
     else -> "Play"
+}
+
+/** Play, or back to the game already open for [c]. False when it needs setup first, which the caller offers. */
+internal fun startGame(context: Context, c: Console, live: LiveSession?): Boolean {
+    when {
+        liveStatus(live, c.id) != null -> context.startActivity(
+            // The open stream screen, brought forward as it is; a second one would ask the console twice.
+            Intent(context, StreamActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+        )
+        // Over the internet needs no setup here: the account vouches for this device.
+        c.playsOverInternet -> if (!c.remotePlayIsOff) playOverInternet(context, c)
+        c.isPaired -> play(context, c)
+        else -> return false
+    }
+    return true
 }
 
 private fun play(context: Context, c: Console) {
@@ -533,10 +568,7 @@ private fun rememberPad(): Pad? {
     // Battery changes don't always come as a device change; look again now and then.
     LaunchedEffect(Unit) { while (true) { delay(30_000); version++ } }
     return remember(version) {
-        InputDevice.getDeviceIds().asSequence().mapNotNull(InputDevice::getDevice).firstOrNull { d ->
-            !d.isVirtual && (d.sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
-                d.sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK)
-        }?.let { d ->
+        InputDevice.getDeviceIds().asSequence().mapNotNull(InputDevice::getDevice).firstOrNull { isController(it) }?.let { d ->
             var charging = false
             var level: Float? = null
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -667,7 +699,7 @@ private fun Finding(library: Library, onAdd: () -> Unit, onSignIn: () -> Unit) {
         library.needsWelcome -> MessageScreen(
             mood = Mood.Standby, key = "finding",
             title = "Find your PlayStation",
-            steps = steps,
+            steps = if (signedOut) steps + ScreenStep(SIGN_IN_OFFER) { GlobeGlyph(Tone.secondary) } else steps,
             primary = "Search This Network" to { library.finishWelcome() },
         )
         // The one thing Android can tell: on mobile data, or on nothing, no console can answer.
@@ -792,21 +824,27 @@ private fun AddConsoleSheet(library: Library, close: () -> Unit) {
     var failed by remember { mutableStateOf(false) }
     // Typing again takes the last answer away.
     LaunchedEffect(address) { failed = false }
-    val valid = Regex("""^\d{1,3}(\.\d{1,3}){3}$""").matches(address.trim())
+    val parts = address.trim().split('.')
+    val valid = parts.size == 4 && parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }
+    // Still on its way to an address: no part over 255, no more than four parts.
+    val canBecomeValid = parts.size <= 4 && parts.all { p -> p.isEmpty() || p.toIntOrNull()?.let { it in 0..255 } == true }
     val submit = {
-        busy = true
-        failed = false
-        scope.launch {
-            val ok = library.add(address)
-            busy = false
-            if (ok) close() else failed = true
+        if (valid && !busy) {
+            busy = true
+            failed = false
+            scope.launch {
+                val ok = library.add(parts.joinToString(".") { it.toInt().toString() })
+                busy = false
+                if (ok) close() else failed = true
+            }
         }
         Unit
     }
     // The Mac's form sheet: title, instructions, one field, a status line, Cancel beside the action.
     // An address is longer than a code, so it is set a size down and unspaced.
     val field = Type.code.copy(fontSize = 28.sp, lineHeight = 34.sp, letterSpacing = 0.sp, textAlign = TextAlign.Center, color = Tone.primary)
-    Sheet(onDismissRequest = close) {
+    // As on the Mac, it can't be closed while it looks: the search would carry on unseen.
+    Sheet(onDismissRequest = close, dismissible = !busy) {
         Column(Modifier.padding(horizontal = Layout.sheet).padding(bottom = Layout.sheet).imePadding()) {
             Text("Add PlayStation", style = Type.title2)
             Text(
@@ -826,7 +864,7 @@ private fun AddConsoleSheet(library: Library, close: () -> Unit) {
                 textStyle = field,
                 cursorBrush = SolidColor(Tone.primary),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-                onKeyboardAction = { if (valid && !busy) submit() },
+                onKeyboardAction = { submit() },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 20.dp)
@@ -844,11 +882,12 @@ private fun AddConsoleSheet(library: Library, close: () -> Unit) {
                 when {
                     failed -> "No PlayStation answered at that address."
                     busy -> "Looking for it…"
+                    !canBecomeValid -> "Each number goes up to 255, as in 192.168.1.30."
                     else -> null
                 },
                 error = failed,
             )
-            FormActions(onCancel = close) {
+            FormActions(onCancel = { if (!busy) close() }) {
                 PrimaryButton("Add", submit, enabled = valid, size = ControlSize.Large, busy = busy)
             }
         }

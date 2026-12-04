@@ -91,10 +91,25 @@ data class GamepadAxes(
     }
 }
 
-/** True for a device with gamepad buttons or sticks (not the on-screen or other virtual ones). */
+/**
+ * A game controller: buttons and two sticks, and not a virtual device. A TV's remote and its
+ * voice-search and other helper devices can claim the gamepad source too, but none of them has
+ * a stick. Home's controller row and the stream screen both count by this.
+ */
 fun isController(device: InputDevice?): Boolean =
-    device != null && !device.isVirtual &&
-        (device.supportsSource(InputDevice.SOURCE_GAMEPAD) || device.supportsSource(InputDevice.SOURCE_JOYSTICK))
+    device != null && isController(
+        virtual = device.isVirtual,
+        sources = device.sources,
+        stickX = device.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_JOYSTICK) != null,
+        stickY = device.getMotionRange(MotionEvent.AXIS_Y, InputDevice.SOURCE_JOYSTICK) != null,
+    )
+
+/** [isController] from the device's facts, so it can be checked without a device. */
+fun isController(virtual: Boolean, sources: Int, stickX: Boolean, stickY: Boolean): Boolean =
+    !virtual &&
+        (sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
+            sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK) &&
+        stickX && stickY
 
 /** True if [device] has analog triggers, so its L2/R2 keys are left to the axes. */
 fun hasAnalogTriggers(device: InputDevice?): Boolean = device != null && listOf(

@@ -32,7 +32,6 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.Row
@@ -48,8 +47,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.SheetState
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.window.Dialog
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -248,27 +263,89 @@ private val Typeface = Typography(
 )
 
 /**
- * The app's bottom sheet: the raised tone, clear of a TV's overscan. A TV gets a plain gap for a
- * grab handle: nothing drags a sheet there, and the remote's focus would land on the handle first.
+ * Where a sheet shows as a centred card rather than from the bottom: a TV, or a tablet (600 dp
+ * or more on its short side). The Mac and iPad present a form as a card of its own size in the
+ * middle; an iPhone slides it up from the bottom, and so does a phone here, in either orientation.
+ */
+@Composable
+fun sheetIsCard(): Boolean {
+    val context = LocalContext.current
+    return context.isTv || LocalConfiguration.current.smallestScreenWidthDp >= 600
+}
+
+/**
+ * The app's sheet: the raised tone, clear of a TV's overscan. On a phone it rises from the
+ * bottom. On a TV or tablet it is a card in the middle, as on the Mac and iPad ([sheetIsCard]),
+ * so nothing falls off the bottom of a short TV screen. Back, a tap outside or a swipe down
+ * closes it unless [dismissible] is false (work under way that must not be left unseen).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Sheet(
     onDismissRequest: () -> Unit,
-    // Opens all the way: half-open on a short TV screen hides the sheet's buttons.
-    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    dismissible: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val tv = LocalContext.current.isTv
+    val canDismiss by rememberUpdatedState(dismissible)
+    val dismiss = { if (canDismiss) onDismissRequest() }
+    if (sheetIsCard()) {
+        Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Card(dismiss, content)
+        }
+        return
+    }
+    // Opens all the way, and can't be swiped away while [dismissible] is false.
+    val sheetState = rememberBottomSheetState(
+        SheetValue.Hidden,
+        setOf(SheetValue.Hidden, SheetValue.Expanded),
+        confirmValueChange = { it != SheetValue.Hidden || canDismiss },
+    )
     ModalBottomSheet(
-        onDismissRequest = onDismissRequest,
+        onDismissRequest = dismiss,
         sheetState = sheetState,
         containerColor = Tone.raised,
-        dragHandle = if (tv) { { Spacer(Modifier.height(24.dp)) } } else { { BottomSheetDefaults.DragHandle() } },
+        dragHandle = { BottomSheetDefaults.DragHandle() },
         contentWindowInsets = { Layout.safe.only(WindowInsetsSides.Vertical) },
-        content = content,
-    )
+    ) {
+        // A phone on its side with the keyboard up is short: the form scrolls to its buttons.
+        Column(Modifier.verticalScroll(rememberScrollState()), content = content)
+    }
 }
+
+/**
+ * The Mac's form sheet: 440 wide, as tall as its content, in the middle of the screen. Taller
+ * than the screen (a TV is 540 dp high), it scrolls, and a remote's focus scrolls with it.
+ */
+@Composable
+private fun Card(onDismissRequest: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            // The margin round the card is the dialog's own: a tap there is a tap outside.
+            .pointerInput(Unit) { detectTapGestures { onDismissRequest() } }
+            .windowInsetsPadding(Layout.safe)
+            .padding(Layout.sheet),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                // Taps on the card's own blank space stay on it.
+                .pointerInput(Unit) { detectTapGestures { } }
+                .widthIn(max = SHEET_WIDTH)
+                .fillMaxWidth()
+                .clip(SheetShape)
+                .background(Tone.raised, SheetShape)
+                .verticalScroll(rememberScrollState())
+                .padding(top = Layout.sheet),
+            content = content,
+        )
+    }
+}
+
+/** The Mac's form width. */
+val SHEET_WIDTH = 440.dp
+
+private val SheetShape = RoundedCornerShape(Corner.panel)
 
 /**
  * [opaque] false for the layer over the game: colours and type only, with nothing drawn
@@ -332,6 +409,22 @@ private fun Modifier.ring(focused: Boolean, shape: Shape): Modifier {
 }
 
 /**
+ * A button's press. One that can't be used now ([usable] false: disabled, or busy with work it
+ * started) still holds the remote's focus if it had it, so a busy button doesn't throw focus off
+ * the screen. It isn't a stop for the remote otherwise, and TalkBack reads it as disabled.
+ */
+@Composable
+internal fun Modifier.press(source: MutableInteractionSource, usable: Boolean, onClick: () -> Unit): Modifier {
+    val focused by source.collectIsFocusedAsState()
+    val action by rememberUpdatedState(onClick)
+    // Read here, not in the block, so a change of either recomposes and updates the node.
+    val focusable = usable || focused
+    return focusProperties { canFocus = focusable }
+        .clickable(source, indication = null, role = Role.Button) { if (usable) action() }
+        .semantics { if (!usable) disabled() }
+}
+
+/**
  * Apple's two control sizes in use: `.extraLarge` for the hero's Play, `.large` for the column of
  * actions on a message screen and in a sheet. Both clear Android's 48 dp touch target.
  */
@@ -361,7 +454,8 @@ fun PrimaryButton(
             .height(size.height)
             .defaultMinSize(minWidth = 132.dp)
             .background(if (usable) Color.White else Color.White.copy(alpha = 0.35f), CircleShape)
-            .clickable(source, indication = null, enabled = usable, role = Role.Button, onClick = onClick)
+            .press(source, usable, onClick)
+            .semantics { if (busy) stateDescription = "Working" }
             .padding(horizontal = 26.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -412,7 +506,7 @@ fun GlassButton(
             .focusRing(source)
             .height(50.dp)
             .glass()
-            .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .press(source, enabled, onClick)
             .padding(horizontal = 24.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -450,7 +544,7 @@ fun QuietButton(title: String, onClick: () -> Unit, modifier: Modifier = Modifie
         modifier = modifier
             .squish(source)
             .focusRing(source, RoundedCornerShape(Corner.field))
-            .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .press(source, enabled, onClick)
             .padding(horizontal = 12.dp, vertical = 14.dp),
     )
 }

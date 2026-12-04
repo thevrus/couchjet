@@ -17,16 +17,15 @@ import kotlinx.coroutines.launch
 /**
  * An anonymous count of installs and active days, per platform, sent to PostHog. It sends the
  * event, the platform and the app version, and nothing else: no user or device ID (each event gets
- * a fresh random ID), no console or PSN data, no location lookup. With an empty
- * `couchjet.posthogKey` or with "Count this install" off in Settings, the app makes no request at all.
+ * a fresh random ID), no console or PSN data, no location lookup. It runs whenever a PostHog key
+ * is configured; with an empty or malformed `couchjet.posthogKey` the app makes no request at all.
  */
 object InstallCount {
     /** What is remembered between launches. */
-    data class State(val enabled: Boolean, val installSent: Boolean, val lastActiveDay: String?)
+    data class State(val installSent: Boolean, val lastActiveDay: String?)
 
     /** Which events this launch owes the server: the install until it is accepted, then one "active" per UTC day. */
     fun events(state: State, today: String): List<String> {
-        if (!state.enabled) return emptyList()
         return buildList {
             if (!state.installSent) add("install")
             if (state.lastActiveDay != today) add("active")
@@ -91,7 +90,6 @@ object InstallCount {
         val projectKey = projectKey(key) ?: return
         val today = day(now)
         val state = State(
-            enabled = prefs.getBoolean(AppSettings.COUNT_INSTALL, true),
             installSent = prefs.getBoolean(INSTALL_SENT, false),
             lastActiveDay = prefs.getString(LAST_ACTIVE, null),
         )

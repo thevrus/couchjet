@@ -17,3 +17,7 @@ rtrb = "0.4.1"
 # for PERFORMANCE_MODE_LOW_LATENCY (and reports RealtimeDenied if the device refuses it).
 [target.'cfg(target_os = "android")'.dependencies]
 cpal = { version = "0.18.2", features = ["realtime"] }
+# The direct AAudio sink (src/aaudio.rs) sets usage and buffer size, which cpal doesn't expose.
+# api-level-28 for AAudioStreamBuilder_setUsage/setContentType; the app's minSdk is 30.
+ndk = { version = "0.9.0", default-features = false, features = ["audio", "api-level-28"] }
+libc = "0.2.191"

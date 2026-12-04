@@ -341,6 +341,8 @@ pub(crate) struct Counters {
     /// Generated frames presented, and whether they are held back for being made too slowly.
     /// Only the Android backend makes any.
     pub generated: AtomicU64,
+    /// Repeats decoded and never shown because a generated frame took their slot.
+    pub framegen_left_out: AtomicU64,
     pub framegen_behind: AtomicBool,
     pub width: AtomicU64,
     pub height: AtomicU64,
@@ -401,6 +403,7 @@ impl Counters {
             // Frames are presented as soon as they are drawn, not on a display clock.
             display_ticks: 0,
             frames_generated: g(&self.generated),
+            framegen_left_out: g(&self.framegen_left_out),
             framegen_behind: self.framegen_behind.load(Relaxed),
             width: g(&self.width) as u32,
             height: g(&self.height) as u32,

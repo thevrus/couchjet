@@ -35,6 +35,7 @@
 //! - If the output device disappears, the stream's errors are counted (`device_errors`) but
 //!   the stream isn't rebuilt until the next `configure`.
 
+mod aaudio;
 mod drift;
 pub mod haptics;
 mod output;
@@ -42,8 +43,10 @@ mod playout;
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 
+#[cfg(target_os = "android")]
+pub use aaudio::AAudioSink;
 pub use haptics::HapticsOut;
 pub use output::CpalSink;
 
@@ -144,7 +147,17 @@ pub struct AudioStats {
     pub target_ms: f32,
     /// What the output device adds after the callback, as the OS reports it: its buffer, plus its
     /// own output latency (Bluetooth included where the OS knows it). 0 until the first callback.
+    /// On Android: AAudio's presentation time of the next frame written, minus now.
     pub device_ms: f32,
+    /// Android only (else 0): audio written to the AAudio stream that the OS mixer hasn't taken
+    /// yet. The app's share of `device_ms`; the rest is the platform's (mixer, encoder, HDMI).
+    pub device_queued_ms: f32,
+    /// Android only (else 0): the AAudio buffer size the stream is filled to.
+    pub device_buffer_ms: f32,
+    /// Android only: underruns the OS reports for the stream (`AAudioStream_getXRunCount`).
+    pub device_xruns: u64,
+    /// Android only: whether AAudio granted the low-latency (FAST) path. `None` elsewhere.
+    pub device_fast: Option<bool>,
 }
 
 impl fmt::Display for AudioStats {
@@ -167,6 +180,18 @@ impl fmt::Display for AudioStats {
             self.target_ms,
             self.device_ms
         )?;
+        // Android (AAudio sink) only: `q` is the app's share of `out`, `os` the platform's.
+        if let Some(fast) = self.device_fast {
+            write!(
+                f,
+                " q={:.0}ms os={:.0}ms dbuf={:.0}ms fast={} xrun={}",
+                self.device_queued_ms,
+                (self.device_ms - self.device_queued_ms).max(0.0),
+                self.device_buffer_ms,
+                if fast { "yes" } else { "no" },
+                self.device_xruns
+            )?;
+        }
         if self.decode_errors + self.device_errors > 0 {
             write!(f, " err={} dev_err={}", self.decode_errors, self.device_errors)?;
         }
@@ -218,7 +243,14 @@ pub trait AudioSink: Send {
 }
 
 /// The device sink if there is an output device, otherwise a [`NullAudioSink`].
+/// On Android the sink is [`AAudioSink`] (low latency, USAGE_GAME, burst-sized buffer); it
+/// hands over to cpal only if its stream fails to open.
 pub fn open_default() -> Box<dyn AudioSink> {
+    #[cfg(target_os = "android")]
+    {
+        Box::new(AAudioSink::new())
+    }
+    #[cfg(not(target_os = "android"))]
     match CpalSink::new() {
         Ok(s) => Box::new(s),
         Err(_) => Box::new(NullAudioSink::new()),
@@ -287,6 +319,13 @@ pub(crate) struct Shared {
     pub target_ms: AtomicU32,
     /// f32 bits.
     pub device_ms: AtomicU32,
+    /// f32 bits.
+    pub device_queued_ms: AtomicU32,
+    /// f32 bits.
+    pub device_buffer_ms: AtomicU32,
+    pub device_xruns: AtomicU64,
+    /// 0 unknown (not the AAudio sink), 1 FAST denied, 2 FAST granted.
+    pub device_fast: AtomicU8,
 }
 
 impl Shared {
@@ -310,6 +349,10 @@ impl Shared {
             buffered_ms: AtomicU32::new(0),
             target_ms: AtomicU32::new(0),
             device_ms: AtomicU32::new(0),
+            device_queued_ms: AtomicU32::new(0),
+            device_buffer_ms: AtomicU32::new(0),
+            device_xruns: AtomicU64::new(0),
+            device_fast: AtomicU8::new(0),
         }
     }
 
@@ -343,6 +386,13 @@ impl Shared {
             buffered_ms: f32::from_bits(self.buffered_ms.load(Relaxed)),
             target_ms: f32::from_bits(self.target_ms.load(Relaxed)),
             device_ms: f32::from_bits(self.device_ms.load(Relaxed)),
+            device_queued_ms: f32::from_bits(self.device_queued_ms.load(Relaxed)),
+            device_buffer_ms: f32::from_bits(self.device_buffer_ms.load(Relaxed)),
+            device_xruns: self.device_xruns.load(Relaxed),
+            device_fast: match self.device_fast.load(Relaxed) {
+                0 => None,
+                v => Some(v == 2),
+            },
         }
     }
 }
@@ -443,6 +493,21 @@ mod tests {
         let st = s.stats();
         assert_eq!((st.frames_in, st.push_dropped), (1, 1));
         assert!(st.to_string().starts_with("audio in=1 pdrop=1 dec=0 play=0"));
+    }
+
+    #[test]
+    fn stats_line_splits_app_and_platform_latency_on_aaudio_only() {
+        let s = AudioStats { device_ms: 347.0, ..Default::default() };
+        assert!(s.to_string().ends_with("out=347ms"), "desktop/Apple line unchanged: {s}");
+        let s = AudioStats {
+            device_ms: 300.0,
+            device_queued_ms: 40.0,
+            device_buffer_ms: 40.0,
+            device_xruns: 2,
+            device_fast: Some(false),
+            ..Default::default()
+        };
+        assert!(s.to_string().ends_with("out=300ms q=40ms os=260ms dbuf=40ms fast=no xrun=2"), "{s}");
     }
 
     #[test]

@@ -67,8 +67,13 @@ const _: () = {
 impl CpalSink {
     /// Fails only when the system has no default output device.
     pub fn new() -> Result<Self, AudioError> {
+        Self::with_shared(Arc::new(Shared::new()))
+    }
+
+    /// Reports into `shared`, so control handles taken from another sink keep working.
+    pub(crate) fn with_shared(shared: Arc<Shared>) -> Result<Self, AudioError> {
         let device = cpal::default_host().default_output_device().ok_or(AudioError::NoDevice)?;
-        Ok(CpalSink { device, shared: Arc::new(Shared::new()), tx: None, stream: None })
+        Ok(CpalSink { device, shared, tx: None, stream: None })
     }
 }
 
@@ -93,18 +98,7 @@ impl AudioSink for CpalSink {
     }
 
     fn push(&mut self, frame_index: u16, opus: &[u8]) {
-        let Some(tx) = self.tx.as_mut() else {
-            self.shared.push_dropped.fetch_add(1, Relaxed);
-            return;
-        };
-        if opus.is_empty() || opus.len() > MAX_PACKET {
-            self.shared.push_dropped.fetch_add(1, Relaxed);
-            return;
-        }
-        let mut p = Packet { index: frame_index, len: opus.len() as u16, data: [0; MAX_PACKET] };
-        p.data[..opus.len()].copy_from_slice(opus);
-        let c = if tx.push(p).is_ok() { &self.shared.frames_in } else { &self.shared.push_dropped };
-        c.fetch_add(1, Relaxed);
+        push_packet(self.tx.as_mut(), &self.shared, frame_index, opus);
     }
 
     fn control(&self) -> AudioControl {
@@ -114,6 +108,23 @@ impl AudioSink for CpalSink {
     fn stats(&self) -> AudioStats {
         self.shared.snapshot()
     }
+}
+
+/// [`AudioSink::push`] for the device sinks: copies the packet into the ring, or counts it as
+/// dropped (not configured, empty or oversized, ring full).
+pub(crate) fn push_packet(tx: Option<&mut Producer<Packet>>, shared: &Shared, frame_index: u16, opus: &[u8]) {
+    let Some(tx) = tx else {
+        shared.push_dropped.fetch_add(1, Relaxed);
+        return;
+    };
+    if opus.is_empty() || opus.len() > MAX_PACKET {
+        shared.push_dropped.fetch_add(1, Relaxed);
+        return;
+    }
+    let mut p = Packet { index: frame_index, len: opus.len() as u16, data: [0; MAX_PACKET] };
+    p.data[..opus.len()].copy_from_slice(opus);
+    let c = if tx.push(p).is_ok() { &shared.frames_in } else { &shared.push_dropped };
+    c.fetch_add(1, Relaxed);
 }
 
 /// Best output config: runs at `rate`, then f32, then exactly 2 channels. Falls back to the

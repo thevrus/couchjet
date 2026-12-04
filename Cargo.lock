@@ -1735,6 +1735,8 @@ name = "rp-audio"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "libc",
+ "ndk",
  "opus",
  "rtrb",
 ]
@@ -1779,6 +1781,7 @@ dependencies = [
 name = "rp-ffi"
 version = "0.1.0"
 dependencies = [
+ "jni",
  "jni-sys 0.3.1",
  "ndk-context",
  "rp-core",
@@ -1786,6 +1789,7 @@ dependencies = [
  "rp-mic",
  "rp-proto",
  "rp-psn",
+ "rustls-platform-verifier",
  "thiserror 2.0.21",
  "uniffi",
 ]

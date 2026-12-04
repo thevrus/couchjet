@@ -34,8 +34,14 @@
 //! HDR, 10-bit and anything larger than 1920x1080 are left to the decoder and the window, as
 //! with generated frames off.
 //!
-//! Nothing here has run on a device (2026-11-29): it compiles, and the arithmetic is tested on
-//! the CPU. The progress line in logcat (tag `rp-media`) is there for the first run.
+//! - The pacer runs with [`Pacer::fill_only`]: a repeat is left out only when a generated frame
+//!   is expected in its slot, and a repeat, cut or still picture is shown at once instead of
+//!   behind a frame still waiting for its slot.
+//!
+//! First run on a device: an NVIDIA SHIELD TV, 2026-12-03. Nothing was made, every picture
+//! held as a cut or a still, and repeats were left out with nothing in their place. Every 300
+//! frames logcat (tag `rp-media`) gets the progress line and a "framegen not made" line that
+//! counts why, with what the detector measured for cuts and stills.
 
 use std::ffi::{CString, c_char, c_int};
 use std::rc::Rc;
@@ -54,7 +60,7 @@ use ndk::native_window::NativeWindow;
 use super::gl::{Gl, Held};
 use super::{FLAG_END_OF_STREAM, OUTPUT_WAIT, Shared, monotonic_ns};
 use crate::dedup::Detector;
-use crate::pace::{Arrival, GENERATED_LATE, Pacer, Turn};
+use crate::pace::{Arrival, GENERATED_LATE, NotMade, Pacer, Turn};
 use crate::windows::Counters;
 use crate::{ColorSpace, VideoFormat};
 
@@ -365,13 +371,16 @@ impl Due {
         }
     }
 
-    /// Frames go straight to the screen again: what is waiting is older than what is shown
-    /// next. Counted like a decoded frame replaced by a newer one.
-    fn cancel(&mut self, counters: &Counters) {
-        self.generated = None;
-        if self.real.take().is_some() {
+    /// Frames go straight to the screen again, or a newer frame takes the place of what is
+    /// waiting. A real frame is counted like a decoded frame replaced by a newer one. Returns
+    /// how many real and generated frames went.
+    fn cancel(&mut self, counters: &Counters) -> (u32, u32) {
+        let generated = u32::from(self.generated.take().is_some());
+        let real = u32::from(self.real.take().is_some());
+        if real > 0 {
             Counters::add(&counters.dropped_superseded);
         }
+        (real, generated)
     }
 }
 
@@ -436,7 +445,11 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
     let _watch = Watch { shared, stop };
     let c = &shared.counters;
     let mut detector = Detector::default();
-    let mut pacer = Pacer::new(always);
+    // A repeat is left out only for a generated frame, and a repeat, cut or still is shown at
+    // once (see `Pacer::fill_only`).
+    let mut pacer = Pacer::new(always).fill_only();
+    // A repeat was left out and its slot is still to be filled.
+    let mut awaiting = false;
     // The frame before the one in hand. A repeat that is left out replaces it: the encoder has
     // refined the picture since.
     let mut before: Option<Rc<Held>> = None;
@@ -479,31 +492,58 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
         c.framegen_behind.store(pacer.behind(), Relaxed);
         report.repeats += u32::from(step.repeat);
         report.held += u32::from(step.held);
+        // Frames only watched count too: `Off` is the game not at 30.
+        if let Some(why) = step.why {
+            report.not_made(why, detector.measured());
+        }
         match step.turn {
-            Turn::LeftOut => report.left_out += u32::from(through),
+            Turn::LeftOut => {
+                if through {
+                    // Decoded and never shown: a generated frame is to have its slot.
+                    report.left_out += 1;
+                    Counters::add(&c.framegen_left_out);
+                    awaiting = true;
+                }
+            }
             Turn::Watched => {}
             Turn::Show { between } => {
-                // One frame at a time waits for its slot; the one before goes out first, at
-                // its own time.
-                due.settle(&mut gl, shared, &mut report, stop);
-                let made = before.as_ref().filter(|_| between).is_some_and(|earlier| {
-                    let started = Instant::now();
-                    let made = gl.interpolate(earlier, &frame);
-                    // The look for a repeat counts: it is time this frame's turn took.
-                    let took_us = started.elapsed().as_micros() as u64 + looked_us;
-                    if made {
-                        report.made(took_us);
-                    }
-                    report.rests += u32::from(pacer.ran(took_us));
-                    made
-                });
-                let now = seconds();
-                let (anchor, refresh) = (gl.last_shown(now), gl.refresh_hz());
-                let slots = pacer.place(made, now, anchor, refresh);
-                report.skipped += u32::from(slots.skipped);
-                // A picture made and then given up stays in the back buffer until the real
-                // frame is drawn over it.
-                due.generated = slots.generated.filter(|_| made);
+                let slots = if !between && pacer.takes_over() {
+                    // A repeat, a cut or a still picture: shown at once, in place of what is
+                    // waiting for its slot, which shows the same or is older than a cut.
+                    let (real, generated) = due.cancel(c);
+                    report.overtaken += real;
+                    report.unshown += generated;
+                    pacer.place(false, seconds(), 0.0, gl.refresh_hz())
+                } else {
+                    // One frame at a time waits for its slot; the one before goes out first,
+                    // at its own time.
+                    due.settle(&mut gl, shared, &mut report, stop);
+                    let made = before.as_ref().filter(|_| between).is_some_and(|earlier| {
+                        let started = Instant::now();
+                        let made = gl.interpolate(earlier, &frame);
+                        // The look for a repeat counts: it is time this frame's turn took.
+                        let took_us = started.elapsed().as_micros() as u64 + looked_us;
+                        if made {
+                            report.made(took_us);
+                        } else {
+                            report.failed += 1;
+                        }
+                        report.rests += u32::from(pacer.ran(took_us));
+                        made
+                    });
+                    let now = seconds();
+                    let (anchor, refresh) = (gl.last_shown(now), gl.refresh_hz());
+                    let slots = pacer.place(made, now, anchor, refresh);
+                    report.skipped += u32::from(slots.skipped);
+                    // A picture made and then given up stays in the back buffer until the
+                    // real frame is drawn over it.
+                    due.generated = slots.generated.filter(|_| made);
+                    slots
+                };
+                if awaiting && due.generated.is_none() {
+                    report.unfilled += 1;
+                }
+                awaiting = false;
                 due.real = Some((Rc::clone(&frame), slots.real));
             }
         }
@@ -534,12 +574,67 @@ struct Report {
     held: u32,
     /// Decoded frames replaced by a newer one before this thread took them.
     replaced: u32,
+    /// New pictures that came to this thread with nothing made in front of them, by why
+    /// ([`NotMade`], in its order).
+    why: [u32; 7],
+    /// What the detector measured for the cuts and the still pictures: the mean difference
+    /// in 8-bit levels and the share of samples changed, summed and at most.
+    cut: Measured,
+    still: Measured,
+    /// Tries that failed on the GPU.
+    failed: u32,
+    /// Repeats left out whose slot no generated frame filled.
+    unfilled: u32,
+    /// Real and generated frames waiting for their slot that a repeat, cut or still took
+    /// the place of.
+    overtaken: u32,
+    unshown: u32,
+}
+
+/// Sums and maxima of what the detector measured, for the report.
+#[derive(Default)]
+struct Measured {
+    mean: f64,
+    changed: f64,
+    mean_max: f64,
+    changed_max: f64,
+}
+
+impl Measured {
+    fn add(&mut self, (mean, changed): (f64, f64)) {
+        self.mean += mean;
+        self.changed += changed;
+        self.mean_max = self.mean_max.max(mean);
+        self.changed_max = self.changed_max.max(changed);
+    }
+
+    /// "mean 0.12 (max 0.25), 0.01% changed (max 0.03%)" over `count` frames.
+    fn line(&self, count: u32) -> String {
+        let n = f64::from(count.max(1));
+        format!(
+            "mean {:.2} (max {:.2}), {:.3}% changed (max {:.3}%)",
+            self.mean / n,
+            self.mean_max,
+            self.changed / n * 100.0,
+            self.changed_max * 100.0
+        )
+    }
 }
 
 impl Report {
     fn made(&mut self, took_us: u64) {
         self.made += 1;
         self.made_us += took_us;
+    }
+
+    /// A new picture with nothing made in front of it, and what the detector measured.
+    fn not_made(&mut self, why: NotMade, measured: Option<(f64, f64)>) {
+        self.why[why as usize] += 1;
+        match (why, measured) {
+            (NotMade::Cut, Some(m)) => self.cut.add(m),
+            (NotMade::Still, Some(m)) => self.still.add(m),
+            _ => {}
+        }
     }
 
     fn frame(&mut self, behind: bool) {
@@ -562,6 +657,21 @@ impl Report {
             self.late,
             self.held,
             self.replaced,
+        ));
+        let [unable, off, resting, gap, cut, still, after_repeat] = self.why;
+        log(&format!(
+            "framegen not made: cut {cut} ({}), still {still} ({}), off {off}, resting {resting}, \
+             gap {gap}, after a shown repeat {after_repeat}, unable {unable}, failed {}, no room \
+             {}, late {}; left out {}, unfilled {}, took the place of {} real and {} generated",
+            self.cut.line(cut),
+            self.still.line(still),
+            self.failed,
+            self.skipped,
+            self.late,
+            self.left_out,
+            self.unfilled,
+            self.overtaken,
+            self.unshown,
         ));
         *self = Self::default();
     }

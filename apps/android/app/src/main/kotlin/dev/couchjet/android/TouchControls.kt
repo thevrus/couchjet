@@ -313,7 +313,7 @@ private fun Pad(
                 .graphicsLayer { alpha = tray.value }
             // Back to the console list; the same word as the stream bar's End on iPad and Mac.
             PadButton(trayFeel, Modifier.trayItem(5), Mark.Text, "End stream", text = "End", onTap = onEnd)
-            PadButton(trayFeel, Modifier.trayItem(4), Mark.Stats, "Stream stats", onTap = { trayOpen = false; onStats() })
+            PadButton(trayFeel, Modifier.trayItem(4), Mark.Stats, "Quick menu", onTap = { trayOpen = false; onStats() })
             PadButton(trayFeel, Modifier.trayItem(3), Mark.Hide, "Hide the controls", onTap = onHide)
             // Shows the other style's face symbol: tap it to switch.
             PadButton(

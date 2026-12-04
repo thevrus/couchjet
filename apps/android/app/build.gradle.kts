@@ -86,5 +86,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     // The @aar carries libjnidispatch.so; the plain jar would crash at runtime.
     implementation("net.java.dev.jna:jna:5.19.1@aar")
+    // The Kotlin half of rustls-platform-verifier (rp-psn's certificate checks). Its version must be
+    // the rustls-platform-verifier-android crate's, or verification crashes at runtime.
+    val rustlsAndroid = Regex("name = \"rustls-platform-verifier-android\"\\s+version = \"([^\"]+)\"")
+        .find(rootProject.file("../../Cargo.lock").readText())!!.groupValues[1]
+    implementation("org.rustls:rustls-platform-verifier:$rustlsAndroid")
     testImplementation("junit:junit:4.13.2")
 }

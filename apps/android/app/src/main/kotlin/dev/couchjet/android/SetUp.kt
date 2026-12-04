@@ -1,10 +1,11 @@
 package dev.couchjet.android
 
+import android.annotation.SuppressLint
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.foundation.text.BasicTextField
-import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
@@ -21,12 +22,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -38,9 +44,6 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.insert
 import androidx.compose.foundation.text.input.maxLengthTrim
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.SheetValue
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -50,16 +53,14 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -102,11 +103,18 @@ object Pairing {
         accountChanged()
     }
 
-    suspend fun finishSignIn(context: Context, redirect: String) {
+    /**
+     * Exchanges Sony's redirect for the account and remembers who signed in; throws when that
+     * fails. False when the sign-in worked but couldn't be kept on this device (the keystore
+     * refused): setup works, play over the internet will ask to sign in again. As on the Mac.
+     */
+    suspend fun finishSignIn(context: Context, redirect: String): Boolean {
         KeystoreTokenStore(context).reopen()
         val account = withContext(Dispatchers.IO) { psnSignIn(redirect) }
         prefs(context).edit().putString("accountId", account.accountId).putString("onlineId", account.onlineId).apply()
         accountChanged()
+        if (!account.kept) Log.w("Couchjet", "sign-in not kept: the keystore refused")
+        return account.kept
     }
 
     /** Bumped on every sign-in and sign-out, so Home asks PlayStation Network for the account's consoles again. */
@@ -163,7 +171,6 @@ fun isSignInRedirect(url: String?, prefix: String): Boolean {
 }
 
 /** Two steps, as on the Mac: sign in to PSN once, then the 8-digit code from the TV. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
     val context = LocalContext.current
@@ -174,15 +181,8 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
     val code = codeState.text.toString()
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    // The sheet can't be swiped away while pairing; hiding it would leave the pair running unseen.
-    val busyNow by rememberUpdatedState(busy)
-    val sheetState = rememberBottomSheetState(
-        SheetValue.Hidden,
-        setOf(SheetValue.Hidden, SheetValue.Expanded),
-        confirmValueChange = { it != SheetValue.Hidden || !busyNow },
-    )
-
-    Sheet(onDismissRequest = { if (!busy) close() }, sheetState = sheetState) {
+    // The sheet can't be closed while pairing; hiding it would leave the pair running unseen.
+    Sheet(onDismissRequest = close, dismissible = !busy) {
         // Apple's form sheet: title, instructions, one field, a status line, then Cancel and the action.
         Column(Modifier.padding(horizontal = Layout.sheet).padding(bottom = Layout.sheet).imePadding()) {
             Text("Set Up ${console.name}", style = Type.title2)
@@ -193,10 +193,14 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                         (if (context.isTv) "your PlayStation’s screen" else "your TV") + ", so stay near the console.",
                     style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 6.dp),
                 )
+                // A remote or controller starts on Sign In, the Mac's default button.
+                val primary = remember { FocusRequester() }
+                val keys = LocalInputModeManager.current.inputMode == InputMode.Keyboard
+                LaunchedEffect(Unit) { if (keys) runCatching { primary.requestFocus() } }
                 // No field on this step: its room and the status line stay, so both steps are one shape.
                 FormStatus(null, top = 20.dp)
                 FormActions(onCancel = close) {
-                    PrimaryButton("Sign In", { signingIn = true }, size = ControlSize.Large)
+                    PrimaryButton("Sign In", { signingIn = true }, modifier = Modifier.focusRequester(primary), size = ControlSize.Large)
                 }
             } else {
                 val submit = {
@@ -231,8 +235,9 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                     style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 6.dp),
                 )
                 LaunchedEffect(codeState) { snapshotFlow { codeState.text.toString() }.collect { if (it.isNotEmpty()) error = null } }
-                CodeField(codeState, enabled = !busy, onDone = { submit() })
+                CodeField(codeState, busy = busy, onDone = { submit() })
                 // Under the field it belongs to, pulled left so its first word lines up with the text above.
+                // Disabled while pairing, it keeps the remote's focus if it had it.
                 QuietButton(
                     "Use a different PlayStation Network account",
                     {
@@ -247,6 +252,7 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                 // The quiet button above carries its own padding, which is the gap here.
                 FormStatus(error, top = 0.dp)
                 FormActions(onCancel = { if (!busy) close() }) {
+                    // A spinner in place of the label while it works, as on the Mac.
                     PrimaryButton("Set Up", { submit() }, enabled = code.length == 8, size = ControlSize.Large, busy = busy)
                 }
             }
@@ -254,28 +260,27 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
     }
 
     if (signingIn) {
-        SignInDialog(
-            onSignedIn = {
-                account = Pairing.accountId(context)
-                signingIn = false
-            },
-            close = { signingIn = false },
-        )
+        // Read again either way: a sign-in that wasn't kept still signed in, and setup goes on to the code.
+        val done = {
+            account = Pairing.accountId(context)
+            signingIn = false
+        }
+        SignInDialog(onSignedIn = done, close = done)
     }
 }
 
 /**
  * Eight digits, shown as two groups of four, the way the console shows them, on the app's plain
- * field.
+ * field. While pairing ([busy]) it can't be typed in, and still holds the remote's focus if it had it.
  */
 @Composable
-private fun CodeField(state: TextFieldState, enabled: Boolean, onDone: () -> Unit) {
+private fun CodeField(state: TextFieldState, busy: Boolean, onDone: () -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    val style = Type.code.copy(color = Tone.primary, textAlign = TextAlign.Center)
+    val style = Type.code.copy(color = if (busy) Tone.secondary else Tone.primary, textAlign = TextAlign.Center)
     BasicTextField(
         state = state,
-        enabled = enabled,
+        readOnly = busy,
         lineLimits = TextFieldLineLimits.SingleLine,
         inputTransformation = DigitsOnly.maxLengthTrim(8),
         outputTransformation = { if (length > 4) insert(4, " ") },
@@ -306,10 +311,28 @@ private object DigitsOnly : InputTransformation {
     }
 }
 
+/** What the sign-in dialog shows over Sony's page, in the Mac's order of precedence. */
+enum class SignInView { Loading, Page, Finishing, NotKept, Failed }
+
+fun signInView(loaded: Boolean, finishing: Boolean, notKept: Boolean, failed: Boolean): SignInView = when {
+    finishing -> SignInView.Finishing
+    notKept -> SignInView.NotKept
+    failed -> SignInView.Failed
+    !loaded -> SignInView.Loading
+    else -> SignInView.Page
+}
+
+/** Said when the sign-in worked but couldn't be kept, before the dialog closes. The Mac's words. */
+fun notKeptMessage(device: String): String =
+    "You’re signed in, and setting up a PlayStation works. Playing over the internet needs the sign-in kept on $device, and that didn’t work. Signing in again may fix it."
+
 /**
  * Sony's sign-in page in a web view. When Sony sends the browser to the Remote Play redirect
  * URL, the view stops there and hands that URL (with `?code=`) to Rust. The password goes to
  * Sony only; cookies and storage are cleared when the dialog closes.
+ *
+ * [onSignedIn] runs only for a sign-in that was kept. One that wasn't says so first, and its OK
+ * runs [close]: whatever waits on a kept sign-in would only fail the same way.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -319,8 +342,9 @@ fun SignInDialog(onSignedIn: () -> Unit, close: () -> Unit) {
     var finishing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
-    // Sony's page has finished its first load; until then the web view is blank.
+    /** Sony's page finished its first load; until then it is blank, and a spinner shows. */
     var loaded by remember { mutableStateOf(false) }
+    var notKept by remember { mutableStateOf(false) }
     val redirectPrefix = remember { psnRedirectUrl() }
 
     // Nothing from a sign-in outlives it: cleared before loading too, in case the app was
@@ -335,8 +359,7 @@ fun SignInDialog(onSignedIn: () -> Unit, close: () -> Unit) {
         finishing = true
         scope.launch {
             try {
-                Pairing.finishSignIn(context, redirect)
-                onSignedIn()
+                if (Pairing.finishSignIn(context, redirect)) onSignedIn() else notKept = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -347,6 +370,7 @@ fun SignInDialog(onSignedIn: () -> Unit, close: () -> Unit) {
         }
     }
 
+    val view = signInView(loaded, finishing, notKept, error != null)
     // Sony's page fills a phone. Where there is room (a tablet, a TV) it is Apple's 480 by 640 sheet.
     // A phone on its side is wide but short: Sony's page keeps the whole screen there.
     val roomy = LocalConfiguration.current.let { it.screenWidthDp >= 600 && it.screenHeightDp >= 600 }
@@ -368,10 +392,13 @@ fun SignInDialog(onSignedIn: () -> Unit, close: () -> Unit) {
                 QuietButton("Cancel", close)
             }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (error == null && !finishing) {
+                if (view == SignInView.Loading || view == SignInView.Page) {
                     key(attempt) {
                         AndroidView(
-                            modifier = Modifier.fillMaxSize(),
+                            // Blank (white) until Sony's page draws: hidden behind the spinner till then.
+                            // Nor can a remote move into it: focus would vanish behind the spinner.
+                            modifier = Modifier.fillMaxSize().alpha(if (view == SignInView.Page) 1f else 0f)
+                                .focusProperties { canFocus = view == SignInView.Page },
                             factory = { ctx ->
                                 WebView(ctx).apply {
                                     settings.javaScriptEnabled = true
@@ -403,7 +430,7 @@ fun SignInDialog(onSignedIn: () -> Unit, close: () -> Unit) {
                                         }
 
                                         override fun onPageFinished(view: WebView, url: String?) {
-                                            loaded = true
+                                            if (!done) loaded = true
                                         }
 
                                         // A renderer that died (reclaimed in the background) must not take the app with it.
@@ -430,29 +457,44 @@ fun SignInDialog(onSignedIn: () -> Unit, close: () -> Unit) {
                         )
                     }
                 }
-                // Until Sony's page has drawn, the view is blank: say that something is coming.
-                if (!loaded && !finishing && error == null) {
-                    Spinner(size = 22.dp)
-                }
-                if (finishing) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                when (view) {
+                    SignInView.Loading -> Spinner(size = 22.dp)
+                    SignInView.Finishing -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Spinner(size = 22.dp)
                         Text("Finishing sign-in…", style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 12.dp))
                     }
-                }
-                error?.let { e ->
-                    Column(Modifier.padding(Layout.sheet), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(e, style = Type.body, color = Tone.primary, textAlign = TextAlign.Center)
-                        PrimaryButton("Try Again", {
-                            error = null
-                            loaded = false
-                            attempt++
-                        }, modifier = Modifier.padding(top = 14.dp), size = ControlSize.Large)
+                    SignInView.NotKept -> Answer(
+                        title = "Couldn’t keep the sign-in",
+                        message = notKeptMessage(context.thisDevice),
+                        button = "OK",
+                        onClick = close,
+                    )
+                    SignInView.Failed -> Answer(title = null, message = error.orEmpty(), button = "Try Again") {
+                        error = null
+                        loaded = false
+                        attempt++
                     }
+                    SignInView.Page -> {}
                 }
             }
         }
         }
+    }
+}
+
+/** A word in place of Sony's page, with the one button that moves on; a remote starts on it. */
+@Composable
+private fun Answer(title: String?, message: String, button: String, onClick: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    val keys = LocalInputModeManager.current.inputMode == InputMode.Keyboard
+    LaunchedEffect(Unit) { if (keys) runCatching { focus.requestFocus() } }
+    Column(Modifier.padding(Layout.sheet).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+        title?.let { Text(it, style = Type.title3, color = Tone.primary, textAlign = TextAlign.Center) }
+        Text(
+            message, style = Type.body, color = if (title == null) Tone.primary else Tone.secondary, textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = if (title == null) 0.dp else 14.dp),
+        )
+        PrimaryButton(button, onClick, modifier = Modifier.padding(top = 14.dp).focusRequester(focus), size = ControlSize.Large)
     }
 }
 

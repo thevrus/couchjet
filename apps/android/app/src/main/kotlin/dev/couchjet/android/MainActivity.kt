@@ -35,7 +35,9 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         window.setBackgroundDrawable(ColorDrawable(Tone.ink.toArgb()))
-        // Anonymous install count: a no-op with no PostHog key configured or with the Settings switch off.
+        // Before any PSN call: the engine's HTTPS checks certificates through Android, and aborts without the context.
+        NativeWindow.init(applicationContext)
+        // Anonymous install count: a no-op with no PostHog key configured.
         InstallCount.start(this)
         // Debug builds only: `am start -n .../.MainActivity --ez preview true` shows the touch
         // controls without a stream (StreamActivity is not exported).

@@ -1,6 +1,14 @@
 package dev.couchjet.android
 
 import androidx.compose.ui.graphics.StrokeCap
+import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,17 +19,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,14 +38,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -53,7 +54,7 @@ import androidx.compose.ui.unit.sp
 private val StageInk = listOf(Color.White, Color.White.copy(alpha = 0.6f), Color.White.copy(alpha = 0.32f))
 
 /** Brighter than the app's secondary, which washes out over a bright scene. */
-private val LabelInk = Color.White.copy(alpha = 0.72f)
+internal val LabelInk = Color.White.copy(alpha = 0.72f)
 
 // Figures keep their columns as they change: every number in the panel is set in tabular digits.
 private val Figure = Type.screen.copy(fontSize = 30.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp, fontFeatureSettings = "tnum")
@@ -74,83 +75,57 @@ private val PanelFill = Color(0xFF1C1C1C).copy(alpha = 0.86f)
 private val PanelLip = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.26f), Color.White.copy(alpha = 0.04f)))
 
 /**
- * The mid-game overlay, as the Mac's quick menu: what the engine measures on a pane at the top
- * left, headed by the console's name, and one short row of controls under it, with the game left
- * bright and running behind them (the Mac's pane also has the picture and how long you've played,
- * left out here). A dash stands in until the first report lands. Resume takes focus, so a
- * controller's A or a remote's Select closes it; a tap on the game closes it too, and Back is
- * handled by the activity.
+ * What the engine measures, on the quick menu's pane at the top left: headed by the console's
+ * name and the connection in plain words ([status]; [failed] marks a refusal to turn off), then
+ * the three figures worth reading from the couch, the time each frame takes and the table. A dash
+ * stands in until the first report lands. The table's clock ticks from [playingSince].
  */
 @Composable
-fun StreamReadout(
+internal fun ReadoutPanel(
     title: String,
+    status: String,
+    failed: Boolean,
     stats: StreamStats,
+    picture: String?,
     controller: String?,
-    byKeys: Boolean,
-    onClose: () -> Unit,
-    onEnd: (() -> Unit)? = null,
-    /** False while it fades out: a menu on its way out takes no touches, so the game gets the next one. */
-    open: Boolean = true,
+    playingSince: Long?,
+    sideBySide: Boolean,
 ) {
-    val readout = remember(stats, controller) { Readout(stats, controller = controller) }
-    val focus = remember { FocusRequester() }
-    val inputMode = LocalInputModeManager.current
-    LaunchedEffect(Unit) {
-        // Opened from a pad or remote: key mode, so Resume is focused and shows its ring even if the last input was a touch.
-        if (byKeys) inputMode.requestInputMode(InputMode.Keyboard)
-        focus.requestFocus()
-    }
-
-    BoxWithConstraints(
-        Modifier
-            .fillMaxSize()
-            // No dimming: the picture is what the figures are about. Takes every touch, so
-            // nothing reaches the game under it.
-            .then(if (open) Modifier.pointerInput(Unit) { detectTapGestures { onClose() } } else Modifier)
-            .windowInsetsPadding(Layout.safe),
-    ) {
-        // A phone on its side is short and wide: the two cards go side by side there, where the
-        // Mac would shed them.
-        val sideBySide = maxHeight < 560.dp && maxWidth >= 600.dp
-        Column(Modifier.fillMaxSize().padding(if (maxHeight < 480.dp) 16.dp else Layout.gutter)) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopStart) {
-                Panel(title, readout, sideBySide, open)
-            }
-            Row(
-                Modifier.padding(top = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // White with black ink, like Play on the console's page.
-                StreamPill("Resume", onClose, Modifier.focusRequester(focus), lit = true) { PlayGlyph(size = 14.dp) }
-                onEnd?.let { StreamPill("Stop Playing", it) { CloseGlyph() } }
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    if (playingSince != null) {
+        LaunchedEffect(playingSince) {
+            while (true) {
+                now = SystemClock.elapsedRealtime()
+                delay(1000 - (now - playingSince) % 1000)
             }
         }
     }
-}
-
-@Composable
-private fun Panel(title: String, readout: Readout, sideBySide: Boolean, open: Boolean) {
+    val clock = playingSince?.let { playingFor(now - it) }
+    val readout = remember(stats, controller, picture, clock) { Readout(stats, controller = controller, picture = picture, playingFor = clock) }
     Column(
         Modifier
             .widthIn(max = if (sideBySide) 680.dp else 360.dp)
             .fillMaxWidth()
-            .background(PanelFill, PanelShape)
-            .border(1.dp, PanelLip, PanelShape)
+            .panelGlass(PanelShape)
             .clip(PanelShape)
             // Taps on the panel stay in the menu.
-            .then(if (open) Modifier.pointerInput(Unit) { detectTapGestures { } } else Modifier)
+            .pointerInput(Unit) { detectTapGestures { } }
             .verticalScroll(rememberScrollState())
             .padding(Inset),
     ) {
-        Text(
-            title,
-            style = Type.title2.copy(fontWeight = FontWeight.SemiBold),
-            color = Color.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = Inset).padding(top = 6.dp),
-        )
+        Column(Modifier.padding(horizontal = Inset).padding(top = 6.dp)) {
+            Text(
+                title,
+                style = Type.title2.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (failed) WarningGlyph(Tone.amber, Modifier.padding(end = 5.dp))
+                Text(status, style = Plain, color = LabelInk, maxLines = 2)
+            }
+        }
         // The three figures worth reading from the couch.
         Row(
             Modifier.fillMaxWidth().padding(horizontal = Inset, vertical = 16.dp),
@@ -274,37 +249,68 @@ internal fun StreamPill(
     modifier: Modifier = Modifier,
     lit: Boolean = false,
     label: String = title,
-    glyph: (@Composable () -> Unit)? = null,
+    /** The symbol alone, for a narrow screen: [label] names it for TalkBack. */
+    iconOnly: Boolean = false,
+    /** Holds the width of a title that flips (Sound On, Sound Off), so the row doesn't shift. */
+    widest: String? = null,
+    /** False while a menu above the row is open, so the D-pad stays in the menu. */
+    canFocus: Boolean = true,
+    glyph: (@Composable (Color) -> Unit)? = null,
 ) {
     val source = remember { MutableInteractionSource() }
+    val ink = if (lit) Color.Black else Color.White
     Row(
         modifier
             .squish(source)
             .focusRing(source)
             .defaultMinSize(minHeight = 48.dp)
-            .then(
-                if (lit) Modifier.background(Color.White, CircleShape)
-                else Modifier.background(PanelFill, CircleShape).border(1.dp, PanelLip, CircleShape),
-            )
+            .then(if (lit) Modifier.background(Color.White, CircleShape) else Modifier.panelGlass(CircleShape))
             .clip(CircleShape)
+            .focusProperties { this.canFocus = canFocus }
             .clickable(source, indication = null, role = Role.Button, onClickLabel = label, onClick = onClick)
-            .then(if (label == title) Modifier else Modifier.semantics { contentDescription = label })
-            .padding(horizontal = 18.dp),
+            .then(if (iconOnly || label != title) Modifier.semantics { contentDescription = label } else Modifier)
+            .padding(horizontal = if (iconOnly) 12.dp else 18.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        glyph?.let { Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { it() } }
-        Text(title, style = Type.headline, color = if (lit) Color.Black else Color.White, maxLines = 1)
+        glyph?.let { Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { it(ink) } }
+        if (!iconOnly) {
+            Box {
+                if (widest != null) Text(widest, style = Type.headline, color = Color.Transparent, maxLines = 1)
+                Text(title, style = Type.headline, color = ink, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** The pane's look, for the panel, the pills and the menus over the game: [fill] with the lip of light. */
+internal fun Modifier.panelGlass(shape: Shape, fill: Color = PanelFill): Modifier =
+    background(fill, shape).border(1.dp, PanelLip, shape)
+
+/** A filled warning triangle with the mark knocked out, for a status that went wrong. */
+@Composable
+internal fun WarningGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(14.dp)) {
+        val w = size.width
+        val tri = Path().apply {
+            moveTo(w * 0.5f, w * 0.06f)
+            lineTo(w * 0.97f, w * 0.9f)
+            lineTo(w * 0.03f, w * 0.9f)
+            close()
+        }
+        drawPath(tri, color)
+        drawLine(Color.Black, Offset(w * 0.5f, w * 0.38f), Offset(w * 0.5f, w * 0.62f), w * 0.11f, StrokeCap.Round)
+        drawCircle(Color.Black, w * 0.06f, Offset(w * 0.5f, w * 0.76f))
     }
 }
 
 /** A cross on the stroke of the app's other line glyphs, as the Mac's mark for Stop Playing. */
 @Composable
-private fun CloseGlyph() {
+internal fun CloseGlyph(color: Color = Color.White) {
     Canvas(Modifier.size(14.dp)) {
         val w = size.width
         val line = w * 0.15f
-        drawLine(Color.White, Offset(w * 0.16f, w * 0.16f), Offset(w * 0.84f, w * 0.84f), line, StrokeCap.Round)
-        drawLine(Color.White, Offset(w * 0.84f, w * 0.16f), Offset(w * 0.16f, w * 0.84f), line, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.16f, w * 0.16f), Offset(w * 0.84f, w * 0.84f), line, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.84f, w * 0.16f), Offset(w * 0.16f, w * 0.84f), line, StrokeCap.Round)
     }
 }

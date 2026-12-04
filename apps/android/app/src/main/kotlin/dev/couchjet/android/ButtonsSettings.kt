@@ -39,12 +39,11 @@ fun ButtonsContent(onBack: () -> Unit) {
         FormSection {
             PadButton.entries.forEachIndexed { i, button ->
                 val target = map[button]
-                val standard = PSButton.standard(button)
                 PickerRow(
                     button.title, PSButton.entries, target, { it.title },
                     if (i == 0) Modifier.focusRequester(first) else Modifier,
                     // Only a changed button says what it was.
-                    note = if (target == standard) null else "Normally ${standard.title}.",
+                    note = buttonNote(button, target),
                 ) { commit(map.with(button, it)) }
             }
         }
@@ -57,5 +56,15 @@ fun ButtonsContent(onBack: () -> Unit) {
                 dim = map.isStandard,
             )
         }
+    }
+}
+
+/** Under a button whose target was changed: what it does with no change. The Mac's words. */
+internal fun buttonNote(button: PadButton, target: PSButton): String? {
+    val standard = PSButton.standard(button)
+    return when {
+        target == standard -> null
+        standard == PSButton.Off -> "Does nothing by default."
+        else -> "Normally ${standard.title}."
     }
 }

@@ -11,23 +11,18 @@ class CountTest {
 
     @Test
     fun `first launch owes install then active`() {
-        assertEquals(listOf("install", "active"), InstallCount.events(InstallCount.State(true, false, null), today))
+        assertEquals(listOf("install", "active"), InstallCount.events(InstallCount.State(false, null), today))
     }
 
     @Test
     fun `one active per UTC day`() {
-        assertTrue(InstallCount.events(InstallCount.State(true, true, today), today).isEmpty())
-        assertEquals(listOf("active"), InstallCount.events(InstallCount.State(true, true, "2026-11-28"), today))
+        assertTrue(InstallCount.events(InstallCount.State(true, today), today).isEmpty())
+        assertEquals(listOf("active"), InstallCount.events(InstallCount.State(true, "2026-11-28"), today))
     }
 
     @Test
     fun `an install the server refused is owed again`() {
-        assertEquals(listOf("install"), InstallCount.events(InstallCount.State(true, false, today), today))
-    }
-
-    @Test
-    fun `nothing when switched off`() {
-        assertTrue(InstallCount.events(InstallCount.State(false, false, null), today).isEmpty())
+        assertEquals(listOf("install"), InstallCount.events(InstallCount.State(false, today), today))
     }
 
     @Test
@@ -79,12 +74,19 @@ class CountTest {
     }
 
     @Test
-    fun `run sends nothing without a key or with the switch off`() {
-        val prefs = MemoryPrefs()
+    fun `run sends nothing without a key`() {
         var calls = 0
-        InstallCount.run(prefs, "", "android", "0.1", 0) { _, _ -> calls++; true }
-        prefs.edit().putBoolean("privacy.countInstall", false).apply()
-        InstallCount.run(prefs, "phc_k", "android", "0.1", 0) { _, _ -> calls++; true }
+        InstallCount.run(MemoryPrefs(), "", "android", "0.1", 0) { _, _ -> calls++; true }
+        InstallCount.run(MemoryPrefs(), "sk_abc", "android", "0.1", 0) { _, _ -> calls++; true }
         assertEquals(0, calls)
+    }
+
+    @Test
+    fun `an old stored switch-off is ignored`() {
+        val prefs = MemoryPrefs()
+        prefs.edit().putBoolean("privacy.countInstall", false).apply()
+        var calls = 0
+        InstallCount.run(prefs, "phc_k", "android", "0.1", 0) { _, _ -> calls++; true }
+        assertEquals(2, calls)
     }
 }

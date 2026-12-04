@@ -176,6 +176,29 @@ pub struct Step {
     pub repeat: bool,
     /// A generated frame was due but not made: a cut, or a picture that stands still.
     pub held: bool,
+    /// For a new picture with nothing to be made in front of it: why not. `None` for a repeat
+    /// and for a picture that is to have one made (`Turn::Show { between: true }`).
+    pub why: Option<NotMade>,
+}
+
+/// Why no picture is made in front of a new one. The first that applies, in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotMade {
+    /// No processor for this frame, or it failed.
+    Unable,
+    /// The game is not at 30 (or not for long enough yet): nothing is generated.
+    Off,
+    /// The processor was found too slow and rests.
+    Resting,
+    /// Too long since the picture before (a stall), or there is none.
+    Gap,
+    /// Nothing in common with the picture before.
+    Cut,
+    /// Barely differs from the picture before.
+    Still,
+    /// The repeat before it was shown, so the slot in front of it is taken
+    /// ([`Pacer::fill_only`]).
+    AfterShownRepeat,
 }
 
 /// Presentation times for a frame and the generated one in front of it, in seconds on the
@@ -222,6 +245,17 @@ pub struct Pacer {
     /// When the earlier picture of the next pair arrived. A repeat that is left out does not
     /// move it.
     before_us: Option<u64>,
+    /// See [`Pacer::fill_only`].
+    fill_only: bool,
+    /// The slot of the next repeat is expected to be filled by a generated frame: the last
+    /// new picture could have one made in front of the next.
+    filling: bool,
+    /// The last repeat was left out.
+    left_out: bool,
+    /// The frame in hand is to have a picture made in front of it.
+    asked: bool,
+    /// The frame in hand takes the place of a real frame still waiting for its slot.
+    takes_over: bool,
 }
 
 impl Pacer {
@@ -245,7 +279,36 @@ impl Pacer {
             last_at: 0.0,
             arrived_us: 0,
             before_us: None,
+            fill_only: false,
+            filling: false,
+            left_out: false,
+            asked: false,
+            takes_over: false,
         }
+    }
+
+    /// The rules `android::framegen` goes by, where one thread makes the pictures in between
+    /// and draws every frame:
+    ///
+    /// - A repeat is left out only when a generated frame is expected to fill its slot: the
+    ///   picture before it could have one made in front of the next. Left out with nothing in
+    ///   its place, it is a frame never shown (seen on an NVIDIA SHIELD, 2026-12-03: 116
+    ///   repeats left out in 5 s and nothing made, every picture held as a cut or a still).
+    /// - Nothing is made in front of a picture whose repeat was shown: the repeat had the slot.
+    /// - A frame with nothing made in front of it that is a repeat, a cut or a still picture is
+    ///   shown at once ([`Pacer::takes_over`]), in place of a real frame still waiting for its
+    ///   slot: a cut is better seen sooner, and the others show what that frame shows. Placed
+    ///   behind it, it waited up to a slot and a half.
+    pub fn fill_only(mut self) -> Self {
+        self.fill_only = true;
+        self
+    }
+
+    /// The frame just given to [`Pacer::frame`] is to be shown at once, in place of whatever
+    /// is waiting for its slot ([`Pacer::fill_only`] only). [`Pacer::place`] then gives it
+    /// `now`.
+    pub fn takes_over(&self) -> bool {
+        self.takes_over
     }
 
     /// The game renders 30 pictures a second and a picture can be made between its frames,
@@ -261,6 +324,7 @@ impl Pacer {
 
     pub fn frame(&mut self, arrival: Arrival) -> Step {
         let Arrival { at_us, seen, shown, able } = arrival;
+        (self.asked, self.takes_over) = (false, false);
         if self.able && !able {
             // The processor is gone: what was found out about its speed goes with it.
             (self.rest, self.runs, self.usual_us) = (0, 0, 0);
@@ -296,12 +360,18 @@ impl Pacer {
         // be generated: the rhythm is followed all the same.
         if repeat {
             self.repeats += 1;
-            if self.repeats == 1 && self.rhythm >= RHYTHM && (shown || generating) {
-                return Step { turn: Turn::LeftOut, repeat, held: false };
+            let filled = !self.fill_only || self.filling;
+            self.left_out = self.repeats == 1 && self.rhythm >= RHYTHM && (shown || (generating && filled));
+            if self.left_out {
+                return Step { turn: Turn::LeftOut, repeat, held: false, why: None };
             }
         }
-        // A new picture whose predecessor's repeat was left out.
-        let after_left_out = !repeat && self.repeats == 1 && self.rhythm >= RHYTHM;
+        // A new picture whose predecessor's repeat was left out. (Without `fill_only` every
+        // repeat that could be was.)
+        let after_left_out =
+            !repeat && self.repeats == 1 && self.rhythm >= RHYTHM && (!self.fill_only || self.left_out);
+        // One whose predecessor's repeat was shown.
+        let after_shown_repeat = !repeat && self.repeats > 0 && !after_left_out;
         if !repeat {
             self.rhythm = if self.repeats == 1 { self.rhythm + 1 } else { 0 };
             self.repeats = 0;
@@ -325,19 +395,47 @@ impl Pacer {
             self.interval_us = (self.interval_us * (window - 1) + gap_us) / window;
         }
         self.before_us = Some(at_us);
+        let blocked = self.fill_only && after_shown_repeat;
+        let why = if repeat {
+            None
+        } else if !able {
+            Some(NotMade::Unable)
+        } else if !generating {
+            Some(NotMade::Off)
+        } else if self.rest > 0 {
+            Some(NotMade::Resting)
+        } else if gap_us.is_none() {
+            Some(NotMade::Gap)
+        } else if seen.cut {
+            Some(NotMade::Cut)
+        } else if seen.still {
+            Some(NotMade::Still)
+        } else if blocked {
+            Some(NotMade::AfterShownRepeat)
+        } else {
+            None
+        };
+        if !repeat {
+            // What the next repeat's slot can expect, as far as this picture tells: it could
+            // have had a picture made in front of it, whether or not one is (generating may be
+            // only starting, or its repeat was shown).
+            self.filling = matches!(why, None | Some(NotMade::Off | NotMade::AfterShownRepeat));
+        }
         if shown {
             // A rest runs out here as well, or it would never end while every frame is only
             // watched.
             self.rest = self.rest.saturating_sub(1);
-            return Step { turn: Turn::Watched, repeat, held: false };
+            return Step { turn: Turn::Watched, repeat, held: false, why };
         }
         let due = gap_us.is_some() && self.rest == 0 && generating;
         let held = due && (seen.cut || seen.still);
-        let between = due && !held;
+        let between = due && !held && !blocked;
         if !between {
             self.rest = self.rest.saturating_sub(1);
         }
-        Step { turn: Turn::Show { between }, repeat, held }
+        self.asked = between;
+        self.takes_over = self.fill_only && !between && (held || repeat);
+        Step { turn: Turn::Show { between }, repeat, held, why: if between { None } else { why } }
     }
 
     /// The processor was run for the frame in hand and took `took_us`, the look for a repeat
@@ -377,6 +475,10 @@ impl Pacer {
     /// real one in the slot after it. `now` and `anchor` are seconds on one clock; `anchor` is
     /// the last time a drawable reached the screen (0: none yet).
     pub fn place(&mut self, made: bool, now: f64, anchor: f64, refresh_hz: f64) -> Slots {
+        if self.takes_over {
+            self.last_at = now;
+            return Slots { generated: None, real: now, skipped: false };
+        }
         let half = self.interval_us as f64 / 2e6;
         let earliest = (now + LEAD).max(self.last_at + half);
         let first = next_slot(earliest, half, anchor, self.last_at, now, refresh_hz);
@@ -393,6 +495,10 @@ impl Pacer {
             (None, first)
         };
         self.last_at = real;
+        if self.asked && self.fill_only {
+            // What was expected of the next repeat's slot, now known.
+            self.filling = generated.is_some();
+        }
         Slots { generated, real, skipped: made && !room }
     }
 }
@@ -1330,5 +1436,205 @@ mod sim {
         assert!(always.left_out.is_empty() && always.lost.is_empty());
         assert_eq!(always.shown.iter().filter(|shown| !shown.generated).count(), 600);
         assert_eq!(always.made_in(0..600), 0);
+    }
+
+    /// What `android::framegen` adds to [`Played`].
+    #[derive(Default)]
+    struct OnAndroid {
+        played: Played,
+        /// Repeats left out whose slot got no generated frame: the frame after them was shown
+        /// without one.
+        unfilled: Vec<usize>,
+        /// For each repeat, cut or still shown with nothing made in front of it: how long from
+        /// the thread's turn at it (after the look) to its slot, in seconds.
+        waits: Vec<(usize, f64)>,
+        /// Real frames waiting for their slot that a newer one took the place of.
+        overtaken: Vec<usize>,
+    }
+
+    /// A display at 60 Hz, as the SHIELD's.
+    const VSYNC: f64 = 1.0 / 60.0;
+
+    /// How long before its slot `android::framegen` hands a real frame over (`REAL_EARLY`).
+    const HANDED_EARLY: f64 = 0.003;
+
+    /// A stream through the one thread of `android::framegen`: a frame that arrives while it is
+    /// busy replaces the one waiting; frames go straight to the screen while nothing is
+    /// generated; before a picture is made, or a frame placed behind the one before, the
+    /// thread waits for that one to be handed over (`Due::settle`); a frame the pacer says
+    /// takes over is shown at once, and what waited is dropped.
+    fn play_android(pacer: &mut Pacer, stream: &Stream, mut cost: impl FnMut(usize) -> u64) -> OnAndroid {
+        let frames = &stream.frames;
+        let mut out = OnAndroid::default();
+        let (mut free_us, mut through) = (0u64, pacer.always);
+        let mut direct_at = 0.0f64;
+        // A repeat was left out and its slot is still to be filled.
+        let mut awaiting = false;
+        let mut next = 0;
+        while next < frames.len() {
+            free_us = free_us.max(frames[next].0);
+            let mut index = next;
+            while index + 1 < frames.len() && frames[index + 1].0 <= free_us {
+                index += 1;
+            }
+            let played = &mut out.played;
+            if through {
+                played.lost.extend(next..index);
+            } else {
+                played.direct.extend(next..index);
+            }
+            next = index + 1;
+            let (at_us, seen) = frames[index];
+            let step = pacer.frame(Arrival { at_us, seen, shown: !through, able: stream.able });
+            free_us += LOOK_US;
+            if step.held {
+                played.held.push(index);
+            }
+            match step.turn {
+                Turn::LeftOut if through => {
+                    played.left_out.push(index);
+                    awaiting = true;
+                }
+                Turn::LeftOut | Turn::Watched => {
+                    played.direct.push(index);
+                    direct_at = (at_us as f64 / 1e6 / VSYNC).ceil() * VSYNC;
+                }
+                Turn::Show { between } => {
+                    let turn = free_us as f64 / 1e6;
+                    let mut now = turn;
+                    if pacer.takes_over() {
+                        // What has not been handed over yet goes.
+                        while played.shown.last().is_some_and(|last| last.at - HANDED_EARLY > now) {
+                            let gone = played.shown.pop().expect("just looked");
+                            if !gone.generated {
+                                out.overtaken.push(gone.frame);
+                            }
+                        }
+                    } else if let Some(last) = played.shown.last() {
+                        now = now.max(last.at - HANDED_EARLY);
+                    }
+                    if between {
+                        let took_us = cost(index);
+                        now += took_us as f64 / 1e6;
+                        if pacer.ran(took_us + LOOK_US) {
+                            played.rests.push(index);
+                        }
+                    }
+                    free_us = (now * 1e6).ceil() as u64;
+                    let on_screen = |due: f64| (due / VSYNC).ceil() * VSYNC;
+                    let anchor = played
+                        .shown
+                        .iter()
+                        .rev()
+                        .take(8)
+                        .map(|shown| on_screen(shown.at))
+                        .chain([direct_at])
+                        .filter(|at| *at <= now)
+                        .fold(0.0, f64::max);
+                    let slots = pacer.place(between, now, anchor, 60.0);
+                    played.skipped += u32::from(slots.skipped);
+                    if awaiting && slots.generated.is_none() {
+                        out.unfilled.push(index);
+                    }
+                    awaiting = false;
+                    if !between && (step.held || step.repeat) {
+                        out.waits.push((index, slots.real - turn));
+                    }
+                    if let Some(at) = slots.generated {
+                        played.shown.push(Shown { at, frame: index, generated: true });
+                    }
+                    played.shown.push(Shown { at: slots.real, frame: index, generated: false });
+                }
+            }
+            through = pacer.always || pacer.generating();
+        }
+        out
+    }
+
+    /// What a SHIELD TV takes to make a 1080p frame: a guess, it has not been measured.
+    const TEGRA_US: u64 = 14_000;
+
+    #[test]
+    fn on_android_a_game_at_30_with_exact_repeats_has_every_left_out_slot_filled() {
+        let mut stream = Stream::new(3_000);
+        stream.thirty(600);
+        let out = play_android(&mut Pacer::new(false).fill_only(), &stream, |_| TEGRA_US);
+        let played = &out.played;
+        assert_in_order(played);
+        assert!(played.lost.is_empty() && played.rests.is_empty(), "lost {:?}", played.lost);
+        assert!(played.made_in(120..1_200) > 500, "made {}", played.made_in(120..1_200));
+        assert!(played.left_out.len() > 500, "{} left out", played.left_out.len());
+        assert!(out.unfilled.is_empty(), "left out with nothing in their place: {:?}", out.unfilled);
+        // As evenly as on Apple, a slot a refresh.
+        let settled: Vec<&Shown> = played.shown.iter().filter(|shown| shown.frame >= 120).collect();
+        for pair in settled.windows(2) {
+            assert_ne!(pair[0].generated, pair[1].generated);
+            assert!((pair[1].at - pair[0].at - VSYNC).abs() < 0.002, "{:?} then {:?}", pair[0], pair[1]);
+        }
+    }
+
+    /// The SHIELD's log (2026-12-03): a game at 30 that the detector found standing still at
+    /// every picture, with the repeats left out, so 116 frames in 5 s were never shown and
+    /// nothing came in their place.
+    #[test]
+    fn on_android_a_still_picture_at_30_shows_its_repeats() {
+        let mut stream = Stream::new(3_000);
+        for _ in 0..300 {
+            stream.push(STILL).push(REPEAT);
+        }
+        let before = play_android(&mut Pacer::new(false), &stream, |_| TEGRA_US);
+        assert_eq!(before.played.made_in(0..600), 0);
+        assert!(before.unfilled.len() > 200, "the bad decision: {} unfilled", before.unfilled.len());
+
+        let out = play_android(&mut Pacer::new(false).fill_only(), &stream, |_| TEGRA_US);
+        assert_eq!(out.played.made_in(0..600), 0);
+        assert!(out.played.left_out.is_empty(), "left out {:?}", out.played.left_out);
+        assert!(out.unfilled.is_empty());
+        assert!(out.played.lost.is_empty());
+        let seen = out.played.direct.len() + out.played.shown.iter().filter(|shown| !shown.generated).count();
+        assert_eq!(seen, 600, "every frame shown");
+        assert!(out.waits.iter().all(|(_, wait)| *wait <= VSYNC), "{:?}", out.waits);
+    }
+
+    /// Cuts and stretches of a still picture in a game at 30 with motion in between: nothing is
+    /// made across them, the frame is shown within a refresh of the thread's turn at it, and
+    /// only the repeat just before each cut or still stretch is left out with nothing in its
+    /// place (it was left out before the picture after it was seen).
+    #[test]
+    fn on_android_a_cut_or_a_still_is_not_held_back_behind_the_frame_before() {
+        let mut stream = Stream::new(3_000);
+        stream.thirty(100);
+        let mut breaks = 0;
+        for round in 0..20 {
+            stream.thirty(20);
+            if round % 2 == 0 {
+                stream.push(CUT).push(REPEAT);
+            } else {
+                for _ in 0..10 {
+                    stream.push(STILL).push(REPEAT);
+                }
+            }
+            breaks += 1;
+        }
+        stream.thirty(20);
+        for cost in [8_000, TEGRA_US, 20_000] {
+            let before = play_android(&mut Pacer::new(false), &stream, |_| cost);
+            let out = play_android(&mut Pacer::new(false).fill_only(), &stream, |_| cost);
+            let played = &out.played;
+            assert_in_order(played);
+            // Slower than that, the thread is still busy when a repeat arrives, and the
+            // picture after it replaces it.
+            if cost <= TEGRA_US {
+                assert!(played.lost.is_empty(), "lost {:?} with {cost} us", played.lost);
+            }
+            assert!(played.made_in(200..stream.len()) > 300, "made {}", played.made_in(200..stream.len()));
+            assert!(out.unfilled.len() <= breaks, "{} unfilled, {breaks} breaks", out.unfilled.len());
+            assert!(before.unfilled.len() > out.unfilled.len() + 50, "{} unfilled before", before.unfilled.len());
+            let longest = |o: &OnAndroid| o.waits.iter().map(|(_, wait)| *wait).fold(0.0, f64::max);
+            assert!(longest(&out) <= VSYNC, "waited {} s with {cost} us", longest(&out));
+            if cost >= TEGRA_US {
+                assert!(longest(&before) > VSYNC, "the bad decision: {} s", longest(&before));
+            }
+        }
     }
 }

@@ -27,6 +27,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.rp_ffi.FoundConsole
@@ -307,6 +309,27 @@ class Library(private val context: Context) {
         return true
     }
 
+    /**
+     * Applies [markResting] from the stream screen while Home is up: the console shows asleep at
+     * once, as on the Mac. Runs for as long as the caller keeps it running.
+     */
+    suspend fun followRests() {
+        var seen = emptyMap<String, Long>()
+        restedAt.collect { all ->
+            val now = SystemClock.elapsedRealtime()
+            for ((id, at) in all) {
+                if (seen[id] == at) continue
+                val i = consoles.indexOfFirst { it.id == id }
+                // It was just streaming on this network, so it is asleep now whatever the last search
+                // said. An old mark (a Home made after it) is left to the searches.
+                if (i >= 0 && now - at in 0 until REST_GRACE_MS) {
+                    consoles[i] = consoles[i].copy(state = ConsoleState.Resting, runningApp = null)
+                }
+            }
+            seen = all
+        }
+    }
+
     /** Keys were just saved for this console. */
     fun markPaired(id: String) {
         val i = consoles.indexOfFirst { it.id == id }
@@ -336,7 +359,12 @@ class Library(private val context: Context) {
                 }.awaitAll().filterNotNull()
             }
         }
-        val fresh = heard + asked
+        val now = SystemClock.elapsedRealtime()
+        val rests = restedAt.value
+        val fresh = (heard + asked).map { c ->
+            val settled = settledState(c.state, rests[c.id], now)
+            if (settled == c.state) c else c.copy(state = settled, runningApp = null)
+        }
         val answered = fresh.map { it.id }.toSet()
         for (c in fresh) upsert(c)
         for (i in consoles.indices) {
@@ -477,8 +505,33 @@ class Library(private val context: Context) {
         private const val WELCOMED = "welcomed"
         private const val ACCOUNT_EVERY_MS = 60_000L
 
+        /** Consoles put to rest from the stream screen, by id, with when (elapsed realtime). */
+        private val restedAt = MutableStateFlow<Map<String, Long>>(emptyMap())
+
+        /**
+         * Called by the stream screen once "Stop and Turn Off" worked: Home shows the console
+         * asleep, as the Mac does. Process-wide, as the stream is an activity of its own.
+         */
+        fun markResting(id: String) {
+            restedAt.update { it + (id to SystemClock.elapsedRealtime()) }
+        }
+
+        /**
+         * How long after it was put to rest a console that still answers as on is taken to be on
+         * its way down: a PS5 takes several seconds to go to rest, and the search after a game
+         * would otherwise show it awake again for a turn.
+         */
+        const val REST_GRACE_MS = 20_000L
+
+        /** The state to show for a console that answered [heard], given when this app put it to rest. */
+        fun settledState(heard: ConsoleState, restedAt: Long?, now: Long): ConsoleState =
+            if (heard == ConsoleState.Ready && restedAt != null && now - restedAt in 0 until REST_GRACE_MS) ConsoleState.Resting
+            else heard
+
         /** Called by the stream screen when the first picture arrives. */
         fun markPlayed(context: Context, id: String) {
+            // Playing again: it is awake, whatever was said of it a moment ago.
+            restedAt.update { it - id }
             context.getSharedPreferences("library", Context.MODE_PRIVATE).edit()
                 .putLong(PLAYED + id, System.currentTimeMillis()).apply()
         }
@@ -512,12 +565,10 @@ fun phoneLink(context: Context): PhoneLink? {
         else -> 1
     }
     return when (bars) {
-        3 -> PhoneLink(3, "Excellent connection", "Strong Wi-Fi, sharp picture.")
+        3 -> PhoneLink(3, "Excellent connection", "Connected over Wi-Fi, sharp picture.")
         2 -> PhoneLink(2, "Good connection", "Connected over Wi-Fi, sharp picture.")
-        else -> PhoneLink(
-            1, "Fair connection",
-            if (fast) "Weak Wi-Fi here. Games may feel a little delayed." else "On 2.4 GHz Wi-Fi. Games may feel a little delayed.",
-        )
+        // The Mac's words for the same grade.
+        else -> PhoneLink(1, "Fair connection", "Connected over Wi-Fi. Games may feel a little delayed.")
     }
 }
 
