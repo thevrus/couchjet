@@ -409,6 +409,13 @@ final class Library {
         update(id) { $0.isPaired = true }
     }
 
+    /// Setup through the signed-in account, for a console that `canPairThroughAccount`.
+    func pairThroughAccount(_ console: Console) async throws {
+        guard let internetID = console.internetID else { throw AccountPairingProblem.notLinked }
+        try await engine.pairThroughAccount(console.id, internetID: internetID)
+        update(console.id) { $0.isPaired = true }
+    }
+
     func testConnection(_ id: Console.ID) async {
         guard !testing.contains(id) else { return }
         testing.insert(id)

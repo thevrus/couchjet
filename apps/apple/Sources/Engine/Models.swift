@@ -137,6 +137,13 @@ struct Console: Identifiable, Hashable, Sendable {
     /// until that is turned on at the console.
     var remotePlayIsOff: Bool { playsOverInternet && internet?.remotePlay == false }
 
+    /// Setup can go through the PlayStation account instead of a code from the TV: a PS5 that
+    /// isn't set up here, that the signed-in account lists with Remote Play on. `internet` is
+    /// only filled after the engine listed the account's consoles, which needs the sign-in kept
+    /// on this device, so a sign-in that wasn't kept never offers it. A console set up already
+    /// is set up again with a code: account setup never replaces keys.
+    var canPairThroughAccount: Bool { !isPaired && model == .ps5 && internet?.remotePlay == true }
+
     /// Play would start a game: set up and answering here, or reachable over the internet
     /// (which needs no setup on this device).
     var canPlay: Bool { (playsOverInternet && !remotePlayIsOff) || (isPaired && state != .unreachable) }

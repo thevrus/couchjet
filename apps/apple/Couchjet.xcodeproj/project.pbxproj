@@ -75,6 +75,7 @@
 		9C822F3B4BC285133B9C527D /* Chime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3397EF6BAD82E1D015C7902 /* Chime.swift */; };
 		A0C51F45DE4689B6F9680761 /* Pairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34FCA1F0D87F0A250556B4D6 /* Pairing.swift */; };
 		B13A6D726F33CD5929F936BC /* licenses.json in Resources */ = {isa = PBXBuildFile; fileRef = 54058F3BCB8342902A21B6D7 /* licenses.json */; };
+		B452B8D315249B89DD9BF694 /* AccountPairingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27E6ACB47B3B671CE385C164 /* AccountPairingTests.swift */; };
 		B6AE29247E83AB1DA04641FD /* rp_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BF4E2C7C0A9BD0F4F8574F3 /* rp_ffi.swift */; };
 		B78C1B0019B9850ADB0770FB /* Chime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3397EF6BAD82E1D015C7902 /* Chime.swift */; };
 		B8EEA4A073C2ABB9B40EE33B /* CouchjetWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CBB7203A4213C9964F4E451A /* CouchjetWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -178,6 +179,7 @@
 		1CF8FD14DC76CE6A8BBB6FB6 /* PSNSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PSNSignIn.swift; sourceTree = "<group>"; };
 		2048F08A492D390EF4B7B2A4 /* MiniWindowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniWindowTests.swift; sourceTree = "<group>"; };
 		264CADC2F547165A5F7BF8FD /* StreamSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamSessionTests.swift; sourceTree = "<group>"; };
+		27E6ACB47B3B671CE385C164 /* AccountPairingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountPairingTests.swift; sourceTree = "<group>"; };
 		323718B209B9D572B6E34F31 /* CouchjetApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CouchjetApp.swift; sourceTree = "<group>"; };
 		34FCA1F0D87F0A250556B4D6 /* Pairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Pairing.swift; sourceTree = "<group>"; };
 		35E2390803B612E13C1CD125 /* LicensesPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LicensesPage.swift; sourceTree = "<group>"; };
@@ -286,6 +288,7 @@
 		465658D380E6163A39531ECD /* Tests */ = {
 			isa = PBXGroup;
 			children = (
+				27E6ACB47B3B671CE385C164 /* AccountPairingTests.swift */,
 				DE3F1757E2A6660162EF9CC0 /* ButtonMapTests.swift */,
 				7B60C2F326C260703DE58A04 /* DiagnosticsReportTests.swift */,
 				706392489B02BD928DE6180B /* InstallCountTests.swift */,
@@ -691,6 +694,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B452B8D315249B89DD9BF694 /* AccountPairingTests.swift in Sources */,
 				43281FED7B9822A2B3B6C53E /* ButtonMapTests.swift in Sources */,
 				CC20C2EDD2166D2AC15C7312 /* DiagnosticsReportTests.swift in Sources */,
 				D3D3C2E6498660ECBD117DE4 /* InstallCountTests.swift in Sources */,

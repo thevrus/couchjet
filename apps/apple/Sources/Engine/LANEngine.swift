@@ -74,6 +74,11 @@ struct LANEngine: RemotePlayEngine {
         try await Pairing.pair(address: address, pin: pin)
     }
 
+    /// Setup through the account (`Pairing.pairThroughAccount`), saved where `connect` reads.
+    func pairThroughAccount(_ id: Console.ID, internetID: String) async throws {
+        try await Pairing.pairThroughAccount(internetID: internetID)
+    }
+
     /// Times a real discovery round trip to the console.
     func measure(_ id: Console.ID) async throws -> LinkInfo {
         guard let address = await known.address(for: id) else { throw LANEngineError.notYet }

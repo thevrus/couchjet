@@ -93,6 +93,19 @@ enum Pairing {
         }
     }
 
+    /// Registers with the console through the signed-in PlayStation account, no code from the
+    /// TV, and saves its keys as `pair` does. A few seconds, up to about two minutes when
+    /// PlayStation Network is slow; runs off the main thread. Tried once: never retried here.
+    static func pairThroughAccount(internetID: String) async throws {
+        let dir = preparedKeysDirectory().path(percentEncoded: false)
+        do {
+            _ = try await Task.detached { try pairConsolePsn(consoleId: internetID, keysDir: dir) }.value
+        } catch let error as PsnPairingError {
+            log.error("account setup failed: \(String(describing: error), privacy: .private)")
+            throw AccountPairingProblem(error)
+        }
+    }
+
     /// Detail behind the plain error copy, for Console.app. Holds no keys or tokens.
     static let log = Logger(subsystem: "dev.couchjet.app", category: "pairing")
 }
@@ -127,6 +140,42 @@ enum PairingProblem: LocalizedError {
         // The detail behind these two is technical (HTTP, sockets); the person can only retry.
         case .signIn: "Signing in to PlayStation Network didn’t work. Try again."
         case .other: "Setup didn’t finish. Try again with a new code. If it keeps failing, restart your PlayStation."
+        }
+    }
+}
+
+/// Why setup through the PlayStation account didn't finish, in words a person can act on. A
+/// code from the TV always works instead, so most of these point there.
+enum AccountPairingProblem: LocalizedError, Equatable {
+    case alreadySetUp
+    case notLinked
+    case remotePlayOff
+    case signInNeeded
+    case unreachable
+    case notSaved
+    case other
+
+    init(_ error: PsnPairingError) {
+        switch error {
+        case .AlreadyPaired: self = .alreadySetUp
+        case .NotLinked: self = .notLinked
+        case .RemotePlayOff: self = .remotePlayOff
+        case .SignInNeeded: self = .signInNeeded
+        case .Unreachable, .NoPath: self = .unreachable
+        case .NotSaved: self = .notSaved
+        case .PsnUnavailable, .Other: self = .other
+        }
+    }
+
+    var errorDescription: String? {
+        switch self {
+        case .alreadySetUp: "This PlayStation is already set up on this \(ThisDevice.name). Nothing was changed. To set it up again, use a code from your TV."
+        case .notLinked: "This PlayStation isn’t linked to your PlayStation Network account anymore. Use a code from your TV instead."
+        case .remotePlayOff: "Remote Play is off on this PlayStation. Turn it on in Settings ›\u{00A0}System ›\u{00A0}Remote Play, then try again."
+        case .signInNeeded: "Sign in to PlayStation Network again, or use a code from your TV instead."
+        case .unreachable: "Your PlayStation didn’t answer. Make sure it’s on or in rest mode, then try again, or use a code from your TV."
+        case .notSaved: "Your PlayStation answered, but setup couldn’t be saved on this \(ThisDevice.name). Use a code from your TV instead."
+        case .other: "Setup through your account didn’t finish. Try again, or use a code from your TV instead."
         }
     }
 }

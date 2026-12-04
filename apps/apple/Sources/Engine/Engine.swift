@@ -7,6 +7,10 @@ protocol RemotePlayEngine: Sendable {
     func discover() async throws -> [Console]
     func probe(address: String) async throws -> Console
     func pair(_ id: Console.ID, pin: String) async throws
+    /// Setup through the signed-in PlayStation account, no code from the TV. `internetID` is
+    /// the account's id for the console (`Console.internetID`). Never replaces a setup already
+    /// saved, and is never retried on its own.
+    func pairThroughAccount(_ id: Console.ID, internetID: String) async throws
     func measure(_ id: Console.ID) async throws -> LinkInfo
     func connect(_ console: Console, options: StreamOptions) -> AsyncThrowingStream<SessionEvent, Error>
     /// Puts the console into rest mode. Called with an open session, just before it ends.
@@ -37,6 +41,7 @@ protocol RemotePlayEngine: Sendable {
 
 extension RemotePlayEngine {
     func internetConsoles() async throws -> [InternetConsole] { throw EngineError.signInNeeded }
+    func pairThroughAccount(_ id: Console.ID, internetID: String) async throws { throw AccountPairingProblem.signInNeeded }
     func setVideoVisible(_ id: Console.ID, _ visible: Bool) async {}
     func setMicMuted(_ id: Console.ID, _ muted: Bool) async {}
     func setGameSound(_ id: Console.ID, muted: Bool, volume: Float) async {}
@@ -116,6 +121,10 @@ struct MockEngine: RemotePlayEngine {
     func pair(_ id: Console.ID, pin: String) async throws {
         try await Task.sleep(for: .seconds(1.4))
         if pin == "00000000" { throw EngineError.wrongCode }
+    }
+
+    func pairThroughAccount(_ id: Console.ID, internetID: String) async throws {
+        try await Task.sleep(for: .seconds(2.4))
     }
 
     func measure(_ id: Console.ID) async throws -> LinkInfo {

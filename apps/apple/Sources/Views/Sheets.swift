@@ -11,7 +11,13 @@ struct PairingSheet: View {
     @AppStorage(Pairing.accountIDKey) private var accountID: String?
     private var isSignedIn: Bool { accountID != nil }
     @State private var isSigningIn = false
+    /// The person chose the code from the TV over setup through the account.
+    @State private var usesCode = false
     @FocusState private var focused: Bool
+
+    /// Setup through the account is the default where it can work (see
+    /// `Console.canPairThroughAccount`); the code from the TV stays one click away.
+    private var usesAccount: Bool { isSignedIn && console.canPairThroughAccount && !usesCode }
 
     /// The real engine needs a PSN account ID to pair; the mock doesn't.
     private var needsSignIn: Bool {
@@ -31,6 +37,24 @@ struct PairingSheet: View {
                     primaryTitle: "Sign In", isBusy: false, canSubmit: true,
                     submit: { isSigningIn = true }
                 ) { EmptyView() }
+            } else if usesAccount {
+                FormSheet(
+                    title: "Set Up \(console.name)",
+                    instructions: "\(console.name) is linked to your PlayStation Network account, so this \(ThisDevice.name) can set it up without a code from your TV. Keep it on or in rest mode. It can take up to a minute.",
+                    message: error ?? (isPairing ? "Setting up through your account…" : nil), isError: error != nil,
+                    primaryTitle: "Pair with your PlayStation account", isBusy: isPairing, canSubmit: true,
+                    submit: { Task { await pairThroughAccount() } }
+                ) {
+                    Button("Use a code from your TV instead", action: useCode)
+                        .padTarget("useCode", shape: .rect, action: useCode)
+                    #if os(macOS)
+                    .buttonStyle(.link)
+                    #else
+                    .buttonStyle(.borderless)
+                    #endif
+                    .font(.callout)
+                    .disabled(isPairing)
+                }
             } else {
                 FormSheet(
                     title: "Set Up \(console.name)", instructions: instructions,
@@ -60,6 +84,26 @@ struct PairingSheet: View {
         }
         .sheet(isPresented: $isSigningIn) {
             PSNSignInSheet {}
+        }
+    }
+
+    private func useCode() {
+        usesCode = true
+        error = nil
+    }
+
+    /// One try per press: a failure is shown, never retried on its own (each registration may
+    /// add this device on the console again).
+    private func pairThroughAccount() async {
+        guard !isPairing else { return }
+        isPairing = true
+        defer { isPairing = false }
+        error = nil
+        do {
+            try await library.pairThroughAccount(console)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 
