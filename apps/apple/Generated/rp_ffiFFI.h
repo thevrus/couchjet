@@ -461,6 +461,11 @@ RustBuffer uniffi_rp_ffi_fn_func_console_keys(RustBuffer keys_dir, RustBuffer ho
 RustBuffer uniffi_rp_ffi_fn_func_pair_console(RustBuffer host, RustBuffer pin, RustBuffer account_id, RustBuffer keys_dir, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PAIR_CONSOLE_PSN
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PAIR_CONSOLE_PSN
+RustBuffer uniffi_rp_ffi_fn_func_pair_console_psn(RustBuffer console_id, RustBuffer keys_dir, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PSN_LOGIN_URL
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PSN_LOGIN_URL
 RustBuffer uniffi_rp_ffi_fn_func_psn_login_url(RustCallStatus *_Nonnull out_status
@@ -793,6 +798,12 @@ uint16_t uniffi_rp_ffi_checksum_func_console_keys(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PAIR_CONSOLE
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PAIR_CONSOLE
 uint16_t uniffi_rp_ffi_checksum_func_pair_console(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PAIR_CONSOLE_PSN
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PAIR_CONSOLE_PSN
+uint16_t uniffi_rp_ffi_checksum_func_pair_console_psn(void
     
 );
 #endif

@@ -3532,6 +3532,164 @@ public func FfiConverterTypePsnError_lift(_ buf: RustBuffer) throws -> PsnError 
 }
 
 
+/**
+ * Why pairing through the PSN account didn't finish. No variant carries a key, token, account
+ * id or console id.
+ */
+public 
+enum PsnPairingError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+    
+    
+    /**
+     * A pairing for this console (same name, or once the console has answered, same MAC) is
+     * already saved. It is left as it is. When found only after the console registered this
+     * device, the new keys are kept beside it in `<mac>.regist.new`, unused.
+     */
+    case AlreadyPaired
+    /**
+     * The console is not, or no longer, linked to the signed-in account.
+     */
+    case NotLinked
+    case RemotePlayOff
+    /**
+     * No sign-in is kept, or Sony no longer accepts it: the person signs in again.
+     */
+    case SignInNeeded
+    /**
+     * `detail` names the PSN step and status, never an id, token or address.
+     */
+    case PsnUnavailable(detail: String
+    )
+    /**
+     * The console didn't join the PSN session or didn't answer the registration.
+     */
+    case Unreachable
+    /**
+     * The console answered through PSN, but no direct connection to it could be made.
+     */
+    case NoPath
+    /**
+     * The console registered this device but the keys could not be saved as a pairing. They
+     * are in `<mac>.regist.new` when even that could be written.
+     */
+    case NotSaved
+    /**
+     * Anything else, in words for the log. Never holds a key or id.
+     */
+    case Other(detail: String
+    )
+
+    
+
+    
+
+    
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+    
+}
+
+#if compiler(>=6)
+extension PsnPairingError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePsnPairingError: FfiConverterRustBuffer {
+    typealias SwiftType = PsnPairingError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PsnPairingError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .AlreadyPaired
+        case 2: return .NotLinked
+        case 3: return .RemotePlayOff
+        case 4: return .SignInNeeded
+        case 5: return .PsnUnavailable(
+            detail: try FfiConverterString.read(from: &buf)
+            )
+        case 6: return .Unreachable
+        case 7: return .NoPath
+        case 8: return .NotSaved
+        case 9: return .Other(
+            detail: try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PsnPairingError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case .AlreadyPaired:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .NotLinked:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .RemotePlayOff:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .SignInNeeded:
+            writeInt(&buf, Int32(4))
+        
+        
+        case let .PsnUnavailable(detail):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(detail, into: &buf)
+            
+        
+        case .Unreachable:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .NoPath:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .NotSaved:
+            writeInt(&buf, Int32(8))
+        
+        
+        case let .Other(detail):
+            writeInt(&buf, Int32(9))
+            FfiConverterString.write(detail, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePsnPairingError_lift(_ buf: RustBuffer) throws -> PsnPairingError {
+    return try FfiConverterTypePsnPairingError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePsnPairingError_lower(_ value: PsnPairingError) -> RustBuffer {
+    return FfiConverterTypePsnPairingError.lower(value)
+}
+
+
 public 
 enum PsnStoreError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 
@@ -4001,6 +4159,27 @@ public func pairConsole(host: String, pin: String, accountId: String, keysDir: S
 })
 }
 /**
+ * Pairs with the PS5 `console_id` names (a `PsnLinkedConsole` id) through the signed-in PSN
+ * account, without a PIN: a PSN session and a hole punch, then the same registration a PIN
+ * pairing does, keyed by the session instead of the PIN. The keys are saved as PIN pairing
+ * saves them (`<keys_dir>/<mac>.regist`), so play on the home network reads them unchanged.
+ *
+ * Never replaces a pairing: one already saved under the console's name stops it before PSN is
+ * asked, with nothing changed. One found only after the console registered this device (same
+ * MAC) is left as it is, and the new keys go to a side file: keys the console handed out are
+ * never dropped. Takes a few seconds, up to about two minutes when PSN or the console is slow.
+ * Logs nothing.
+ */
+public func pairConsolePsn(consoleId: String, keysDir: String)throws  -> PairedConsole  {
+    return try  FfiConverterTypePairedConsole_lift(try rustCallWithError(FfiConverterTypePsnPairingError_lift) {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_pair_console_psn(
+        FfiConverterString.lower(consoleId),
+        FfiConverterString.lower(keysDir),uniffiCallStatus
+    )
+})
+}
+/**
  * The page the app shows for PSN sign-in.
  */
 public func psnLoginUrl() -> String  {
@@ -4104,6 +4283,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_pair_console() != 57717) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_pair_console_psn() != 42569) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_psn_login_url() != 31316) {
