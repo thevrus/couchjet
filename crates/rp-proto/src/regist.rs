@@ -246,8 +246,8 @@ pub struct Request {
     crypt: RpCrypt,
 }
 
-/// Values the console returns, minus `console_pin`. `Debug` never shows `ap_key`,
-/// `rp_regist_key` or `rp_key`.
+/// Values the console returns, minus `console_pin`. `Debug` shows only the target, `ap_name`,
+/// the nickname and the key type: never the keys, the MAC or the access point's SSID and BSSID.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RegistResult {
     pub target: Target,
@@ -277,11 +277,11 @@ impl std::fmt::Debug for RegistResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RegistResult")
             .field("target", &self.target)
-            .field("ap_ssid", &self.ap_ssid)
-            .field("ap_bssid", &self.ap_bssid)
+            .field("ap_ssid", &"<redacted>")
+            .field("ap_bssid", &"<redacted>")
             .field("ap_key", &"<redacted>")
             .field("ap_name", &self.ap_name)
-            .field("server_mac", &self.server_mac)
+            .field("server_mac", &"<redacted>")
             .field("server_nickname", &self.server_nickname)
             .field("rp_regist_key", &"<redacted>")
             .field("rp_key_type", &self.rp_key_type)
@@ -643,11 +643,11 @@ mod tests {
     fn debug_hides_keys() {
         let r = RegistResult {
             target: Target::Ps5_1,
-            ap_ssid: String::new(),
-            ap_bssid: String::new(),
+            ap_ssid: "home-ssid".into(),
+            ap_bssid: "home-bssid".into(),
             ap_key: "wifi-secret".into(),
             ap_name: String::new(),
-            server_mac: [0; 6],
+            server_mac: [0x9e; 6],
             server_nickname: "PS5".into(),
             rp_regist_key: [0xab; 16],
             rp_key_type: 0,
@@ -655,7 +655,9 @@ mod tests {
         };
         let shown = format!("{r:?} {:?}", ResponseStatus::Done(r.clone()));
         assert!(shown.contains("<redacted>") && shown.contains("PS5"), "{shown}");
-        assert!(!shown.contains("171") && !shown.contains("205") && !shown.contains("wifi-secret"), "{shown}");
+        for leak in ["171", "205", "158", "wifi-secret", "home-ssid", "home-bssid"] {
+            assert!(!shown.contains(leak), "{leak} in {shown}");
+        }
 
         let secret = PsnSecret { custom_data1: [0xab; 16], data1: [0xcd; 16], data2: [0xef; 16] };
         let req = Request::new_psn(Target::Ps5_1, &AMBASSADOR, [0x11; 8], "10.0.0.2", &secret).unwrap();
