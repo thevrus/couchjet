@@ -59,8 +59,8 @@ Both paid clients cover iPhone and Windows, which raises the value of those two 
 | 6 | Turn the console off when the stream ends | Medium | Low | Also in "Next" |
 | 7 | Idle auto-stop | Medium | Low | No input for N minutes ends the stream and frees the console. Pairs with turning the console off |
 | 8 | Mic noise suppression and echo cancelling | Medium | Low | The open-source client has it. Apple's voice processing provides it on Mac and iPad |
-| 9 | Settings backup and iCloud sync | Medium | Low | Two paid clients have it. Saves redoing remaps |
-| 10 | Zoom and stretch view modes | Medium | Low | For ultrawide Macs and 4:3 iPads. The open-source client has it |
+| 9 | Settings backup and iCloud sync | Medium | Low | Two paid clients have it. Saves redoing remaps. Waits for the first public release: the ad hoc signed Mac app and AltStore or SideStore installs can't carry the iCloud entitlement |
+| 10 | Zoom and stretch view modes | Medium | Low | Built in the Apple app (Picture fit: Fit, Fill, Safe zoom, and pinch to zoom on iPad and iPhone), not yet tried by hand. Android still to do |
 | 11 | Fake console for tests | High | Medium | Record a real session (handshake, Takion, video) once and replay it from a local server, so the full flow runs without the PS5. Do this before the iPhone app and couch co-op so they can be tested without the console |
 | 12 | iPhone app | High | Medium | Layout work on the iPad target, plus touch controls for a small screen |
 | 13 | Couch co-op | High | Medium | On the roadmap under "Next". The newer paid client has it, and reviews of the older one ask for it |
@@ -86,6 +86,7 @@ Both paid clients cover iPhone and Windows, which raises the value of those two 
 | Frame generation from 60 to 120 fps | Adds delay to games that are already smooth |
 | Spatial audio | The console sends stereo; spatialising it adds nothing real |
 | Controller-only mode, streamer mode, output for streamers, Live Activity, Mac menu bar item, moving a game between devices | Checklist features with few users. The widget and Siri already cover quick start |
+| Ambient glow in the bars around the picture | Anything drawn over or behind the bars takes the Mac full-screen picture off the direct-to-display path, which costs about a frame (see e8183db). Sampling colours cheaply would also need a new rp-ffi call |
 | Public compatibility table | Needs uploads from users, which conflicts with the "no analytics" promise |
 
 ## Design choices for lowest latency
