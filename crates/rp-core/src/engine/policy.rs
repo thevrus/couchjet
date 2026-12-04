@@ -262,6 +262,26 @@ mod tests {
     }
 
     #[test]
+    fn a_manual_bitrate_is_asked_at_the_start_and_scales_down_with_loss() {
+        let t = Instant::now();
+        let c = SessionConfig { bitrate_kbps: Some(5_000), ..cfg(1080) };
+        let mut p = ps5(&c);
+        assert_eq!(p.attempt().0, lv(1080, 5_000));
+        assert_eq!(p.after(Err(Fail::StepDown), UP, t), WAIT);
+        assert_eq!(p.attempt().0, lv(720, 3_333), "not 1080p's 5 Mbps at 720p, and not stuck");
+        assert_eq!(p.after(Err(Fail::StepDown), UP, t), WAIT);
+        assert_eq!(p.attempt().0, lv(540, 1_999));
+        // A picture change asks the manual value again at the new size.
+        p.set_picture(pic(1080, false, false));
+        assert_eq!(p.attempt().0, lv(1080, 5_000));
+        // Above the presets: the first step lands on the preset of the same size.
+        let c = SessionConfig { bitrate_kbps: Some(40_000), ..cfg(1080) };
+        let mut p = ps5(&c);
+        assert_eq!(p.after(Err(Fail::StepDown), UP, t), WAIT);
+        assert_eq!(p.attempt().0, lv(1080, 15_000));
+    }
+
+    #[test]
     fn busy_is_retried_after_the_first_attempt_and_on_a_picture_change() {
         let t = Instant::now();
         let mut p = ps5(&cfg(1440));

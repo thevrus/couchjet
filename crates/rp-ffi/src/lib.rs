@@ -34,6 +34,10 @@ pub struct EngineConfig {
     pub microphone: bool,
     /// More bitrate at 1080p (50 Mbps asked over 15; a PS5 sends about half of what is asked).
     pub high_quality: bool,
+    /// Asked bitrate in kbps, over the preset for the size and `high_quality`. `None`: the preset.
+    /// Loss step-downs still happen and scale it down with the size.
+    #[uniffi(default = None)]
+    pub bitrate_kbps: Option<u32>,
 }
 
 /// What the app asks for when the console is reached over the internet, through PSN. No
@@ -48,6 +52,9 @@ pub struct EngineRemoteConfig {
     pub hdr: bool,
     pub microphone: bool,
     pub high_quality: bool,
+    /// As in `EngineConfig`.
+    #[uniffi(default = None)]
+    pub bitrate_kbps: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
@@ -189,6 +196,7 @@ impl std::fmt::Debug for EngineRemoteConfig {
             .field("hdr", &self.hdr)
             .field("microphone", &self.microphone)
             .field("high_quality", &self.high_quality)
+            .field("bitrate_kbps", &self.bitrate_kbps)
             .finish()
     }
 }
@@ -205,6 +213,7 @@ impl std::fmt::Debug for EngineConfig {
             .field("hdr", &self.hdr)
             .field("microphone", &self.microphone)
             .field("high_quality", &self.high_quality)
+            .field("bitrate_kbps", &self.bitrate_kbps)
             .finish()
     }
 }
@@ -351,6 +360,7 @@ impl EngineStream {
             hdr: config.hdr,
             microphone: config.microphone,
             high_quality: config.high_quality,
+            bitrate_kbps: config.bitrate_kbps,
         };
         // The address comes from the hole punch; this one only checks the rest.
         picture.config(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), [0; 16], [0; 16])?;
@@ -778,7 +788,7 @@ fn core_config(c: &EngineConfig) -> Result<core::SessionConfig, FfiError> {
         .host
         .parse()
         .map_err(|_| FfiError::InvalidConfig { message: format!("not an IP address: {}", c.host) })?;
-    let picture = Picture { height: c.height, fps: c.fps, hdr: c.hdr, microphone: c.microphone, high_quality: c.high_quality };
+    let picture = Picture { height: c.height, fps: c.fps, hdr: c.hdr, microphone: c.microphone, high_quality: c.high_quality, bitrate_kbps: c.bitrate_kbps };
     picture.config(host, key("regist_key", &c.regist_key)?, key("rp_key", &c.rp_key)?)
 }
 
@@ -790,6 +800,7 @@ struct Picture {
     hdr: bool,
     microphone: bool,
     high_quality: bool,
+    bitrate_kbps: Option<u32>,
 }
 
 impl Picture {
@@ -807,7 +818,7 @@ impl Picture {
             // H.265 looks better than H.264 at the same bitrate; the engine uses H.264 on a PS4
             // and falls back to it if a PS5 refuses.
             codec_pref: core::Codec::H265,
-            bitrate_kbps: None,
+            bitrate_kbps: self.bitrate_kbps,
             high_quality: self.high_quality,
             microphone: self.microphone,
         })
@@ -914,6 +925,7 @@ mod tests {
             hdr: false,
             microphone: true,
             high_quality: false,
+            bitrate_kbps: None,
         }
     }
 
@@ -1058,7 +1070,7 @@ mod tests {
 
     #[test]
     fn debug_hides_the_console_id() {
-        let cfg = EngineRemoteConfig { console_id: "00aa11bb".into(), height: 1080, fps: 60, hdr: false, microphone: false, high_quality: false };
+        let cfg = EngineRemoteConfig { console_id: "00aa11bb".into(), height: 1080, fps: 60, hdr: false, microphone: false, high_quality: false, bitrate_kbps: None };
         let text = format!("{cfg:?}");
         assert!(text.contains("<redacted>") && !text.contains("00aa11bb"), "{text}");
     }

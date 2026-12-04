@@ -19,6 +19,10 @@ enum SettingKey {
     /// Filter the picture's colour more finely, for crisper coloured text and icons.
     static let chroma = "picture.chroma"
     static let frameRate = "picture.frameRate"
+    /// Ask for a fixed bitrate instead of the one the Picture setting picks.
+    static let bitrateManual = "picture.bitrate.manual"
+    /// The fixed bitrate in Mbps (`StreamBitrate`), used while `bitrateManual` is on.
+    static let bitrateMbps = "picture.bitrate.mbps"
     static let haptics = "controls.haptics"
     static let adaptiveTriggers = "controls.adaptiveTriggers"
     static let microphone = "controls.microphone"
@@ -533,6 +537,8 @@ private struct PicturePage: View {
     @AppStorage(SettingKey.upscale) private var upscale = false
     @AppStorage(SettingKey.generatedFrames) private var generatedFrames = false
     @AppStorage(SettingKey.frameRate) private var frameRate = 60
+    @AppStorage(SettingKey.bitrateManual) private var bitrateManual = false
+    @AppStorage(SettingKey.bitrateMbps) private var bitrateMbps = StreamBitrate.defaultMbps
     @AppStorage(SettingKey.pictureInPicture) private var pictureInPicture = false
     /// Read again whenever a display comes, goes or changes refresh rate.
     @State private var smoothMotion = GeneratedFramesReach.now
@@ -546,6 +552,15 @@ private struct PicturePage: View {
         case .light: "Blurrier, but keeps playing when Wi-Fi is weak or busy."
         }
     }
+
+    /// What Bitrate does, and when it overrides the Picture setting's own bitrate.
+    private var bitrateNote: String {
+        guard bitrateManual else { return "Picks the bitrate for the Picture setting." }
+        let overrides = quality == .sharp ? " It replaces the extra bitrate of Sharpest." : ""
+        return "Asks for \(clampedMbps) Mbps whatever the Picture setting says, which still sets the size.\(overrides) A console sends less than it is asked, and a weak connection steps it down. Changes apply the next time you play."
+    }
+
+    private var clampedMbps: Int { min(max(bitrateMbps, StreamBitrate.minMbps), StreamBitrate.maxMbps) }
 
     /// Smoother motion's description, naming the displays it works on when some can't.
     private var smoothMotionNote: String {
@@ -579,6 +594,29 @@ private struct PicturePage: View {
                     Text("60 looks smoother. Changes apply the next time you play.")
                 }
                 .padChoice("frameRate", $frameRate, in: [60, 30])
+                Picker(selection: $bitrateManual) {
+                    Text("Automatic").tag(false)
+                    Text("Manual").tag(true)
+                } label: {
+                    Text("Bitrate")
+                    Text(bitrateNote)
+                }
+                .padChoice("bitrate", $bitrateManual, in: [false, true])
+                if bitrateManual {
+                    Slider(
+                        value: Binding(get: { Double(clampedMbps) }, set: { bitrateMbps = Int($0) }),
+                        in: Double(StreamBitrate.minMbps)...Double(StreamBitrate.maxMbps), step: Double(StreamBitrate.stepMbps)
+                    ) {
+                        Text("Manual bitrate")
+                    } minimumValueLabel: {
+                        Text("\(StreamBitrate.minMbps)")
+                    } maximumValueLabel: {
+                        Text("\(StreamBitrate.maxMbps) Mbps")
+                    }
+                    .padTarget("bitrateMbps", adjust: {
+                        bitrateMbps = min(max(clampedMbps + $0 * StreamBitrate.stepMbps, StreamBitrate.minMbps), StreamBitrate.maxMbps)
+                    }) {}
+                }
             }
             Section {
                 Toggle(isOn: $hdr) {

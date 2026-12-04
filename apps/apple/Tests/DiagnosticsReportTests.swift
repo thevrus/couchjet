@@ -27,6 +27,16 @@ struct DiagnosticsReportTests {
         #expect(text.hasSuffix("No game has been played since Couchjet was opened."))
     }
 
+    @Test func saysWhetherTheBitrateWasAskedFor() {
+        var log = DiagnosticsLog()
+        log.begin(console(), options: StreamOptions(), overInternet: false, at: start)
+        #expect(DiagnosticsReport.text(log, device: device).contains("bitrate automatic"))
+        log.begin(console(), options: StreamOptions(bitrateKbps: StreamBitrate.kbps(manual: true, mbps: 20)), overInternet: false, at: start)
+        #expect(DiagnosticsReport.text(log, device: device).contains("bitrate manual 20 Mbps"))
+        #expect(StreamBitrate.kbps(manual: false, mbps: 20) == nil)
+        #expect(StreamBitrate.kbps(manual: true, mbps: 500) == UInt32(StreamBitrate.maxMbps * 1000))
+    }
+
     @Test func keepsOnlyTheLastMinute() {
         var (log, id) = began()
         for second in 0..<200 { log.note("line \(second)", for: id, at: start.addingTimeInterval(Double(second))) }
