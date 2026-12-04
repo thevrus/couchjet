@@ -18,6 +18,7 @@ struct StreamView: View {
     @AppStorage(SettingKey.generatedFrames) private var generatedFrames = false
     @AppStorage(SettingKey.deband) private var deband = false
     @AppStorage(SettingKey.chroma) private var chroma = false
+    @AppStorage(SettingKey.pictureFit) private var pictureFit = PictureFit.fit
     @AppStorage(SettingKey.microphone) private var microphone = false
     @AppStorage(SettingKey.soundMuted) private var soundMuted = false
     @AppStorage(SettingKey.soundVolume) private var soundVolume = 1.0
@@ -153,7 +154,22 @@ struct StreamView: View {
         touchControls && controllers.pads.isEmpty && session.phase == .streaming && !arrivalPending
             && !quickMenuOpen && switchingTo == nil
     }
+    /// The picture's view size, for the pinch.
+    @State private var videoSize = CGSize.zero
+    /// The zoom when the pinch began.
+    @State private var pinchStart: PictureZoom?
+    /// The zoom and the finger's travel when the drag began, or when a pinch last let go of it.
+    @State private var panStart: (zoom: PictureZoom, travel: CGSize)?
+    /// Pinch to zoom, only while the on-screen controls are away: they take every finger in the
+    /// lower corners and both sides of the middle (`TouchPadModel.claims`), so a pinch there
+    /// would steer a stick or press a button, and a drag to move about would be a stick too.
+    private var zoomAllowed: Bool {
+        session.phase == .streaming && !arrivalPending && !touchControlsActive && !quickMenuOpen
+            && switchingTo == nil
+    }
     #endif
+    /// A pinch on top of the fit (iPad and iPhone). Always none on the Mac.
+    @State private var zoom = PictureZoom.none
 
     /// The first picture is in and the connecting screen is still opening onto it.
     private var arrivalPending: Bool { session.phase == .streaming && !arrived }
@@ -166,9 +182,24 @@ struct StreamView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             // Always present, so the engine's layer is sized before the first frame.
+            // Picture in Picture shows the whole picture: the Mac's small window is 16:9 anyway,
+            // and the iPad's has a layer of its own (`PictureInPicture`).
             VideoLayerView(video: video, sharpen: sharpen, upscale: upscale, generatedFrames: generatedFrames,
-                           deband: deband, chroma: chroma)
+                           deband: deband, chroma: chroma, fit: inPiP ? .fit : pictureFit, zoom: zoom)
                 .ignoresSafeArea()
+                // A new fit starts unzoomed.
+                .onChange(of: pictureFit) { zoom = .none }
+            #if os(iOS)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { videoSize = $0 }
+                // The on-screen controls can't zoom: they start from the whole fit.
+                .onChange(of: touchControlsActive) { _, on in if on { zoom = .none } }
+                .onChange(of: videoSize) { _, size in zoom = PictureGeometry.clamped(zoom, in: size, fit: pictureFit) }
+            #endif
+            #if os(iOS)
+            if zoomAllowed {
+                zoomSurface.ignoresSafeArea()
+            }
+            #endif
             #if os(macOS)
             // A click on the game (not the bar over it) takes the pointer again.
             if pointerGame.playing, !pointerGame.small, !pointerGame.menuOpen, !pointerHeld {
@@ -221,7 +252,7 @@ struct StreamView: View {
                           hdr: console.model == .ps5 && screenShowsHDR ? askedHDR : nil,
                           // The presenter never sharpens HDR, so the switch would claim nothing.
                           sharpen: window?.onBuiltInDisplay == true && !streamIsHDR ? sharpen : nil,
-                          deband: deband, chroma: chroma,
+                          deband: deband, chroma: chroma, fit: $pictureFit,
                           turningOff: session.isTurningOff,
                           notice: session.turnOffError,
                           setQuality: { quickMenuOpen = false; switchPicture(to: $0) },
@@ -879,6 +910,39 @@ struct StreamView: View {
     }
 
     /// Chrome shows on any pointer movement and fades after 2.5 s of stillness, unless pinned.
+    #if os(iOS)
+    /// Over the picture while zooming is allowed: a pinch zooms about the fingers from 1x to 2x,
+    /// a drag moves a zoomed picture about, a double tap goes back to the whole fit. A single tap
+    /// still brings up the bar; while zoomed it waits a moment to rule out a double tap.
+    private var zoomSurface: some View {
+        Color.clear
+            .contentShape(.rect)
+            .gesture(TapGesture(count: 2).onEnded { zoom = .none }, including: zoom.isZoomed ? .all : .none)
+            .onTapGesture { if session.phase == .streaming { revealChrome() } }
+            .simultaneousGesture(MagnifyGesture()
+                .onChanged { value in
+                    let start = pinchStart ?? zoom
+                    pinchStart = start
+                    panStart = nil
+                    zoom = PictureGeometry.zoom(start, to: start.scale * value.magnification,
+                                                about: value.startLocation, in: videoSize, fit: pictureFit)
+                }
+                .onEnded { _ in pinchStart = nil })
+            .simultaneousGesture(DragGesture(minimumDistance: 10)
+                .onChanged { value in
+                    guard pinchStart == nil else { return }
+                    let start = panStart ?? (zoom, value.translation)
+                    panStart = start
+                    var moved = start.zoom
+                    moved.offset.width += value.translation.width - start.travel.width
+                    moved.offset.height += value.translation.height - start.travel.height
+                    zoom = PictureGeometry.clamped(moved, in: videoSize, fit: pictureFit)
+                }
+                .onEnded { _ in panStart = nil },
+                including: zoom.isZoomed ? .all : .none)
+    }
+    #endif
+
     private func revealChrome() {
         chromeVisible = true
         hideTask?.cancel()

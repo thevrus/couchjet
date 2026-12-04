@@ -23,6 +23,8 @@ enum SettingKey {
     static let bitrateManual = "picture.bitrate.manual"
     /// The fixed bitrate in Mbps (`StreamBitrate`), used while `bitrateManual` is on.
     static let bitrateMbps = "picture.bitrate.mbps"
+    /// How the 16:9 picture meets a screen of another shape (`PictureFit`).
+    static let pictureFit = "picture.fit"
     static let haptics = "controls.haptics"
     static let adaptiveTriggers = "controls.adaptiveTriggers"
     static let microphone = "controls.microphone"
@@ -539,6 +541,7 @@ private struct PicturePage: View {
     @AppStorage(SettingKey.frameRate) private var frameRate = 60
     @AppStorage(SettingKey.bitrateManual) private var bitrateManual = false
     @AppStorage(SettingKey.bitrateMbps) private var bitrateMbps = StreamBitrate.defaultMbps
+    @AppStorage(SettingKey.pictureFit) private var pictureFit = PictureFit.fit
     @AppStorage(SettingKey.pictureInPicture) private var pictureInPicture = false
     /// Read again whenever a display comes, goes or changes refresh rate.
     @State private var smoothMotion = GeneratedFramesReach.now
@@ -561,6 +564,15 @@ private struct PicturePage: View {
     }
 
     private var clampedMbps: Int { min(max(bitrateMbps, StreamBitrate.minMbps), StreamBitrate.maxMbps) }
+
+    /// The chosen fit's description. On iPad and iPhone, also how to zoom by hand.
+    private var pictureFitNote: String {
+        #if os(iOS)
+        pictureFit.note + " Pinch to zoom in, double tap to zoom back out. Works while the on-screen controls are hidden."
+        #else
+        pictureFit.note
+        #endif
+    }
 
     /// Smoother motion's description, naming the displays it works on when some can't.
     private var smoothMotionNote: String {
@@ -617,6 +629,13 @@ private struct PicturePage: View {
                         bitrateMbps = min(max(clampedMbps + $0 * StreamBitrate.stepMbps, StreamBitrate.minMbps), StreamBitrate.maxMbps)
                     }) {}
                 }
+                Picker(selection: $pictureFit) {
+                    ForEach(PictureFit.allCases) { Text($0.title).tag($0) }
+                } label: {
+                    Text("Picture fit")
+                    Text(pictureFitNote)
+                }
+                .padChoice("pictureFit", $pictureFit, in: PictureFit.allCases)
             }
             Section {
                 Toggle(isOn: $hdr) {
