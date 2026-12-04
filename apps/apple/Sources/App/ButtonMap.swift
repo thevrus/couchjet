@@ -8,11 +8,11 @@ enum PadButton: String, CaseIterable, Sendable {
     case a, b, x, y
     case up, down, left, right
     case l1, r1, l3, r3
-    /// `buttonMenu`: Options on a DualSense, Menu on an Xbox pad.
+    /// `buttonMenu`: Options on a PlayStation pad, Menu on an Xbox pad.
     case menu
-    /// `buttonOptions`: Create on a DualSense, View on an Xbox pad.
+    /// `buttonOptions`: Create on a DualSense, Share on a DualShock 4, View on an Xbox pad.
     case options
-    /// The DualSense touchpad's click.
+    /// The DualSense and DualShock 4 touchpad's click.
     case touchpad
     /// The Xbox Series X|S Share button.
     case share
@@ -524,7 +524,7 @@ struct ButtonMap: Equatable, Codable, Sendable {
 /// The kinds of controller that keep their own button map; the Mac's keyboard and mouse are
 /// one more.
 enum ControllerKind: String, CaseIterable, Identifiable, Sendable {
-    case dualSense, xbox, other, keyboardMouse
+    case dualSense, dualShock, xbox, other, keyboardMouse
 
     /// The kinds Settings offers here: keyboard and mouse play is Mac only.
     static var onThisDevice: [ControllerKind] {
@@ -536,7 +536,12 @@ enum ControllerKind: String, CaseIterable, Identifiable, Sendable {
     }
 
     init(_ pad: GCExtendedGamepad) {
-        self = pad is GCDualSenseGamepad ? .dualSense : pad is GCXboxGamepad ? .xbox : .other
+        self = switch pad {
+        case is GCDualSenseGamepad: .dualSense
+        case is GCDualShockGamepad: .dualShock
+        case is GCXboxGamepad: .xbox
+        default: .other
+        }
     }
 
     var id: Self { self }
@@ -544,6 +549,7 @@ enum ControllerKind: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .dualSense: "DualSense"
+        case .dualShock: "DualShock 4"
         case .xbox: "Xbox"
         case .other: "Other controllers"
         case .keyboardMouse: "Keyboard & Mouse"
@@ -554,7 +560,7 @@ enum ControllerKind: String, CaseIterable, Identifiable, Sendable {
     var buttons: [PadButton] {
         let common: [PadButton] = [.a, .b, .x, .y, .up, .down, .left, .right, .l1, .r1, .l3, .r3, .menu, .options]
         switch self {
-        case .dualSense: return common + [.touchpad]
+        case .dualSense, .dualShock: return common + [.touchpad]
         case .xbox: return common + [.share, .paddle1, .paddle2, .paddle3, .paddle4]
         case .other: return common
         case .keyboardMouse: return []
@@ -564,16 +570,17 @@ enum ControllerKind: String, CaseIterable, Identifiable, Sendable {
     /// The name printed on this kind of controller.
     func name(of button: PadButton) -> String {
         switch (self, button) {
-        case (.dualSense, .a): "Cross"
-        case (.dualSense, .b): "Circle"
-        case (.dualSense, .x): "Square"
-        case (.dualSense, .y): "Triangle"
-        case (.dualSense, .menu): "Options"
+        case (.dualSense, .a), (.dualShock, .a): "Cross"
+        case (.dualSense, .b), (.dualShock, .b): "Circle"
+        case (.dualSense, .x), (.dualShock, .x): "Square"
+        case (.dualSense, .y), (.dualShock, .y): "Triangle"
+        case (.dualSense, .menu), (.dualShock, .menu): "Options"
         case (.dualSense, .options): "Create"
-        case (.dualSense, .l1): "L1"
-        case (.dualSense, .r1): "R1"
-        case (.dualSense, .l3): "L3 (press left stick)"
-        case (.dualSense, .r3): "R3 (press right stick)"
+        case (.dualShock, .options): "Share"
+        case (.dualSense, .l1), (.dualShock, .l1): "L1"
+        case (.dualSense, .r1), (.dualShock, .r1): "R1"
+        case (.dualSense, .l3), (.dualShock, .l3): "L3 (press left stick)"
+        case (.dualSense, .r3), (.dualShock, .r3): "R3 (press right stick)"
         case (_, .a): "A"
         case (_, .b): "B"
         case (_, .x): "X"

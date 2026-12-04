@@ -1729,7 +1729,7 @@ private struct StreamDetails: View {
             if pad != nil || playingSince != nil {
                 Section {
                     if let pad {
-                        LabeledContent("Controller", value: pad.isDualSense ? "DualSense" : pad.name)
+                        LabeledContent("Controller", value: pad.displayName)
                         if let level = pad.battery {
                             LabeledContent("Battery") {
                                 let percent = Text(level, format: .percent.precision(.fractionLength(0))).monospacedDigit()

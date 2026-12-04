@@ -354,4 +354,45 @@ struct KeyboardMouseTests {
         look.step(dx: 0, dy: 0, dt: 0.008, speed: 1)
         #expect(look.stick.magnitude > after * 0.5)
     }
+
+    /// A DualShock 4 has its own kind, with the PlayStation names and Share where the
+    /// DualSense has Create.
+    @Test func dualShockHasPlayStationNames() {
+        let kind = ControllerKind.dualShock
+        #expect(kind.title == "DualShock 4")
+        #expect(kind.buttons == ControllerKind.dualSense.buttons)
+        #expect(kind.buttons.contains(.touchpad))
+        let names: [PadButton: String] = [
+            .a: "Cross", .b: "Circle", .x: "Square", .y: "Triangle",
+            .menu: "Options", .options: "Share", .l1: "L1", .r1: "R1",
+            .l3: "L3 (press left stick)", .r3: "R3 (press right stick)", .touchpad: "Touchpad press",
+        ]
+        for (button, name) in names {
+            #expect(kind.name(of: button) == name, "\(button)")
+        }
+        #expect(ControllerKind.dualSense.name(of: .options) == "Create")
+        #expect(ControllerKind.onThisDevice.contains(.dualShock))
+    }
+
+    /// The DualShock 4's remaps are stored apart from the DualSense's.
+    @Test func dualShockKeepsItsOwnMap() throws {
+        let defaults = try #require(UserDefaults(suiteName: "dualShockMap-\(UUID().uuidString)"))
+        var map = ButtonMap.standard
+        map[.pad(.a)] = .circle
+        map.save(for: .dualShock, in: defaults)
+        #expect(ButtonMap.saved(for: .dualShock, in: defaults) == map)
+        #expect(ButtonMap.saved(for: .dualSense, in: defaults) == .standard)
+    }
+
+    /// GameController's -1...1 (+y up, 0,0 for no finger) becomes 0...1 from the top-left,
+    /// the same for every PlayStation pad.
+    @Test func touchpadFingersScaleToTheUnitSquare() throws {
+        #expect(Controllers.touch(slot: 0, x: 0, y: 0) == nil)
+        let topLeft = try #require(Controllers.touch(slot: 0, x: -1, y: 1))
+        #expect((topLeft.x, topLeft.y) == (0, 0))
+        let bottomRight = try #require(Controllers.touch(slot: 1, x: 1, y: -1))
+        #expect((bottomRight.slot, bottomRight.x, bottomRight.y) == (1, 1, 1))
+        let edge = try #require(Controllers.touch(slot: 0, x: 0.5, y: 0))
+        #expect((edge.x, edge.y) == (0.75, 0.5))
+    }
 }
