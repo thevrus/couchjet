@@ -14,6 +14,7 @@ use rp_proto::regist::RegistResult;
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 /// The page the app shows for PSN sign-in.
 #[uniffi::export]
@@ -115,11 +116,16 @@ pub fn pair_console(host: String, pin: String, account_id: String, keys_dir: Str
 /// id or console id.
 #[derive(Debug, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum PsnPairingError {
-    /// A pairing for this console (same name, or once the console has answered, same MAC) is
-    /// already saved. It is left as it is. When found only after the console registered this
-    /// device, the new keys are kept beside it in `<mac>.regist.new`, unused.
-    #[error("a pairing for this console is already saved")]
+    /// A pairing with the console's name (which may be another console of the same name), or
+    /// once the console has answered, for its MAC, is already saved. It is left as it is. When
+    /// found only after the console registered this device, the new keys are kept beside it in
+    /// `<mac>.regist.new`, unused.
+    #[error("a pairing with this name or for this console is already saved")]
     AlreadyPaired,
+    /// Another `pair_console_psn` in this process is still running: one at a time, so a sheet
+    /// closed and opened again can't start a second registration.
+    #[error("pairing through PlayStation Network is already running")]
+    AlreadyRunning,
     /// The console is not, or no longer, linked to the signed-in account.
     #[error("the console isn't linked to this PlayStation Network account")]
     NotLinked,
@@ -141,7 +147,8 @@ pub enum PsnPairingError {
     /// are in `<mac>.regist.new` when even that could be written.
     #[error("the keys could not be saved")]
     NotSaved,
-    /// Anything else, in words for the log. Never holds a key or id.
+    /// Anything else, as a fixed phrase for the log: text from rp-core or rp-psn is not passed
+    /// through, so it can never carry a key or id.
     #[error("{detail}")]
     Other { detail: String },
 }
@@ -154,9 +161,8 @@ impl From<EngineFailure> for PsnPairingError {
             EngineFailure::Unreachable => Self::Unreachable,
             EngineFailure::NoPath => Self::NoPath,
             EngineFailure::RemotePlayOff => Self::RemotePlayOff,
-            EngineFailure::Other { message } => Self::Other { detail: message },
-            f @ (EngineFailure::CannotWake | EngineFailure::Busy | EngineFailure::ConnectionLost) => {
-                Self::Other { detail: format!("{f:?}") }
+            EngineFailure::Other { .. } | EngineFailure::CannotWake | EngineFailure::Busy | EngineFailure::ConnectionLost => {
+                Self::Other { detail: "the PSN session failed".into() }
             }
         }
     }
@@ -167,8 +173,9 @@ impl From<SessionError> for PsnPairingError {
         match e {
             SessionError::Unreachable => Self::Unreachable,
             SessionError::RemotePlayOff => Self::RemotePlayOff,
-            SessionError::Other(detail) => Self::Other { detail },
-            e => Self::Other { detail: e.to_string() },
+            SessionError::Other(_) | SessionError::CannotWake | SessionError::Busy | SessionError::ConnectionLost => {
+                Self::Other { detail: "registration failed".into() }
+            }
         }
     }
 }
@@ -182,9 +189,11 @@ impl From<SessionError> for PsnPairingError {
 /// asked, with nothing changed. One found only after the console registered this device (same
 /// MAC) is left as it is, and the new keys go to a side file: keys the console handed out are
 /// never dropped. Takes a few seconds, up to about two minutes when PSN or the console is slow.
-/// Logs nothing.
+/// One call at a time per process: a second one while the first runs fails at once with
+/// `AlreadyRunning`, and never registers. Logs nothing.
 #[uniffi::export]
 pub fn pair_console_psn(console_id: String, keys_dir: String) -> Result<PairedConsole, PsnPairingError> {
+    let _running = one_at_a_time()?;
     let consoles = crate::remote::account().consoles().map_err(|e| failure(&e, Stage::Account))?;
     let console = consoles.iter().find(|c| c.duid.eq_ignore_ascii_case(&console_id)).ok_or(PsnPairingError::NotLinked)?;
     if !console.remote_play {
@@ -197,6 +206,19 @@ pub fn pair_console_psn(console_id: String, keys_dir: String) -> Result<PairedCo
             .map_err(|e| e.map_or_else(|| PsnPairingError::Other { detail: "stopped".into() }, Into::into))?;
         Ok(rp_core::register_remote(link, &stop)?)
     })
+}
+
+/// Held for the whole of a [`pair_console_psn`] call.
+static PAIRING: Mutex<()> = Mutex::new(());
+
+/// The [`PAIRING`] lock, or `AlreadyRunning` at once when another call holds it.
+fn one_at_a_time() -> Result<MutexGuard<'static, ()>, PsnPairingError> {
+    match PAIRING.try_lock() {
+        Ok(guard) => Ok(guard),
+        // Nothing is kept under the lock, so a panic that poisoned it broke nothing.
+        Err(TryLockError::Poisoned(e)) => Ok(e.into_inner()),
+        Err(TryLockError::WouldBlock) => Err(PsnPairingError::AlreadyRunning),
+    }
 }
 
 /// The steps of [`pair_console_psn`] around the registration, which `register` runs and which
@@ -428,22 +450,80 @@ mod tests {
             Err(SessionError::Other("The console did not accept this PSN account for Remote Play".into()).into())
         })
         .unwrap_err();
-        assert!(matches!(e, PsnPairingError::Other { .. }));
+        assert_eq!(e, PsnPairingError::Other { detail: "registration failed".into() });
         assert!(files(&dir).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn keys_that_cannot_be_saved_are_reported_and_nothing_else_is_touched() {
+    fn a_keys_folder_that_cannot_be_read_stops_it_before_psn_is_asked() {
         let dir = temp_dir("not-a-folder");
-        // A file where the folder should be: neither the pairing nor the side file can go in.
+        // A file where the folder should be.
         let blocked = dir.join("keys");
         std::fs::write(&blocked, "").unwrap();
-        let e = register_and_save(&blocked, "Den", || Ok((answer(MAC, "Den", 1), ()))).unwrap_err();
-        assert!(matches!(e, PsnPairingError::Other { .. } | PsnPairingError::AlreadyPaired | PsnPairingError::NotSaved), "{e:?}");
+        let asked = Cell::new(false);
+        let e = register_and_save(&blocked, "Den", || -> Result<(RegistResult, ()), _> {
+            asked.set(true);
+            Err(PsnPairingError::Unreachable)
+        })
+        .unwrap_err();
+        assert!(matches!(&e, PsnPairingError::Other { detail } if detail.starts_with("couldn't read the keys folder")), "{e:?}");
+        assert!(!asked.get(), "PSN must not be asked");
         assert_eq!(files(&dir), ["keys"]);
-        assert_eq!(std::fs::read_to_string(&blocked).unwrap(), "");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The pairing can't be written in place (a folder sits where its temporary file goes), so
+    /// the keys the console handed out go to the side file.
+    #[test]
+    fn keys_that_cannot_go_in_place_are_kept_in_the_side_file() {
+        let dir = temp_dir("kept-aside");
+        std::fs::create_dir(dir.join(".aabbccddeeff.regist.tmp")).unwrap();
+        let left = Cell::new(None);
+        let e = register_and_save(&dir, "Den", || {
+            Ok((answer(MAC, "Den", 1), Link { dir: &dir, keys_on_disk_at_leave: &left }))
+        })
+        .unwrap_err();
+        assert_eq!(e, PsnPairingError::NotSaved);
+        assert_eq!(left.get(), Some(true), "keys kept before the PSN session is left");
+        assert_eq!(files(&dir), [".aabbccddeeff.regist.tmp", "aabbccddeeff.regist.new"]);
+        let aside = RegistFile::load(&dir.join("aabbccddeeff.regist.new")).unwrap();
+        assert_eq!(aside, RegistFile::from_result(&answer(MAC, "Den", 1)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The folder turns read-only while the console registers: neither the pairing nor the
+    /// side file can be written. Said as `NotSaved`, nothing is written, the link is dropped.
+    #[cfg(unix)]
+    #[test]
+    fn keys_that_cannot_be_written_at_all_are_reported_and_the_link_is_dropped() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("read-only");
+        let keys = dir.join("keys");
+        std::fs::create_dir(&keys).unwrap();
+        let left = Cell::new(None);
+        let e = register_and_save(&keys, "Den", || {
+            std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o500)).unwrap();
+            Ok((answer(MAC, "Den", 1), Link { dir: &keys, keys_on_disk_at_leave: &left }))
+        })
+        .unwrap_err();
+        let written = files(&keys);
+        std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(e, PsnPairingError::NotSaved);
+        assert_eq!(left.get(), Some(false), "the link is dropped, with nothing on disk");
+        assert!(written.is_empty(), "{written:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_second_pairing_while_one_runs_fails_at_once() {
+        let first = one_at_a_time().unwrap();
+        assert_eq!(one_at_a_time().unwrap_err(), PsnPairingError::AlreadyRunning);
+        std::thread::scope(|s| {
+            assert_eq!(s.spawn(|| one_at_a_time().err()).join().unwrap(), Some(PsnPairingError::AlreadyRunning));
+        });
+        drop(first);
+        assert!(one_at_a_time().is_ok());
     }
 
     #[test]
@@ -458,10 +538,13 @@ mod tests {
             PsnPairingError::NoPath,
             PsnPairingError::NotSaved,
             PsnPairingError::from(EngineFailure::Busy),
+            PsnPairingError::from(EngineFailure::Other { message: "id 00aa11bb".into() }),
+            PsnPairingError::from(SessionError::Other("regist key 0101 for aabbcc".into())),
+            PsnPairingError::AlreadyRunning,
         ];
         for e in all {
             let text = format!("{e} {e:?}");
-            assert!(!text.contains("0101") && !text.contains("aabbcc"), "{text}");
+            assert!(!text.contains("0101") && !text.contains("aabbcc") && !text.contains("00aa11bb"), "{text}");
         }
     }
 

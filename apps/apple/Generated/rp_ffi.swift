@@ -3542,11 +3542,17 @@ enum PsnPairingError: Swift.Error, Equatable, Hashable, Foundation.LocalizedErro
     
     
     /**
-     * A pairing for this console (same name, or once the console has answered, same MAC) is
-     * already saved. It is left as it is. When found only after the console registered this
-     * device, the new keys are kept beside it in `<mac>.regist.new`, unused.
+     * A pairing with the console's name (which may be another console of the same name), or
+     * once the console has answered, for its MAC, is already saved. It is left as it is. When
+     * found only after the console registered this device, the new keys are kept beside it in
+     * `<mac>.regist.new`, unused.
      */
     case AlreadyPaired
+    /**
+     * Another `pair_console_psn` in this process is still running: one at a time, so a sheet
+     * closed and opened again can't start a second registration.
+     */
+    case AlreadyRunning
     /**
      * The console is not, or no longer, linked to the signed-in account.
      */
@@ -3575,7 +3581,8 @@ enum PsnPairingError: Swift.Error, Equatable, Hashable, Foundation.LocalizedErro
      */
     case NotSaved
     /**
-     * Anything else, in words for the log. Never holds a key or id.
+     * Anything else, as a fixed phrase for the log: text from rp-core or rp-psn is not passed
+     * through, so it can never carry a key or id.
      */
     case Other(detail: String
     )
@@ -3609,16 +3616,17 @@ public struct FfiConverterTypePsnPairingError: FfiConverterRustBuffer {
 
         
         case 1: return .AlreadyPaired
-        case 2: return .NotLinked
-        case 3: return .RemotePlayOff
-        case 4: return .SignInNeeded
-        case 5: return .PsnUnavailable(
+        case 2: return .AlreadyRunning
+        case 3: return .NotLinked
+        case 4: return .RemotePlayOff
+        case 5: return .SignInNeeded
+        case 6: return .PsnUnavailable(
             detail: try FfiConverterString.read(from: &buf)
             )
-        case 6: return .Unreachable
-        case 7: return .NoPath
-        case 8: return .NotSaved
-        case 9: return .Other(
+        case 7: return .Unreachable
+        case 8: return .NoPath
+        case 9: return .NotSaved
+        case 10: return .Other(
             detail: try FfiConverterString.read(from: &buf)
             )
 
@@ -3637,37 +3645,41 @@ public struct FfiConverterTypePsnPairingError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(1))
         
         
-        case .NotLinked:
+        case .AlreadyRunning:
             writeInt(&buf, Int32(2))
         
         
-        case .RemotePlayOff:
+        case .NotLinked:
             writeInt(&buf, Int32(3))
         
         
-        case .SignInNeeded:
+        case .RemotePlayOff:
             writeInt(&buf, Int32(4))
         
         
-        case let .PsnUnavailable(detail):
+        case .SignInNeeded:
             writeInt(&buf, Int32(5))
+        
+        
+        case let .PsnUnavailable(detail):
+            writeInt(&buf, Int32(6))
             FfiConverterString.write(detail, into: &buf)
             
         
         case .Unreachable:
-            writeInt(&buf, Int32(6))
-        
-        
-        case .NoPath:
             writeInt(&buf, Int32(7))
         
         
-        case .NotSaved:
+        case .NoPath:
             writeInt(&buf, Int32(8))
         
         
-        case let .Other(detail):
+        case .NotSaved:
             writeInt(&buf, Int32(9))
+        
+        
+        case let .Other(detail):
+            writeInt(&buf, Int32(10))
             FfiConverterString.write(detail, into: &buf)
             
         }
@@ -4168,7 +4180,8 @@ public func pairConsole(host: String, pin: String, accountId: String, keysDir: S
  * asked, with nothing changed. One found only after the console registered this device (same
  * MAC) is left as it is, and the new keys go to a side file: keys the console handed out are
  * never dropped. Takes a few seconds, up to about two minutes when PSN or the console is slow.
- * Logs nothing.
+ * One call at a time per process: a second one while the first runs fails at once with
+ * `AlreadyRunning`, and never registers. Logs nothing.
  */
 public func pairConsolePsn(consoleId: String, keysDir: String)throws  -> PairedConsole  {
     return try  FfiConverterTypePairedConsole_lift(try rustCallWithError(FfiConverterTypePsnPairingError_lift) {
@@ -4285,7 +4298,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_rp_ffi_checksum_func_pair_console() != 57717) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rp_ffi_checksum_func_pair_console_psn() != 42569) {
+    if (uniffi_rp_ffi_checksum_func_pair_console_psn() != 60793) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_psn_login_url() != 31316) {
