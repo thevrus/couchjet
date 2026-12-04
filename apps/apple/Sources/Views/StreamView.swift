@@ -194,6 +194,8 @@ struct StreamView: View {
                 // The on-screen controls can't zoom: they start from the whole fit.
                 .onChange(of: touchControlsActive) { _, on in if on { zoom = .none } }
                 .onChange(of: videoSize) { _, size in zoom = PictureGeometry.clamped(zoom, in: size, fit: pictureFit) }
+                // A gesture cut off when the zoom surface goes away never ends, so drop its start.
+                .onChange(of: zoomAllowed) { pinchStart = nil; panStart = nil }
             #endif
             #if os(iOS)
             if zoomAllowed {
