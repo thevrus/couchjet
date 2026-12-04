@@ -555,7 +555,7 @@ private struct PicturePage: View {
 
     /// What Bitrate does, and when it overrides the Picture setting's own bitrate.
     private var bitrateNote: String {
-        guard bitrateManual else { return "Picks the bitrate for the Picture setting." }
+        guard bitrateManual else { return "Uses the bitrate of the Picture setting." }
         let overrides = quality == .sharp ? " It replaces the extra bitrate of Sharpest." : ""
         return "Asks for \(clampedMbps) Mbps whatever the Picture setting says, which still sets the size.\(overrides) A console sends less than it is asked, and a weak connection steps it down. Changes apply the next time you play."
     }

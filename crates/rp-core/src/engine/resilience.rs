@@ -32,7 +32,8 @@ const LADDER: [Level; 3] =
 /// never a preset above what the person chose, and never a skipped size or no step at all.
 pub(crate) fn lower(l: Level) -> Option<Level> {
     let by_preset = LADDER.into_iter().find(|r| r.height <= l.height && r.kbps < l.kbps);
-    let next_size = LADDER.into_iter().find(|r| r.height < l.height)?;
+    // At the smallest size only the preset is left to step to (20 Mbps at 540p becomes 6).
+    let Some(next_size) = LADDER.into_iter().find(|r| r.height < l.height) else { return by_preset };
     match by_preset {
         Some(r) if r.height >= next_size.height => Some(r),
         _ => {
@@ -114,6 +115,7 @@ mod tests {
         assert_eq!(lower(Level { height: 1080, kbps: 8_000 }), Some(Level { height: 720, kbps: 5_333 }));
         assert_eq!(lower(Level { height: 720, kbps: 4_000 }), Some(Level { height: 540, kbps: 2_400 }));
         assert_eq!(lower(Level { height: 540, kbps: 3_000 }), None);
+        assert_eq!(lower(Level { height: 540, kbps: 20_000 }), Some(Level { height: 540, kbps: 6_000 }));
         // Above the preset of its size, a manual value drops to the preset, not below it.
         assert_eq!(lower(Level { height: 720, kbps: 20_000 }), Some(Level { height: 720, kbps: 10_000 }));
         assert_eq!(lower(Level { height: 1080, kbps: 40_000 }), Some(Level { height: 1080, kbps: 15_000 }));
