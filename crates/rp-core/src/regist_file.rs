@@ -179,10 +179,7 @@ impl RegistFile {
     /// only the new keys), then puts the new file in place. Nothing is ever overwritten or
     /// deleted: a failure at any step leaves the old files or a backup of them. `mac` is required and must be hex: it becomes the file name.
     pub fn save(&self, dir: &Path) -> io::Result<PathBuf> {
-        let mac = self.mac.as_deref().filter(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_hexdigit()));
-        let mac = mac.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "a .regist file needs the console's mac in hex")
-        })?;
+        let mac = self.file_mac()?;
         create_private_dir(dir)?;
         let path = dir.join(format!("{mac}.regist"));
         let tmp = dir.join(format!(".{mac}.regist.tmp"));
@@ -203,6 +200,32 @@ impl RegistFile {
         }
         fs::rename(&tmp, &path)?;
         Ok(path)
+    }
+
+    /// Saves beside the pairings without touching any: `<dir>/<mac>.regist.new` (or `.new2`,
+    /// `.new3`...), created new with mode 0600, so keys that cannot go in place yet are kept.
+    /// Readers look only at `.regist` files, so this is not used until renamed.
+    pub fn save_aside(&self, dir: &Path) -> io::Result<PathBuf> {
+        let mac = self.file_mac()?;
+        create_private_dir(dir)?;
+        for n in 1u32.. {
+            let path = dir.join(if n == 1 { format!("{mac}.regist.new") } else { format!("{mac}.regist.new{n}") });
+            let mut f = match create_new_private_file(&path) {
+                Ok(f) => f,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            };
+            f.write_all(self.to_text().as_bytes())?;
+            f.sync_all()?;
+            return Ok(path);
+        }
+        unreachable!("u32 side file names exhausted")
+    }
+
+    /// The `mac`, checked to be hex: it becomes a file name.
+    fn file_mac(&self) -> io::Result<&str> {
+        let mac = self.mac.as_deref().filter(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_hexdigit()));
+        mac.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a .regist file needs the console's mac in hex"))
     }
 }
 
@@ -244,6 +267,18 @@ fn create_private_file(path: &Path) -> io::Result<fs::File> {
     // `mode` applies only on create; a leftover tmp file may be looser.
     f.set_permissions(fs::Permissions::from_mode(0o600))?;
     Ok(f)
+}
+
+/// Fails with `AlreadyExists` rather than open anything already there (a symlink included).
+#[cfg(unix)]
+fn create_new_private_file(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+}
+
+#[cfg(not(unix))]
+fn create_new_private_file(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new().write(true).create_new(true).open(path)
 }
 
 #[cfg(not(unix))]
@@ -443,6 +478,25 @@ mod tests {
         );
         // What it writes is what `rp play` reads back.
         assert_eq!(RegistFile::parse(&f.to_text()).unwrap(), f);
+    }
+
+    #[test]
+    fn save_aside_never_clobbers_and_is_private() {
+        let dir = temp_dir("aside");
+        fs::write(dir.join("aabbccddeeff.regist"), "old\n").unwrap();
+        let first = regist("aabbccddeeff", 1).save_aside(&dir).unwrap();
+        let second = regist("aabbccddeeff", 2).save_aside(&dir).unwrap();
+        assert_eq!(first, dir.join("aabbccddeeff.regist.new"));
+        assert_eq!(second, dir.join("aabbccddeeff.regist.new2"));
+        assert_eq!(fs::read_to_string(dir.join("aabbccddeeff.regist")).unwrap(), "old\n");
+        assert_eq!(RegistFile::load(&first).unwrap().regist_key, [1; 16]);
+        assert_eq!(RegistFile::load(&second).unwrap().regist_key, [2; 16]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&first).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -81,8 +81,9 @@ fn parse_register<'a>(args: &[&'a str]) -> Result<RegisterOpts<'a>, Fail> {
 
 /// `rp psn register <console name> [--out <dir>] [--replace]`: pairs with a PS5 through PSN,
 /// without a PIN, and saves the keys as PIN pairing does. Never replaces a pairing for the
-/// same console (MAC) or name unless `--replace`, and then the old file is kept as `.bak`.
-/// Prints the console's name only, never a key, id or address.
+/// same console (MAC) or name unless `--replace`. Once the console has registered us the
+/// keys are never dropped: on a clash found only then they go to a side file.
+/// Prints the console's name and file paths only, never a key or account id.
 pub fn register(args: &[&str]) -> Result<(), Fail> {
     let opts = parse_register(args)?;
     let dir = match opts.out {
@@ -90,38 +91,62 @@ pub fn register(args: &[&str]) -> Result<(), Fail> {
         None => consoles::config_dir()?,
     };
     // Refuse before PSN when the name is taken: registering adds this device on the console.
+    // The MAC is known only after registering, so `save_pairing` checks again.
     if !opts.replace {
-        refuse_existing(&dir, None, Some(opts.name), opts.name)?;
+        refuse_existing(&dir, opts.name)?;
     }
     interrupt::install();
     let link = link(opts.name, &interrupt::HIT)?;
     eprintln!("registering with the console");
-    let result = rp_core::register_remote(link, &interrupt::HIT).map_err(|e| e.to_string())?;
+    let (result, link) = rp_core::register_remote(link, &interrupt::HIT).map_err(|e| e.to_string())?;
     let file = RegistFile::from_result(&result);
-    save_pairing(&file, &dir, opts.replace)?;
+    // Keys on disk before the link is dropped: leaving the PSN session is a network call a
+    // second Ctrl-C can cut short.
+    let saved = save_pairing(&file, &dir, opts.replace);
+    drop(link);
+    saved?;
     println!("Registered with {}.", plain(file.nickname.as_deref().unwrap_or(opts.name)));
     Ok(())
 }
 
-/// Saves `file` in `dir` unless a pairing for the same MAC or nickname is there already
-/// (then nothing is written). With `replace`, the same console's older files are moved to
-/// `.bak` by [`RegistFile::save`], never overwritten.
+/// Saves `file` as the console's pairing in `dir`. Without `replace`, a pairing already there
+/// for the same MAC or nickname is left alone and the new keys go to a side file
+/// ([`RegistFile::save_aside`]), and so does anything [`RegistFile::save`] fails on: keys the
+/// console handed out are never dropped. With `replace`, the same console's older files are
+/// moved to `.bak` by [`RegistFile::save`], never overwritten.
 fn save_pairing(file: &RegistFile, dir: &Path, replace: bool) -> Result<PathBuf, Fail> {
-    let name = file.nickname.as_deref().unwrap_or("this console");
-    if !replace {
-        refuse_existing(dir, file.mac.as_deref(), file.nickname.as_deref(), name)?;
+    let name = plain(file.nickname.as_deref().unwrap_or("this console"));
+    // A directory that cannot be read counts as a clash: nothing in it is put at risk.
+    let clash = !replace && RegistFile::existing(dir, file.mac.as_deref(), file.nickname.as_deref()).map_or(true, |f| !f.is_empty());
+    let why = if clash {
+        format!("A pairing for {name} (same console or same name) is already saved in {}.", dir.display())
+    } else {
+        match file.save(dir) {
+            Ok(path) => return Ok(path),
+            Err(e) => format!("Could not save the keys for {name} in {}: {e}.", dir.display()),
+        }
+    };
+    match file.save_aside(dir) {
+        Ok(aside) => Err(Fail::from(format!(
+            "{why}\nThe console registered this device, so the new keys are kept in {}.\n\
+             To use them, move the old pairing file out of that directory, then rename this file \
+             to end in .regist instead of .regist.new.",
+            aside.display()
+        ))),
+        Err(e) => Err(Fail::from(format!("{why}\nThe new keys could not be kept either ({e}). Run again to register anew."))),
     }
-    file.save(dir).map_err(|e| Fail::from(format!("could not save the keys for {}: {e}", plain(name))))
 }
 
-fn refuse_existing(dir: &Path, mac: Option<&str>, nickname: Option<&str>, name: &str) -> Result<(), Fail> {
-    let found = RegistFile::existing(dir, mac, nickname).map_err(|e| format!("could not read {}: {e}", dir.display()))?;
+/// Before PSN: refuses when a pairing named `name` is saved in `dir`.
+fn refuse_existing(dir: &Path, name: &str) -> Result<(), Fail> {
+    let found = RegistFile::existing(dir, None, Some(name)).map_err(|e| format!("could not read {}: {e}", dir.display()))?;
     if found.is_empty() {
         return Ok(());
     }
     Err(Fail::from(format!(
-        "A pairing for {} is already saved in {}. Nothing was changed.\n\
-         Pass --replace to save the new keys and keep the old file as .bak.",
+        "A pairing named {} is already saved in {}. Nothing was changed.\n\
+         Pass --replace to register anyway. An older file for the same console is then kept as \
+         .bak. A file for another console that only shares the name is left as it is.",
         plain(name),
         dir.display()
     )))
@@ -138,11 +163,11 @@ pub fn link(name: &str, stop: &'static AtomicBool) -> Result<RemoteLink, String>
     let console = consoles
         .iter()
         .find(|c| c.name.eq_ignore_ascii_case(name))
-        .ok_or_else(|| format!("No PS5 named \"{name}\" is linked to this account. `rp psn consoles` lists them."))?;
+        .ok_or_else(|| format!("No PS5 named \"{}\" is linked to this account. `rp psn consoles` lists them.", plain(name)))?;
     if !console.remote_play {
-        return Err(format!("Remote Play is off on {}. Turn it on in the PS5's settings.", console.name));
+        return Err(format!("Remote Play is off on {}. Turn it on in the PS5's settings.", plain(&console.name)));
     }
-    eprintln!("asking PSN for a session with {}", console.name);
+    eprintln!("asking PSN for a session with {}", plain(&console.name));
     let mut remote = Account::keychain().remote(console).map_err(hint)?;
     eprintln!("finding a path to the console");
     let punched = remote.punch(stop).map_err(hint)?;
@@ -265,23 +290,42 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A clash found after registering: the old pairing is untouched, the new keys are kept
+    /// in a side file, and the message names that file but no key.
+    fn assert_kept_aside(dir: &Path, new: &RegistFile, aside: &str) {
+        let e = save_pairing(new, dir, false).unwrap_err();
+        assert_eq!(e.code, 1);
+        assert!(e.msg.contains("already saved") && e.msg.contains(aside), "{}", e.msg);
+        assert!(!e.msg.contains("0101") && !e.msg.contains("0202"), "no keys: {}", e.msg);
+        assert_eq!(RegistFile::load(&dir.join(aside)).unwrap(), *new);
+    }
+
     #[test]
-    fn refuses_a_pairing_for_the_same_mac_or_name_and_changes_nothing() {
-        let dir = temp_dir("refuse");
+    fn same_mac_under_another_name_keeps_the_old_pairing_and_the_new_keys() {
+        let dir = temp_dir("same-mac");
+        let old = registered("AABBCCDDEEFF", "Living Room", 7).to_text();
+        fs::write(dir.join("old.regist"), &old).unwrap();
+        // The check before PSN, by the typed name only, cannot see this clash.
+        assert!(refuse_existing(&dir, "Renamed").is_ok());
+
+        assert_kept_aside(&dir, &registered("aabbccddeeff", "Renamed", 1), "aabbccddeeff.regist.new");
+        assert_eq!(fs::read_to_string(dir.join("old.regist")).unwrap(), old);
+        assert_eq!(files(&dir), ["aabbccddeeff.regist.new", "old.regist"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn same_name_refuses_before_psn_and_keeps_new_keys_after() {
+        let dir = temp_dir("same-name");
         let old = registered("AABBCCDDEEFF", "Living Room", 7).to_text();
         fs::write(dir.join("old.regist"), &old).unwrap();
 
-        for new in [registered("aabbccddeeff", "Renamed", 1), registered("001122334455", "living room", 1)] {
-            let e = save_pairing(&new, &dir, false).unwrap_err();
-            assert_eq!(e.code, 1);
-            assert!(e.msg.contains("already saved") && e.msg.contains("--replace"), "{}", e.msg);
-            assert!(!e.msg.to_lowercase().contains("aabbcc") && !e.msg.contains("0101"), "no ids or keys: {}", e.msg);
-        }
-        assert_eq!(files(&dir), ["old.regist"]);
+        let e = refuse_existing(&dir, "LIVING ROOM").unwrap_err();
+        assert!(e.msg.contains("Nothing was changed") && e.msg.contains("left as it is"), "{}", e.msg);
+        assert!(refuse_existing(&dir, "Den").is_ok());
+
+        assert_kept_aside(&dir, &registered("001122334455", "living room", 2), "001122334455.regist.new");
         assert_eq!(fs::read_to_string(dir.join("old.regist")).unwrap(), old);
-        // The check made before PSN, by the asked-for name only.
-        assert_eq!(refuse_existing(&dir, None, Some("LIVING ROOM"), "LIVING ROOM").unwrap_err().code, 1);
-        assert!(refuse_existing(&dir, None, Some("Den"), "Den").is_ok());
         fs::remove_dir_all(&dir).unwrap();
     }
 
