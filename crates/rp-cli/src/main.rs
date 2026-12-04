@@ -63,6 +63,11 @@ Pair and sign in
   rp psn login                       sign in and stay signed in (kept in the Keychain)
   rp psn consoles                    list the PS5s linked to the signed-in account
   rp psn logout                      remove the saved sign-in
+  rp psn register <console name> [--out <dir>] [--replace]
+                                     experimental: pair a PS5 through PSN, no PIN, after
+                                     rp psn login. Saves the keys in the config directory (or
+                                     --out). Refuses to replace a saved pairing for the same
+                                     console or name unless --replace (the old file is kept as .bak)
   rp regist <ip> <pin> <psn-account-id-base64>
                                      pair with a console. Keep its Link Device screen with
                                      the PIN open
@@ -168,6 +173,7 @@ fn run(args: &[&str], json: bool) -> Result<(), Fail> {
         ["psn", "login"] => s(psn_cmd::login()),
         ["psn", "consoles"] => s(psn_cmd::consoles(json)),
         ["psn", "logout"] => s(psn_cmd::logout()),
+        ["psn", "register", rest @ ..] => psn_cmd::register(rest),
         ["regist", ip, pin, account_id] => s(regist(ip, pin, account_id)),
         ["hevc-refs", rest @ ..] => s(hevc_refs::run(rest)),
         ["stream", rest @ ..] => {
@@ -256,6 +262,13 @@ mod tests {
         assert_eq!(run(&["discover", "not-an-ip"], false).unwrap_err().code, 2);
         let wrong = run(&["wake", "a", "b", "c", "d"], false).unwrap_err();
         assert_eq!((wrong.code, wrong.msg.lines().next()), (2, Some("wrong arguments for rp wake")));
+    }
+
+    #[test]
+    fn psn_register_checks_its_arguments_before_any_network() {
+        assert_eq!(run(&["psn", "register"], false).unwrap_err().code, 2);
+        assert_eq!(run(&["psn", "register", "Den", "--out"], false).unwrap_err().code, 2);
+        assert_eq!(run(&["psn", "register", "Den"], true).unwrap_err().code, 2, "no --json");
     }
 
     #[test]

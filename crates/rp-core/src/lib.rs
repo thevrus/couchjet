@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 
-pub use engine::remote::RemoteLink;
+pub use engine::remote::{RemoteLink, register_remote};
 pub use pair::{PairError, Pairing, pair};
 pub use regist_file::{RegistFile, hex};
 pub use netcheck::{Fix, Grade, Link, NetCheck};
