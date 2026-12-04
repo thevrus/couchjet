@@ -45,7 +45,8 @@ struct DiagnosticsLog: Sendable {
     @discardableResult
     mutating func begin(_ console: Console, options: StreamOptions, overInternet: Bool, at now: Date = .now) -> UUID {
         let asked = "\(options.resolution)p, \(options.fps) fps, HDR \(options.hdr ? "on" : "off"), "
-            + "more bitrate \(options.highQuality ? "on" : "off"), microphone \(options.microphone ? "on" : "off")"
+            + "more bitrate \(options.highQuality ? "on" : "off"), "
+            + "bitrate \(options.bitrateKbps.map { "manual \($0 / 1000) Mbps" } ?? "automatic"), microphone \(options.microphone ? "on" : "off")"
         let session = Session(
             started: now, model: console.model.rawValue, firmware: console.firmware, overInternet: overInternet,
             asked: asked, secrets: [console.name, console.id, console.address, console.internetID ?? ""])
@@ -163,7 +164,7 @@ enum DiagnosticsReport {
 
     /// The settings worth a line: what changes the picture, the sound path and the input path.
     static let settingKeys = [
-        SettingKey.quality, SettingKey.hdr, SettingKey.frameRate, SettingKey.generatedFrames, SettingKey.sharpen,
+        SettingKey.quality, SettingKey.hdr, SettingKey.frameRate, SettingKey.bitrateManual, SettingKey.bitrateMbps, SettingKey.generatedFrames, SettingKey.sharpen,
         SettingKey.upscale, SettingKey.deband, SettingKey.chroma, SettingKey.microphone, SettingKey.haptics,
         SettingKey.adaptiveTriggers, SettingKey.keyboardMouse, SettingKey.pictureInPicture,
     ]

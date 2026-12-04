@@ -1605,6 +1605,11 @@ public struct EngineConfig: Equatable, Hashable {
      * More bitrate at 1080p (50 Mbps asked over 15; a PS5 sends about half of what is asked).
      */
     public var highQuality: Bool
+    /**
+     * Asked bitrate in kbps, over the preset for the size and `high_quality`. `None`: the preset.
+     * Loss step-downs still happen and scale it down with the size.
+     */
+    public var bitrateKbps: UInt32?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -1614,7 +1619,11 @@ public struct EngineConfig: Equatable, Hashable {
          */height: UInt32, fps: UInt32, hdr: Bool, microphone: Bool, 
         /**
          * More bitrate at 1080p (50 Mbps asked over 15; a PS5 sends about half of what is asked).
-         */highQuality: Bool) {
+         */highQuality: Bool, 
+        /**
+         * Asked bitrate in kbps, over the preset for the size and `high_quality`. `None`: the preset.
+         * Loss step-downs still happen and scale it down with the size.
+         */bitrateKbps: UInt32? = nil) {
         self.host = host
         self.registKey = registKey
         self.rpKey = rpKey
@@ -1623,6 +1632,7 @@ public struct EngineConfig: Equatable, Hashable {
         self.hdr = hdr
         self.microphone = microphone
         self.highQuality = highQuality
+        self.bitrateKbps = bitrateKbps
     }
 
     
@@ -1648,7 +1658,8 @@ public struct FfiConverterTypeEngineConfig: FfiConverterRustBuffer {
                 fps: FfiConverterUInt32.read(from: &buf), 
                 hdr: FfiConverterBool.read(from: &buf), 
                 microphone: FfiConverterBool.read(from: &buf), 
-                highQuality: FfiConverterBool.read(from: &buf)
+                highQuality: FfiConverterBool.read(from: &buf), 
+                bitrateKbps: FfiConverterOptionUInt32.read(from: &buf)
         )
     }
 
@@ -1661,6 +1672,7 @@ public struct FfiConverterTypeEngineConfig: FfiConverterRustBuffer {
         FfiConverterBool.write(value.hdr, into: &buf)
         FfiConverterBool.write(value.microphone, into: &buf)
         FfiConverterBool.write(value.highQuality, into: &buf)
+        FfiConverterOptionUInt32.write(value.bitrateKbps, into: &buf)
     }
 }
 
@@ -1877,6 +1889,10 @@ public struct EngineRemoteConfig: Equatable, Hashable {
     public var hdr: Bool
     public var microphone: Bool
     public var highQuality: Bool
+    /**
+     * As in `EngineConfig`.
+     */
+    public var bitrateKbps: UInt32?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -1886,13 +1902,17 @@ public struct EngineRemoteConfig: Equatable, Hashable {
          */consoleId: String, 
         /**
          * 540 | 720 | 1080.
-         */height: UInt32, fps: UInt32, hdr: Bool, microphone: Bool, highQuality: Bool) {
+         */height: UInt32, fps: UInt32, hdr: Bool, microphone: Bool, highQuality: Bool, 
+        /**
+         * As in `EngineConfig`.
+         */bitrateKbps: UInt32? = nil) {
         self.consoleId = consoleId
         self.height = height
         self.fps = fps
         self.hdr = hdr
         self.microphone = microphone
         self.highQuality = highQuality
+        self.bitrateKbps = bitrateKbps
     }
 
     
@@ -1916,7 +1936,8 @@ public struct FfiConverterTypeEngineRemoteConfig: FfiConverterRustBuffer {
                 fps: FfiConverterUInt32.read(from: &buf), 
                 hdr: FfiConverterBool.read(from: &buf), 
                 microphone: FfiConverterBool.read(from: &buf), 
-                highQuality: FfiConverterBool.read(from: &buf)
+                highQuality: FfiConverterBool.read(from: &buf), 
+                bitrateKbps: FfiConverterOptionUInt32.read(from: &buf)
         )
     }
 
@@ -1927,6 +1948,7 @@ public struct FfiConverterTypeEngineRemoteConfig: FfiConverterRustBuffer {
         FfiConverterBool.write(value.hdr, into: &buf)
         FfiConverterBool.write(value.microphone, into: &buf)
         FfiConverterBool.write(value.highQuality, into: &buf)
+        FfiConverterOptionUInt32.write(value.bitrateKbps, into: &buf)
     }
 }
 
@@ -3585,6 +3607,30 @@ public func FfiConverterTypePsnStoreError_lift(_ buf: RustBuffer) throws -> PsnS
 #endif
 @Sendable public func FfiConverterTypePsnStoreError_lower(_ value: PsnStoreError) -> RustBuffer {
     return FfiConverterTypePsnStoreError.lower(value)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionUInt32: FfiConverterRustBuffer {
+    typealias SwiftType = UInt32?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt32.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt32.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
 }
 
 #if swift(>=5.8)

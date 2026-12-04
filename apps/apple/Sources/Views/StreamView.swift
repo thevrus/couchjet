@@ -11,6 +11,8 @@ struct StreamView: View {
     @AppStorage(SettingKey.quality) private var quality = StreamQuality.auto
     @AppStorage(SettingKey.hdr) private var hdr = true
     @AppStorage(SettingKey.frameRate) private var frameRate = 60
+    @AppStorage(SettingKey.bitrateManual) private var bitrateManual = false
+    @AppStorage(SettingKey.bitrateMbps) private var bitrateMbps = StreamBitrate.defaultMbps
     @AppStorage(SettingKey.sharpen) private var sharpen = false
     @AppStorage(SettingKey.upscale) private var upscale = false
     @AppStorage(SettingKey.generatedFrames) private var generatedFrames = false
@@ -833,6 +835,7 @@ struct StreamView: View {
             resolution: quality.resolution(max: maxRows) ?? fit, fps: frameRate,
             hdr: hdr && console.model == .ps5 && screenShowsHDR, microphone: microphone,
             highQuality: quality.highQuality,
+            bitrateKbps: StreamBitrate.kbps(manual: bitrateManual, mbps: bitrateMbps),
             videoLayer: video.address,
             soundMuted: soundMuted, soundVolume: Float(soundVolume), overInternet: overInternet)
     }

@@ -26,8 +26,22 @@ const LADDER: [Level; 3] =
 
 /// The next rung down: no taller and strictly less bitrate. 1440p and "Sharpest" 1080p (50 Mbps)
 /// both step to 1080p at 15 Mbps first, so the size only shrinks from there.
+///
+/// A manual bitrate can sit below the rung of its own size or between two rungs. Then the next
+/// size down is asked at the same share of its preset (5 Mbps at 1080p becomes 3.3 at 720p),
+/// never a preset above what the person chose, and never a skipped size or no step at all.
 pub(crate) fn lower(l: Level) -> Option<Level> {
-    LADDER.into_iter().find(|r| r.height <= l.height && r.kbps < l.kbps)
+    let by_preset = LADDER.into_iter().find(|r| r.height <= l.height && r.kbps < l.kbps);
+    let next_size = LADDER.into_iter().find(|r| r.height < l.height)?;
+    match by_preset {
+        Some(r) if r.height >= next_size.height => Some(r),
+        _ => {
+            // The preset of the size being left, which `l.kbps` is a share of.
+            let from = LADDER.into_iter().find(|r| r.height <= l.height)?;
+            let kbps = (u64::from(l.kbps) * u64::from(next_size.kbps) / u64::from(from.kbps)) as u32;
+            Some(Level { height: next_size.height, kbps: kbps.min(next_size.kbps) })
+        }
+    }
 }
 
 /// Wait before a new session after the last one ended: the console answers 403 "in use" for
@@ -95,6 +109,14 @@ mod tests {
         assert_eq!(lower(Level { height: 1080, kbps: 15_000 }), Some(Level { height: 720, kbps: 10_000 }));
         assert_eq!(lower(Level { height: 720, kbps: 10_000 }), Some(Level { height: 540, kbps: 6_000 }));
         assert_eq!(lower(Level { height: 540, kbps: 6_000 }), None);
+        // A manual bitrate below the presets still steps down, in size, scaled.
+        assert_eq!(lower(Level { height: 1080, kbps: 5_000 }), Some(Level { height: 720, kbps: 3_333 }));
+        assert_eq!(lower(Level { height: 1080, kbps: 8_000 }), Some(Level { height: 720, kbps: 5_333 }));
+        assert_eq!(lower(Level { height: 720, kbps: 4_000 }), Some(Level { height: 540, kbps: 2_400 }));
+        assert_eq!(lower(Level { height: 540, kbps: 3_000 }), None);
+        // Above the preset of its size, a manual value drops to the preset, not below it.
+        assert_eq!(lower(Level { height: 720, kbps: 20_000 }), Some(Level { height: 720, kbps: 10_000 }));
+        assert_eq!(lower(Level { height: 1080, kbps: 40_000 }), Some(Level { height: 1080, kbps: 15_000 }));
     }
 
     #[test]

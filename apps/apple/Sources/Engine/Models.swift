@@ -322,6 +322,21 @@ enum StreamQuality: String, CaseIterable {
     var highQuality: Bool { self == .sharp }
 }
 
+/// The manual Bitrate setting: Automatic leaves the bitrate to the Picture setting, Manual asks
+/// for a fixed one at the starting size (the engine still steps down on loss).
+enum StreamBitrate {
+    static let minMbps = 5
+    /// The most a person can ask for. A live run still has to show whether a PS5 accepts more.
+    static let maxMbps = 50
+    static let stepMbps = 5
+    static let defaultMbps = 15
+
+    /// The setting as the engine takes it, in kbps. `nil` is Automatic.
+    static func kbps(manual: Bool, mbps: Int) -> UInt32? {
+        manual ? UInt32(min(max(mbps, minMbps), maxMbps) * 1000) : nil
+    }
+}
+
 /// What the app asks the console for. Built from settings and the screen the stream window is on.
 struct StreamOptions: Sendable, Equatable {
     var resolution: Int = 1080
@@ -330,6 +345,9 @@ struct StreamOptions: Sendable, Equatable {
     var microphone = false
     /// More bitrate at 1080p; the engine applies it once the console settles the size.
     var highQuality = false
+    /// A bitrate asked for in kbps, over the one `highQuality` and the size would pick. `nil`:
+    /// Automatic, so `highQuality` and the size decide.
+    var bitrateKbps: UInt32?
     /// Address of the window's `CAMetalLayer` (`VideoLayer`), 0 for none.
     var videoLayer: UInt64 = 0
     /// Game sound from the first packet; changes later go through `setGameSound`.
