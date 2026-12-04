@@ -9,7 +9,7 @@ struct Toast: Equatable, Identifiable {
     /// A controller that just connected or went away; battery and other updates say nothing.
     static func padChange(old: [Controllers.Pad], new: [Controllers.Pad]) -> Toast? {
         let before = Set(old.map(\.id)), after = Set(new.map(\.id))
-        func name(_ pad: Controllers.Pad) -> String { pad.isDualSense ? "DualSense" : pad.name }
+        func name(_ pad: Controllers.Pad) -> String { pad.displayName }
         if let pad = new.first(where: { !before.contains($0.id) }) {
             return Toast(symbol: "gamecontroller.fill", text: "\(name(pad)) connected")
         }

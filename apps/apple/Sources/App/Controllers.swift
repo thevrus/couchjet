@@ -11,6 +11,8 @@ final class Controllers {
         var isDualSense: Bool
         /// Which button map it uses.
         var kind: ControllerKind
+        /// What Settings and toasts call it: the PlayStation pads by model, others by vendor name.
+        var displayName: String { isDualSense || kind == .dualShock ? kind.title : name }
         var battery: Float?
         var charging: Bool
     }
@@ -18,7 +20,8 @@ final class Controllers {
     private(set) var pads: [Pad] = []
 
     var dualSense: Pad? { pads.first(where: \.isDualSense) }
-    var primary: Pad? { dualSense ?? pads.first }
+    /// PlayStation pads first, the DualSense ahead of the DualShock 4.
+    var primary: Pad? { dualSense ?? pads.first(where: { $0.kind == .dualShock }) ?? pads.first }
 
     /// Set by the app; the PS button starts the quick-play target through it.
     weak var library: Library?
@@ -242,7 +245,7 @@ final class Controllers {
         installHomeButton(on: controller) { [weak pad] in if let pad { send(pad) } }
     }
 
-    /// The DualSense's gyro and accelerometer cost battery and Bluetooth bandwidth, so they run
+    /// The PlayStation pads' gyro and accelerometer cost battery and Bluetooth bandwidth, so they run
     /// only while a stream window is open.
     private func updateMotionSensors() {
         for c in GCController.controllers() {
@@ -309,7 +312,7 @@ final class Controllers {
         set(.r3, pad.rightThumbstickButton)
         set(.menu, pad.buttonMenu)
         set(.options, pad.buttonOptions)
-        set(.touchpad, (pad as? GCDualSenseGamepad)?.touchpadButton)
+        set(.touchpad, (pad as? GCDualSenseGamepad)?.touchpadButton ?? (pad as? GCDualShockGamepad)?.touchpadButton)
         if let xbox = pad as? GCXboxGamepad {
             set(.share, xbox.buttonShare)
             // Paddles are only reported on the controller's default profile (GCXboxGamepad.h).
@@ -352,6 +355,18 @@ final class Controllers {
         return state
     }
 
+    /// One finger on the touchpad. GameController reports it as -1...1 with +y up and exactly
+    /// 0,0 when no finger is down; the engine wants 0...1 from the top-left. The same for the
+    /// DualSense and the DualShock 4 on purpose: GameController already normalises each pad's
+    /// own surface (the DS4's 1920x942 grid is wider than the DualSense's 1920x1080), and the
+    /// engine scales 0...1 to the console's grid (`touch_max` in rp-ffi), so the full pad
+    /// surface maps to the full console touchpad. A DS4 swipe edge to edge is an edge to edge
+    /// swipe on the console, with no unit conversion here.
+    nonisolated static func touch(slot: Int, x: Float, y: Float) -> EngineTouch? {
+        guard x != 0 || y != 0 else { return nil }
+        return EngineTouch(slot: UInt8(slot), x: (x + 1) / 2, y: (1 - y) / 2)
+    }
+
     /// `pad`'s sticks, triggers, touchpad and motion, with `buttons` as the console's button bits.
     /// PS isn't read here: `composed` adds it once the home button's tap is known
     /// (`homeReleased`), or from Menu held on a pad whose home button the system keeps.
@@ -359,16 +374,15 @@ final class Controllers {
         let b = buttons
         func axis(_ v: Float) -> Int16 { Int16((max(-1, min(1, v)) * 32767).rounded()) }
         func trigger(_ v: Float) -> UInt8 { UInt8((max(0, min(1, v)) * 255).rounded()) }
-        // GameController reports the touchpad as -1...1 with +y up and exactly 0,0 when no finger
-        // is down; the engine wants 0...1 from the top-left.
         var touches: [EngineTouch] = []
-        if let ds = pad as? GCDualSenseGamepad {
-            for (slot, finger) in [ds.touchpadPrimary, ds.touchpadSecondary].enumerated() {
-                let x = finger.xAxis.value, y = finger.yAxis.value
-                if x != 0 || y != 0 {
-                    touches.append(EngineTouch(slot: UInt8(slot), x: (x + 1) / 2, y: (1 - y) / 2))
-                }
-            }
+        let fingers: [GCControllerDirectionPad]
+        switch pad {
+        case let ds as GCDualSenseGamepad: fingers = [ds.touchpadPrimary, ds.touchpadSecondary]
+        case let ds4 as GCDualShockGamepad: fingers = [ds4.touchpadPrimary, ds4.touchpadSecondary]
+        default: fingers = []
+        }
+        for (slot, finger) in fingers.enumerated() {
+            if let touch = touch(slot: slot, x: finger.xAxis.value, y: finger.yAxis.value) { touches.append(touch) }
         }
         // GameController's acceleration is gravity's direction (at rest -1 on the up axis); the
         // console wants the reaction (+1 up). Rotation follows the right-hand rule in both.
@@ -642,7 +656,8 @@ final class Controllers {
         // Only full gamepads can drive the console; a remote or a micro gamepad listed first
         // would otherwise block an Xbox pad behind it.
         let all = GCController.controllers().filter { $0.extendedGamepad != nil }
-        return all.first { $0.extendedGamepad is GCDualSenseGamepad } ?? all.first
+        return all.first { $0.extendedGamepad is GCDualSenseGamepad }
+            ?? all.first { $0.extendedGamepad is GCDualShockGamepad } ?? all.first
     }
 
     private func enabled(_ key: String) -> Bool {
