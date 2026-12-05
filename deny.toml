@@ -1,0 +1,7 @@
+# cargo-deny, run by CI as `cargo deny check advisories` (.github/workflows/ci.yml).
+# Only the advisories section is checked for now: RustSec vulnerabilities, unsound and unmaintained
+# crates (failing by default when a workspace crate depends on one directly), and yanked versions.
+
+[advisories]
+# The default only warns, and a yanked release (sha2 0.11.2) shipped unnoticed that way.
+yanked = "deny"

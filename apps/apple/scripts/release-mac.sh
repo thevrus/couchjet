@@ -30,12 +30,28 @@ check_update_key() {
     { echo "SUPublicEDKey is empty: this build could never receive updates"; exit 1; }
 }
 
+# No bundle in the app (the app, its widget, Sparkle's XPC services) may carry get-task-allow: it
+# lets any process of the same user attach and inject code into an app that holds the microphone.
+# Xcode adds it unless CODE_SIGN_INJECT_BASE_ENTITLEMENTS is NO (project.yml); the ad hoc zip is
+# never notarized, so nothing else would catch it. A signature that can't be read fails too.
+check_no_debug_entitlements() {
+  BUNDLES=$(find "$1" \( -name '*.app' -o -name '*.appex' -o -name '*.xpc' \) -type d)
+  for CODE in $BUNDLES; do
+    ENT=$(codesign -d --entitlements - --xml "$CODE" 2>/dev/null) ||
+      { echo "cannot read the signature of $CODE"; exit 1; }
+    case "$ENT" in
+      *get-task-allow*) echo "$CODE is signed with get-task-allow: a release must not be debuggable"; exit 1 ;;
+    esac
+  done
+}
+
 mkdir -p build dist
 
 if [ -z "$TEAM_ID" ]; then
   xcodebuild_app build
   APP=build/dd/Build/Products/Release/Couchjet.app
   check_update_key "$APP"
+  check_no_debug_entitlements "$APP"
   ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/Couchjet-$VERSION.zip"
   echo "dist/Couchjet-$VERSION.zip (ad hoc signed, not notarized)"
   exit 0
@@ -72,6 +88,10 @@ xcodebuild -exportArchive -archivePath build/Couchjet.xcarchive \
 APP=build/export/Couchjet.app
 check_update_key "$APP"
 codesign --verify --deep --strict "$APP"
+check_no_debug_entitlements "$APP"
+# Notarization rejects an app without the hardened runtime; fail here, before the upload.
+codesign -dv "$APP" 2>&1 | grep -q 'flags=.*runtime' ||
+  { echo "the signed app lacks the hardened runtime"; exit 1; }
 codesign -d --entitlements - "$APP" 2>/dev/null | grep -q audio-input ||
   { echo "the signed app lacks the audio-input entitlement: the microphone would be blocked"; exit 1; }
 

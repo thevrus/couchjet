@@ -30,13 +30,13 @@ trap 'rm -rf "$TMP"' EXIT
 cd "$ROOT"
 # `rustc --crate-type cdylib` leaves rp-ffi's own crate-type list alone.
 # shellcheck disable=SC2086
-CARGO_TARGET_DIR="$TARGET" cargo ndk -t arm64-v8a -P 30 -o "$TMP/jni" rustc -p rp-ffi --lib --crate-type cdylib $FLAG
+CARGO_TARGET_DIR="$TARGET" cargo ndk -t arm64-v8a -P 30 -o "$TMP/jni" rustc --locked -p rp-ffi --lib --crate-type cdylib $FLAG
 mkdir -p "$JNI"
 SO="$TMP/jni/arm64-v8a/librp_ffi.so"
 cmp -s "$SO" "$JNI/librp_ffi.so" || cp "$SO" "$JNI/librp_ffi.so"
 
 # Bindings are read from the built library, so they always match it.
-CARGO_TARGET_DIR="$HOST_TARGET" cargo run --quiet -p rp-ffi --features cli --bin uniffi-bindgen -- \
+CARGO_TARGET_DIR="$HOST_TARGET" cargo run --locked --quiet -p rp-ffi --features cli --bin uniffi-bindgen -- \
   generate --library "$TARGET/aarch64-linux-android/$PROFILE/librp_ffi.so" \
   --config "$ROOT/apps/android/uniffi.toml" --language kotlin --out-dir "$TMP/kt" --no-format
 KT="uniffi/rp_ffi/rp_ffi.kt"

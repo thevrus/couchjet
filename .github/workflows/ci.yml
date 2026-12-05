@@ -13,8 +13,6 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-env:
-  HOMEBREW_NO_AUTO_UPDATE: "1"
 jobs:
   test:
     runs-on: xcode-27
@@ -33,11 +31,53 @@ jobs:
         run: |
           cargo test --workspace --locked
           cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: XcodeGen (pinned by SHA-256, on the PATH of the next steps)
+        run: apps/apple/scripts/install-xcodegen.sh
       - name: App builds
         # The app's Rust build (for aarch64-apple-darwin) goes in target/ too, so it is cached.
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
-          brew install xcodegen
           (cd apps/apple && xcodegen generate)
           xcodebuild -project apps/apple/Couchjet.xcodeproj -scheme Couchjet -disableAutomaticPackageResolution build
+
+  # RustSec advisories and yanked crates in Cargo.lock (deny.toml). A separate job, so a new
+  # advisory shows as its own red check while the tests still run.
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: cargo-deny (pinned by SHA-256)
+        env:
+          VERSION: 0.20.2
+          SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          NAME="cargo-deny-$VERSION-x86_64-unknown-linux-musl"
+          curl -fsSL -o "$RUNNER_TEMP/deny.tgz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VERSION/$NAME.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/deny.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/deny.tgz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/$NAME/cargo-deny" --log-level warn check advisories
+
+  # The Android app (debug APK, unsigned by the release key) and its Kotlin unit tests. Release
+  # builds it only for a tag; this catches an Android break on the commit that makes it.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # uniffi-bindgen is built for this Linux host, and rp-ffi's audio (cpal) links ALSA there.
+      - name: ALSA headers
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - name: Android debug build and unit tests
+        run: |
+          test -n "${ANDROID_HOME:-}" || { echo "ANDROID_HOME is not set on this runner"; exit 1; }
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" >/dev/null
+          cargo install cargo-ndk --locked --version 4.1.2
+          # An empty PostHog key: a CI build never counts as an install.
+          (cd apps/android && ./gradlew --no-daemon assembleDebug testDebugUnitTest -Pcouchjet.posthogKey=)

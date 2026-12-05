@@ -45,8 +45,6 @@ permissions:
 concurrency:
   group: release-${{ github.ref_type == 'tag' && 'tag' || github.run_id }}
   cancel-in-progress: false
-env:
-  HOMEBREW_NO_AUTO_UPDATE: "1"
 jobs:
   version:
     runs-on: ubuntu-latest
@@ -121,9 +119,10 @@ jobs:
           # The list prints quoted paths; eval keeps paths with spaces whole.
           eval "security list-keychains -d user -s \"\$SIGNING_KEYCHAIN\" $(security list-keychains -d user | tr '\n' ' ')"
           printf '%s' "$ASC_P8" | base64 --decode > "$ASC_KEY_PATH"
+      - name: XcodeGen (pinned by SHA-256, on the PATH of the next steps)
+        run: apps/apple/scripts/install-xcodegen.sh
       - name: Mac app (notarized DMG with Developer ID, else ad hoc zip)
         run: |
-          brew install xcodegen
           (cd apps/apple && xcodegen generate)
           apps/apple/scripts/release-mac.sh
       - name: Appcast (signed with the EdDSA key) and the sideloading icon
@@ -168,9 +167,10 @@ jobs:
           persist-credentials: false
       - name: Use Xcode 27.2
         run: sudo xcode-select -s /Applications/Xcode_27.2.app
+      - name: XcodeGen (pinned by SHA-256, on the PATH of the next steps)
+        run: apps/apple/scripts/install-xcodegen.sh
       - name: iPad (unsigned IPA)
         run: |
-          brew install xcodegen
           (cd apps/apple && xcodegen generate)
           rustup target add aarch64-apple-ios
           xcodebuild -project apps/apple/Couchjet.xcodeproj -scheme CouchjetiOS -configuration Release \
@@ -218,7 +218,7 @@ jobs:
           PIN=$(tr -d ' \n' < apps/android/release-cert.sha256 2>/dev/null || true)
           test -n "$PIN" || { echo "apps/android/release-cert.sha256 is missing: pin the release key first"; exit 1; }
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" >/dev/null
-          cargo install cargo-ndk --locked
+          cargo install cargo-ndk --locked --version 4.1.2
           export COUCHJET_KEYSTORE="$RUNNER_TEMP/release.jks"
           trap 'rm -f "$COUCHJET_KEYSTORE"' EXIT
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$COUCHJET_KEYSTORE"

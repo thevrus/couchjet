@@ -110,6 +110,11 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual
         ENABLE_HARDENED_RUNTIME: NO
+      # Xcode injects get-task-allow (lets any same-user process attach) unless told not to.
+      # Only Developer ID exports strip it; the ad hoc release zip would keep it.
+      configs:
+        Release:
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
 
   # Unit tests for the Mac app, hosted by it (`xcodebuild test -scheme Couchjet`).
   CouchjetTests:
@@ -200,6 +205,10 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual
         ENABLE_HARDENED_RUNTIME: NO
+      # As the app: no get-task-allow in Release.
+      configs:
+        Release:
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
 
   CouchjetiOSWidget:
     type: app-extension
