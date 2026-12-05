@@ -40,7 +40,7 @@ for ARCH in ${ARCHS:-arm64}; do
     iphonesimulator/arm64) TRIPLE=aarch64-apple-ios-sim ;;
     *) echo "error: unsupported platform/arch ${PLATFORM_NAME:-macosx}/$ARCH" >&2; exit 1 ;;
   esac
-  cargo build --manifest-path "$ROOT/Cargo.toml" -p rp-ffi --lib $FLAG --target "$TRIPLE"
+  cargo build --locked --manifest-path "$ROOT/Cargo.toml" -p rp-ffi --lib $FLAG --target "$TRIPLE"
   LIBS="$LIBS $CARGO_TARGET_DIR/$TRIPLE/$PROFILE/librp_ffi.a"
 done
 # One universal (or single-arch) archive at a fixed path for the linker.
@@ -55,7 +55,7 @@ fi
 FIRST_LIB="$(echo $LIBS | cut -d' ' -f1)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p rp-ffi --features cli --bin uniffi-bindgen -- \
+cargo run --locked --quiet --manifest-path "$ROOT/Cargo.toml" -p rp-ffi --features cli --bin uniffi-bindgen -- \
   generate "$FIRST_LIB" --language swift --out-dir "$TMP"
 mkdir -p "$APP/Generated"
 for F in rp_ffi.swift rp_ffiFFI.h rp_ffiFFI.modulemap; do
