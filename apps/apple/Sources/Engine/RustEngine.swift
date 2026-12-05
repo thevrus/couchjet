@@ -4,6 +4,7 @@ import Network
 import os
 #if os(macOS)
 import AppKit
+import CoreAudio
 #else
 import UIKit
 #endif
@@ -554,6 +555,10 @@ final class MicCapture: @unchecked Sendable {
     /// Muted in the stream: capture is off until `resume`.
     private var paused = false
     private var observer: NSObjectProtocol?
+    #if os(macOS)
+    /// Restarts capture when the default input changes, since the device is pinned.
+    private var deviceListener: AudioObjectPropertyListenerBlock?
+    #endif
 
     init(stream: EngineStream) {
         self.stream = stream
@@ -585,6 +590,10 @@ final class MicCapture: @unchecked Sendable {
             stopped = true
             if let observer { NotificationCenter.default.removeObserver(observer) }
             observer = nil
+            #if os(macOS)
+            if let deviceListener { MicDevice.unwatchDefaults(deviceListener, queue: queue) }
+            deviceListener = nil
+            #endif
             stopNow()
         }
     }
@@ -605,6 +614,18 @@ final class MicCapture: @unchecked Sendable {
             }
         }
         let input = engine.inputNode
+        #if os(macOS)
+        if deviceListener == nil {
+            deviceListener = MicDevice.watchDefaults(queue: queue) { [weak self] in
+                guard let self else { return }
+                self.stopNow()
+                self.startNow()
+            }
+        }
+        if let unit = input.audioUnit, let device = MicDevice.capture() {
+            MicDevice.pin(unit, to: device)
+        }
+        #endif
         let source = input.outputFormat(forBus: 0)
         guard source.sampleRate > 0,
               let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false),
@@ -644,3 +665,90 @@ final class MicCapture: @unchecked Sendable {
         running = false
     }
 }
+
+#if os(macOS)
+/// Which microphone the Mac records from. A Bluetooth headset (AirPods included) whose own
+/// microphone opens leaves stereo playback for its call mode, and game sound drops to low-quality
+/// mono for the whole session. So when the system microphone is Bluetooth, record from the Mac's
+/// built-in microphone instead and the headset keeps playing in stereo. The output isn't checked:
+/// AirPods become the default input a moment before the default output, and opening their mic in
+/// that gap would already switch them. Macs without a built-in microphone keep the system one.
+enum MicDevice {
+    /// The device to record from: the built-in microphone in place of a Bluetooth one, else the
+    /// system's default input. nil when there is no input at all.
+    static func capture() -> AudioDeviceID? {
+        guard let input = defaultDevice(kAudioHardwarePropertyDefaultInputDevice) else { return nil }
+        guard isBluetooth(input), let builtIn = builtInMicrophone() else { return input }
+        return builtIn
+    }
+
+    /// Points the input unit at `device`. Skips the call when it already is: setting it changes
+    /// the engine's configuration, which restarts capture.
+    static func pin(_ unit: AudioUnit, to device: AudioDeviceID) {
+        var current = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        if AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                &current, &size) == noErr, current == device { return }
+        var id = device
+        let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                          &id, UInt32(MemoryLayout<AudioDeviceID>.size))
+        if status != noErr { streamLog.error("mic device \(device, privacy: .public): \(status, privacy: .public)") }
+    }
+
+    /// Calls `changed` on `queue` whenever the default input device changes.
+    static func watchDefaults(queue: DispatchQueue, _ changed: @escaping () -> Void) -> AudioObjectPropertyListenerBlock {
+        let block: AudioObjectPropertyListenerBlock = { _, _ in changed() }
+        var address = systemAddress(kAudioHardwarePropertyDefaultInputDevice)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
+        return block
+    }
+
+    /// Undoes `watchDefaults`; `queue` must be the one passed there.
+    static func unwatchDefaults(_ block: @escaping AudioObjectPropertyListenerBlock, queue: DispatchQueue) {
+        var address = systemAddress(kAudioHardwarePropertyDefaultInputDevice)
+        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
+    }
+
+    private static func systemAddress(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                                   mElement: kAudioObjectPropertyElementMain)
+    }
+
+    private static func defaultDevice(_ selector: AudioObjectPropertySelector) -> AudioDeviceID? {
+        var address = systemAddress(selector)
+        var id = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id)
+        return status == noErr && id != kAudioObjectUnknown ? id : nil
+    }
+
+    private static func transport(_ device: AudioDeviceID) -> UInt32 {
+        var address = systemAddress(kAudioDevicePropertyTransportType)
+        var value = UInt32(0)
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr ? value : 0
+    }
+
+    private static func isBluetooth(_ device: AudioDeviceID) -> Bool {
+        let t = transport(device)
+        return t == kAudioDeviceTransportTypeBluetooth || t == kAudioDeviceTransportTypeBluetoothLE
+    }
+
+    private static func hasInput(_ device: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeInput,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var size = UInt32(0)
+        return AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr && size > 0
+    }
+
+    private static func builtInMicrophone() -> AudioDeviceID? {
+        var address = systemAddress(kAudioHardwarePropertyDevices)
+        var size = UInt32(0)
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0 else { return nil }
+        var ids = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &ids) == noErr else { return nil }
+        return ids.first { transport($0) == kAudioDeviceTransportTypeBuiltIn && hasInput($0) }
+    }
+}
+#endif
