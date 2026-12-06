@@ -456,6 +456,12 @@ RustBuffer uniffi_rp_ffi_fn_func_probe_console(RustBuffer address, uint32_t time
 RustBuffer uniffi_rp_ffi_fn_func_sweep_consoles(RustBuffer subnets, uint32_t timeout_ms, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_CHECK_NETWORK
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_CHECK_NETWORK
+RustBuffer uniffi_rp_ffi_fn_func_check_network(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_CONSOLE_KEYS
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_CONSOLE_KEYS
 RustBuffer uniffi_rp_ffi_fn_func_console_keys(RustBuffer keys_dir, RustBuffer host_id, RustBuffer name, RustCallStatus *_Nonnull out_status
@@ -791,6 +797,12 @@ uint16_t uniffi_rp_ffi_checksum_func_probe_console(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_SWEEP_CONSOLES
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_SWEEP_CONSOLES
 uint16_t uniffi_rp_ffi_checksum_func_sweep_consoles(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_CHECK_NETWORK
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_CHECK_NETWORK
+uint16_t uniffi_rp_ffi_checksum_func_check_network(void
     
 );
 #endif

@@ -473,6 +473,7 @@ private struct AccountPage: View {
             } header: {
                 Text("Set up on this \(ThisDevice.name)")
             }
+            NetworkCheckSection()
         }
         .formStyle(.grouped)
         .sheet(isPresented: $isSigningIn) {
@@ -494,6 +495,50 @@ private struct AccountPage: View {
         library.afterSettings = action
         closeSettings()
         #endif
+    }
+}
+
+/// Asks two STUN servers how this network maps a connection (`checkNetwork`), and says in one
+/// sentence whether internet play should get through. Touches no console and no PSN.
+private struct NetworkCheckSection: View {
+    @State private var isChecking = false
+    @State private var result: String?
+
+    var body: some View {
+        Section {
+            Button(isChecking ? "Checking…" : "Check Network for Internet Play", action: check)
+                .disabled(isChecking)
+                .padTarget("checkNetwork", action: check)
+            if let result {
+                Text(result)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func check() {
+        guard !isChecking else { return }
+        isChecking = true
+        Task {
+            let found = await Task.detached { checkNetwork() }.value
+            result = Self.sentence(found)
+            isChecking = false
+        }
+    }
+
+    static func sentence(_ check: NetworkCheck) -> String {
+        if check.mapping == .blocked {
+            return "No answer came back. This network may block internet play, or it is offline."
+        }
+        if check.carrierNat {
+            return "Internet play may not connect here. This network shares one internet address with other customers, as mobile data often does."
+        }
+        switch check.mapping {
+        case .noNat, .endpointIndependent: return "Internet play should work from this network."
+        case .endpointDependent: return "Internet play may not connect here. This network's NAT changes the port for each connection."
+        case .unknown, .blocked: return "The check could not finish. Try again in a moment."
+        }
     }
 }
 

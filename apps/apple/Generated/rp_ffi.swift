@@ -2268,6 +2268,66 @@ public func FfiConverterTypeFoundConsole_lift(_ buf: RustBuffer) throws -> Found
 }
 
 
+public struct NetworkCheck: Equatable, Hashable {
+    public var mapping: NetworkMapping
+    /**
+     * Behind carrier-grade NAT as well (100.64.0.0/10), as on most mobile data.
+     */
+    public var carrierNat: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(mapping: NetworkMapping, 
+        /**
+         * Behind carrier-grade NAT as well (100.64.0.0/10), as on most mobile data.
+         */carrierNat: Bool) {
+        self.mapping = mapping
+        self.carrierNat = carrierNat
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NetworkCheck: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNetworkCheck: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NetworkCheck {
+        return
+            try NetworkCheck(
+                mapping: FfiConverterTypeNetworkMapping.read(from: &buf), 
+                carrierNat: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NetworkCheck, into buf: inout [UInt8]) {
+        FfiConverterTypeNetworkMapping.write(value.mapping, into: &buf)
+        FfiConverterBool.write(value.carrierNat, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNetworkCheck_lift(_ buf: RustBuffer) throws -> NetworkCheck {
+    return try FfiConverterTypeNetworkCheck.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeNetworkCheck_lower(_ value: NetworkCheck) -> RustBuffer {
+    return FfiConverterTypeNetworkCheck.lower(value)
+}
+
+
 /**
  * A console that was just paired. `mac` is lowercase hex without separators, the form the
  * console's discovery host-id uses.
@@ -3396,6 +3456,111 @@ public func FfiConverterTypeFfiError_lift(_ buf: RustBuffer) throws -> FfiError 
 }
 
 
+/**
+ * How this network maps UDP to the internet (RFC 5780 section 4.3).
+ */
+
+public enum NetworkMapping: Equatable, Hashable {
+    
+    /**
+     * This device has a public address of its own.
+     */
+    case noNat
+    /**
+     * The same public port for every destination: hole punching should work.
+     */
+    case endpointIndependent
+    /**
+     * A different public port per destination: internet play may fail.
+     */
+    case endpointDependent
+    /**
+     * Only one STUN server answered, so the check could not compare.
+     */
+    case unknown
+    /**
+     * No STUN server answered: UDP is blocked, or there is no internet.
+     */
+    case blocked
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension NetworkMapping: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNetworkMapping: FfiConverterRustBuffer {
+    typealias SwiftType = NetworkMapping
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NetworkMapping {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .noNat
+        
+        case 2: return .endpointIndependent
+        
+        case 3: return .endpointDependent
+        
+        case 4: return .unknown
+        
+        case 5: return .blocked
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: NetworkMapping, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .noNat:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .endpointIndependent:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .endpointDependent:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .blocked:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNetworkMapping_lift(_ buf: RustBuffer) throws -> NetworkMapping {
+    return try FfiConverterTypeNetworkMapping.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeNetworkMapping_lower(_ value: NetworkMapping) -> RustBuffer {
+    return FfiConverterTypeNetworkMapping.lower(value)
+}
+
+
+
 public 
 enum PairingError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 
@@ -4199,6 +4364,16 @@ public func sweepConsoles(subnets: [String], timeoutMs: UInt32)throws  -> [Found
 })
 }
 /**
+ * Asks two STUN servers from one socket how this network maps it. Never touches PSN or a console.
+ */
+public func checkNetwork() -> NetworkCheck  {
+    return try!  FfiConverterTypeNetworkCheck_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_check_network(uniffiCallStatus
+    )
+})
+}
+/**
  * The keys in `keys_dir` for a console found by discovery: the `.regist` file whose `mac` is
  * its `host_id`; else, only when either side has no MAC, the one whose `nickname` is `name`.
  * `None` when it isn't paired. Reads files; never touches the network.
@@ -4349,6 +4524,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_sweep_consoles() != 21303) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_check_network() != 41330) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_console_keys() != 20779) {

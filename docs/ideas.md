@@ -24,7 +24,7 @@
 ## Next
 | Idea | Notes |
 |---|---|
-| STUN client and NAT check for remote play away from home | Port spec in progress. Prerequisite for the holepunch flow in `docs/architecture.md` |
+| Internet play away from home: a test on a real device | STUN, PSN hole punching (`rp-psn::remote`) and the NAT check (`rp-psn::nat_check`, "Check network for internet play" in Settings) are built. Not yet tried on a device away from home or on mobile data |
 | Companion pairing: the device shows a 4-digit code, and PSN sign-in finishes on a phone or computer | Fits Apple TV, where typing a PSN login is painful. Could pair over Bonjour from an iPhone |
 | Input latency tuning | Check the send cadence in `rp-core` before changing it |
 | Haptics, gyro source selection, remappable buttons | DualSense features on other controllers |
@@ -64,14 +64,14 @@ Both paid clients cover iPhone and Windows, which raises the value of those two 
 | 11 | Fake console for tests | High | Medium | Record a real session (handshake, Takion, video) once and replay it from a local server, so the full flow runs without the PS5. Do this before the iPhone app and couch co-op so they can be tested without the console |
 | 12 | iPhone app | High | Medium | Layout work on the iPad target, plus touch controls for a small screen |
 | 13 | Couch co-op | High | Medium | On the roadmap under "Next". The newer paid client has it, and reviews of the older one ask for it |
-| 14 | STUN client and NAT check for internet play | High | Medium | Also in "Next", in progress |
+| 14 | STUN client and NAT check for internet play | High | Medium | Built: STUN, hole punching, and a NAT check in Settings that compares the mapped port from two STUN servers (RFC 5780 section 4.3). A test on a real device away from home is still open (see "Next") |
 | 15 | Sign-in by QR code | Medium | Low to medium | "Companion pairing" in "Next". The older paid client does it on TV and PC |
 | 16 | Per-game profiles | Medium | Low to medium | Remember remaps, picture mode and Smoother motion per title. Depends on how reliable the title shown for "playing" is |
 | 17 | Input latency tuning | Medium | Medium | Also in "Next" |
 | 19 | Type on a keyboard into PS5 text fields | Medium | Medium | The protocol's on-screen-keyboard channel, with paste and dictation. Needs testing on the console |
 | 20 | DualSense features on other controllers | Medium | Medium | Haptics and gyro source selection. Also in "Next" |
 | 21 | Launch a specific game | High | Medium to high | The newer paid client claims it. Would allow a widget per game. The protocol path is unknown; a short investigation could move this into the top ten |
-| 22 | Internet play behind carrier NAT and over IPv6 | Medium | High | The older paid client's manual lists both as unsupported |
+| 22 | Internet play behind carrier NAT and over IPv6 | Medium | High | The older paid client's manual lists both as unsupported. The NAT check (row 14) tells a person when they are behind carrier NAT |
 
 Added 2026-12-06 from user posts about switching apps and from the official pages and source of an open-source PC game streaming client and an open-source browser add-on for cloud gaming. Users judge a stream by one delay number and by whether a stutter is the app's fault or the network's, so only the two ideas that answer those made the cut. Colour-coded stats, picture sliders, a screenshot button and a quality lock were weighed and moved to Skip.
 

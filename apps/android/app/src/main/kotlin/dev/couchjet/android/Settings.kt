@@ -307,10 +307,44 @@ private fun AccountPage(onBack: () -> Unit) {
                 }
             }
         }
+        NetworkCheckSection()
     }
     if (signingIn) {
         // Pairing.accountVersion brings the page up to date, kept or not.
         SignInDialog(onSignedIn = { signingIn = false }, close = { signingIn = false })
+    }
+}
+
+/** What the network check found, in one sentence. The Mac's words. */
+internal fun networkNote(check: uniffi.rp_ffi.NetworkCheck): String = when {
+    check.mapping == uniffi.rp_ffi.NetworkMapping.BLOCKED ->
+        "No answer came back. This network may block internet play, or it is offline."
+    check.carrierNat ->
+        "Internet play may not connect here. This network shares one internet address with other customers, as mobile data often does."
+    check.mapping == uniffi.rp_ffi.NetworkMapping.ENDPOINT_DEPENDENT ->
+        "Internet play may not connect here. This network's NAT changes the port for each connection."
+    check.mapping == uniffi.rp_ffi.NetworkMapping.UNKNOWN -> "The check could not finish. Try again in a moment."
+    else -> "Internet play should work from this network."
+}
+
+/** Asks two STUN servers how this network maps a connection. Touches no console and no PSN. */
+@Composable
+private fun NetworkCheckSection() {
+    var checking by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    FormSection {
+        ActionRow(
+            "Check network for internet play", if (checking) "Checking…" else "Check",
+            noteBelow = true, note = note, usable = !checking,
+        ) {
+            checking = true
+            scope.launch {
+                val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { uniffi.rp_ffi.checkNetwork() }
+                note = networkNote(found)
+                checking = false
+            }
+        }
     }
 }
 

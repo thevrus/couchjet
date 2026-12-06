@@ -10,6 +10,7 @@ uniffi::setup_scaffolding!();
 
 mod crash;
 mod discovery;
+mod nat;
 mod orientation;
 mod pairing;
 mod remote;

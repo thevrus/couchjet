@@ -376,7 +376,7 @@ impl Drop for Remote {
     }
 }
 
-fn stun_query(socket: &UdpSocket, server: SocketAddr) -> Option<SocketAddrV4> {
+pub(crate) fn stun_query(socket: &UdpSocket, server: SocketAddr) -> Option<SocketAddrV4> {
     let transaction = random().ok()?;
     let mut buf = [0u8; 1500];
     for _ in 0..2 {
