@@ -23,7 +23,7 @@ We tested on one PS5 Pro, over home Wi-Fi, on a Mac. The Mac app streams, wakes 
 | Android phone | One live stream worked; most of the app is unchecked on a phone |
 | Android TV | Built, no test on a TV |
 | Windows | Plans only. Nobody on the team has a Windows PC on the console's network |
-| Rumble, adaptive triggers, microphone | Need a person holding a controller; not yet confirmed |
+| Rumble, adaptive triggers, [microphone](/guides/ps5-remote-play-mic-airpods) | Need a person holding a controller, not yet confirmed |
 | Playing over the internet (not home Wi-Fi) | Written, never run live |
 | Keyboard and mouse in a real game | Not yet confirmed |
 | Picture in Picture on iPad | Not yet run on a device |

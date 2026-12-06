@@ -50,6 +50,7 @@ Rumble, adaptive triggers and the touchpad need a person holding the pad; we hav
 
 - [Wake a PS5 from rest mode](/guides/ps5-remote-play-wake-from-rest-mode)
 - [Remote Play lag checklist](/guides/ps5-remote-play-lag-checklist)
+- [Voice chat and AirPods over Remote Play](/guides/ps5-remote-play-mic-airpods)
 
 ## Sources
 

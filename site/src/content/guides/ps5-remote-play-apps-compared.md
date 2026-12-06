@@ -114,7 +114,7 @@ The features we're proudest of, all free:
 - **One press to play.** Couchjet finds your console, wakes it from rest mode and drops you into the game. Or start from Siri or the new Play widget ("Play Living Room with Couchjet").
 - **It tells you what's wrong.** A connection check before every game gives a plain verdict ("Excellent connection, connected by cable") and a fix when something's off. It warns you when a VPN or weak Wi-Fi is slowing the stream. A see-through menu shows live frame rate, delay, data rate and frame timing.
 - **It keeps going.** On a weak network it drops quality instead of freezing, reconnects a dropped link on its own, and keeps game sound in sync with the picture through long sessions.
-- **Your microphone** for party and game chat on Mac and iPad, with a mute switch.
+- **Your microphone** for party and game chat on Mac and iPad, with a mute switch. See [voice chat and AirPods](/guides/ps5-remote-play-mic-airpods).
 
 The 4.2 to 4.8 ms figure is one slice of the delay. The full trip from controller to screen is longer. We haven't measured Couchjet against any other app yet, so we don't claim it's faster.
 

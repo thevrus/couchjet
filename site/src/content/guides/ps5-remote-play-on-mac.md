@@ -42,6 +42,7 @@ Couchjet is tested against one PS5. PS4 support is built but untested. We have n
 ## Related
 
 - [Remote Play apps for Mac compared](/guides/ps5-remote-play-apps-compared)
+- [Voice chat and AirPods over Remote Play](/guides/ps5-remote-play-mic-airpods)
 
 ## Sources
 
