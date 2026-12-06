@@ -68,22 +68,17 @@ Both paid clients cover iPhone and Windows, which raises the value of those two 
 | 15 | Sign-in by QR code | Medium | Low to medium | "Companion pairing" in "Next". The older paid client does it on TV and PC |
 | 16 | Per-game profiles | Medium | Low to medium | Remember remaps, picture mode and Smoother motion per title. Depends on how reliable the title shown for "playing" is |
 | 17 | Input latency tuning | Medium | Medium | Also in "Next" |
-| 18 | Save the last 30 s as a clip | Medium | Medium | Ring buffer of the H.265 stream, written to MP4 without re-encoding. Audio sync is the hard part |
 | 19 | Type on a keyboard into PS5 text fields | Medium | Medium | The protocol's on-screen-keyboard channel, with paste and dictation. Needs testing on the console |
 | 20 | DualSense features on other controllers | Medium | Medium | Haptics and gyro source selection. Also in "Next" |
 | 21 | Launch a specific game | High | Medium to high | The newer paid client claims it. Would allow a widget per game. The protocol path is unknown; a short investigation could move this into the top ten |
 | 22 | Internet play behind carrier NAT and over IPv6 | Medium | High | The older paid client's manual lists both as unsupported |
 
-Added 2026-12-06 from user posts about switching apps and from the official pages and source of an open-source PC game streaming client and an open-source browser add-on for cloud gaming. Users judge a stream by one delay number and by whether a stutter is the app's fault or the network's, so items 23 to 25 come first.
+Added 2026-12-06 from user posts about switching apps and from the official pages and source of an open-source PC game streaming client and an open-source browser add-on for cloud gaming. Users judge a stream by one delay number and by whether a stutter is the app's fault or the network's, so only the two ideas that answer those made the cut. Colour-coded stats, picture sliders, a screenshot button and a quality lock were weighed and moved to Skip.
 
 | # | Idea | Value | Effort | Notes |
 |---|---|---|---|---|
 | 23 | Session summary when the stream ends | High | Low | Average delay, frames dropped and the likely cause. The PC streaming client shows a latency message after each stream |
-| 24 | Split dropped frames in the overlay | High | Low to medium | Lost on the network, late (jitter) or dropped at the display, plus delay variance. The PC streaming client shows all three. Answers "is it the app or my Wi-Fi?" |
-| 25 | Colour-coded stats | Medium | Low | Green, yellow, red per number, as the browser add-on does for ping, fps, decode time, bitrate and losses |
-| 26 | Brightness, contrast and saturation | Medium | Low | Next to the existing sharpen switch. The browser add-on has all three |
-| 27 | Screenshot button | Medium | Low | Optionally with picture filters applied |
-| 28 | Lock quality | Low | Low | Never lower resolution on a weak link, for players who prefer a stutter to a soft picture. The browser add-on calls it "Prevent resolution drops" |
+| 24 | Split dropped frames in the overlay | High | Low to medium | Lost on the network, late (jitter) or dropped at the display, plus delay variance. The PC streaming client shows all three. Answers "is it the app or my Wi-Fi?" Grade each number in the colours the status line already uses |
 
 ## Skip
 | Idea | Why |
@@ -93,6 +88,10 @@ Added 2026-12-06 from user posts about switching apps and from the official page
 | Trophies | A product extra, not protocol |
 | PS Plus cloud streaming | A different protocol with more legal exposure, and very high effort |
 | Friends, invites and party chat | Needs PSN's social APIs. High effort for a client whose job is the stream |
+| Save the last 30 s as a clip, screenshot button | The console's Create button already saves screenshots and recent gameplay at full quality, and the OS can capture the window |
+| Brightness, contrast and saturation sliders | The game, the console and the screen each have these already. A filter pass also risks the direct-to-display path |
+| Colour-coded stats as a separate item | The status line already grades the delay. Folded into #24 |
+| Lock quality (never lower resolution) | Few would choose a frozen picture over a soft one, and dropping quality instead of freezing is a feature we advertise |
 | Vision Pro app | Small audience, a new input model, and both paid clients are already there |
 | Frame generation from 60 to 120 fps | Adds delay to games that are already smooth |
 | Spatial audio | The console sends stereo; spatialising it adds nothing real |
