@@ -51,6 +51,8 @@ These are built and pass automated checks, but nobody has tried them by hand yet
   in the simulator.
 - **Android:** Smoother motion, stream stats, a DualSense controller, even pacing on 90 and
   120 Hz screens.
+- **Session summary** on every app: how the last game went (delay, dropped frames, the likely cause)
+  on the end screen and the console's page.
 - **Diagnostics report** (Settings › Help) on every app, and the last crash it now includes.
 - **Android TV:** installing and playing on a real TV or SHIELD.
 - **PS4:** everything. Only a PS5 has been tested.

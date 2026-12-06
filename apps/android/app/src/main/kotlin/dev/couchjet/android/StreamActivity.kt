@@ -185,6 +185,8 @@ class StreamActivity : ComponentActivity() {
 
     /** The engine's connection verdict for this stream; null until it lands, and again from a reconnect on. */
     private var netCheck by mutableStateOf<NetVerdict?>(null)
+    /** This game so far, summed up for the end screen and Home (SessionSummary.kt). */
+    private var game = SessionSummary()
     private var route by mutableStateOf<PlayRoute?>(null)
     /** What the console sends, as words; null until it has said. */
     private var pictureNow by mutableStateOf<String?>(null)
@@ -655,6 +657,7 @@ class StreamActivity : ComponentActivity() {
     private fun startStream(holder: SurfaceHolder, address: String, hostId: String?, name: String, keysDir: String) {
         stopStream()
         stats = StreamStats()
+        game = SessionSummary()
         val remote = internetId
         // Over the internet needs no keys of this device's: the console hands them out in the session.
         val keys = if (remote != null) null else consoleKeys(keysDir, hostId, name)
@@ -788,6 +791,7 @@ class StreamActivity : ComponentActivity() {
         val s = stream ?: return
         stream = null
         Live.ended(liveOwner)
+        LastGames.remember(consoleId, game)
         pad.reset()
         rumble(0f, 0f)
         s.stop()
@@ -796,6 +800,7 @@ class StreamActivity : ComponentActivity() {
     }
 
     private fun handle(event: EngineEvent) {
+        game.on(event, streaming = phase is Phase.Streaming, changingPicture = switchingTo != null)
         when (event) {
             EngineEvent.Waking -> phase = Phase.Connecting(waking = true, resting = resting)
             // After Waking, Connecting means the console is up: the screen stops saying "Waking up…".
@@ -995,7 +1000,8 @@ class StreamActivity : ComponentActivity() {
                         mood = Mood.Offline,
                         key = consoleId,
                         title = f.title,
-                        message = f.message,
+                        // A game that ran says how it went: the delay, the drops and the likely cause.
+                        message = if (game.isWorthShowing) listOfNotNull(f.message, game.line, game.cause).joinToString("\n") else f.message,
                         primary = if (f.canRetry) "Try Again" to { retry() } else "Close" to { finish() },
                         secondary = if (f.canRetry) "Close" to { finish() } else null,
                     )

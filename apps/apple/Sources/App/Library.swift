@@ -51,6 +51,9 @@ final class Library {
     /// launches, where a different network would make it wrong.
     private(set) var verdicts: [Console.ID: NetCheck] = [:]
     func remember(_ check: NetCheck, for id: Console.ID) { verdicts[id] = check }
+    /// Each console's last game in this run of the app, summed up for its page.
+    private(set) var lastGames: [Console.ID: SessionSummary] = [:]
+    func remember(_ game: SessionSummary, for id: Console.ID) { lastGames[id] = game }
     /// The console a stream was last started on (not the one merely highlighted in the list); the
     /// widget's Play button plays it when no name is set. Kept in the app's own defaults.
     private(set) var lastPlayedID: Console.ID? {
@@ -369,6 +372,10 @@ final class Library {
             guard let check = verdicts.removeValue(forKey: gone.id) else { continue }
             if let now = consoles.first(where: { KnownConsoles.same($0, gone) }) { verdicts[now.id] = check }
         }
+        for gone in before where console(gone.id) == nil {
+            guard let game = lastGames.removeValue(forKey: gone.id) else { continue }
+            if let now = consoles.first(where: { KnownConsoles.same($0, gone) }) { lastGames[now.id] = game }
+        }
         if let old, console(old.id) == nil {
             // Also a console known from the account that has now answered here, under its own id.
             selection = (consoles.first { KnownConsoles.same($0, old) }
@@ -569,6 +576,7 @@ final class Library {
         withAnimation(.smooth) { consoles.removeAll { $0.id == id } }
         lastFrames.remove(for: id)
         verdicts[id] = nil
+        lastGames[id] = nil
         if selection == id { selection = consoles.first?.id }
         if lastPlayedID == id { lastPlayedID = nil }
     }
@@ -612,6 +620,10 @@ final class StreamSession {
     private(set) var phase: Phase = .connecting
     private(set) var stats = StreamStats()
     private(set) var netCheck: NetCheck?
+    /// This game so far, added up from the stats; saved to the library when it ends.
+    private(set) var summary = SessionSummary()
+    /// A Picture change is restarting the stream: its reconnect is no dropped link.
+    private var changingPicture = false
     private(set) var format: VideoFormat?
     /// Over the internet, what comes before connecting: asking PlayStation Network for the
     /// console, then finding a way to it.
@@ -643,6 +655,8 @@ final class StreamSession {
         micMuted = false
         stats = StreamStats()
         netCheck = nil
+        summary = SessionSummary()
+        changingPicture = false
         format = nil
         passcode = nil
         reaching = nil
@@ -719,7 +733,10 @@ final class StreamSession {
     /// A new Picture or HDR setting for the running stream; the session carries on through it.
     func changePicture(_ options: StreamOptions, console: Console.ID, library: Library) async -> Bool {
         guard phase == .streaming else { return false }
-        return await library.engine.changePicture(console, options)
+        changingPicture = true
+        let changed = await library.engine.changePicture(console, options)
+        if !changed { changingPicture = false }
+        return changed
     }
 
     /// Ends the session here, before its window closes (the passcode sheet's Cancel).
@@ -773,6 +790,7 @@ final class StreamSession {
                 case .streaming:
                     watchdog?.cancel()
                     passcode = nil
+                    changingPicture = false
                     phase = .streaming
                     if frameSaver == nil { frameSaver = saveFrames(console.id, library: library) }
                 case .reconnecting:
@@ -780,6 +798,7 @@ final class StreamSession {
                     if phase != .reconnecting {
                         // The engine measures once per stream; an old verdict would mislead.
                         netCheck = nil
+                        summary.restarted(linkDropped: phase == .streaming && !changingPicture)
                         phase = .reconnecting
                         startWatchdog(console.name)
                     }
@@ -788,9 +807,12 @@ final class StreamSession {
                     // and reports the end, so the reconnect backstop must not cut the person off.
                     watchdog?.cancel()
                     passcode = .asking(wrong: wrong)
-                case .stats(let s): stats = s
+                case .stats(let s):
+                    stats = s
+                    if phase == .streaming { summary.add(s) }
                 case .netCheck(let c):
                     netCheck = c
+                    summary.measured(c)
                     library.remember(c, for: console.id)
                 case .format(let f): format = f
                 case .rumble, .triggers: onFeedback?(event)
@@ -809,6 +831,7 @@ final class StreamSession {
                 phase = .failed(title: wasPlaying ? "Connection lost" : "Couldn’t connect", message: error.localizedDescription)
             }
         }
+        if summary.isWorthShowing { library.remember(summary, for: console.id) }
         // However it ended (Stop, Turn Off, the console, the link): the engine keeps the last
         // picture past the end of the stream.
         if let frameSaver {

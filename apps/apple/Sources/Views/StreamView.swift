@@ -547,8 +547,10 @@ struct StreamView: View {
         let primary = session.needsSignIn
             ? ScreenAction(title: "Sign In…", shortcut: .defaultAction) { signingIn = true }
             : ScreenAction(title: retryTitle, shortcut: .defaultAction) { attempt += 1 }
+        // A game that ran says how it went: the delay, the drops and the likely cause.
+        let game = session.summary.isWorthShowing ? session.summary : nil
         return MessageScreen(
-            title: title, message: message, primary: primary,
+            title: title, message: ([message, game?.line, game?.cause].compactMap { $0 }).joined(separator: "\n"), primary: primary,
             secondary: ScreenAction(title: "Close", shortcut: .cancelAction) { dismiss() },
             note: session.needsSignIn ? nil : VPN.notice(vpnOn: VPN.shared.isOn, situation: .connectFailed))
             .padFocusScope(.sheet) { dismiss() }

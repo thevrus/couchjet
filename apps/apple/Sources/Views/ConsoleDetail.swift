@@ -353,6 +353,15 @@ private struct ConnectionSection: View {
                 if !checking, let explanation = explanation(fix: fix) {
                     Text(explanation).foregroundStyle(.secondary)
                 }
+                if let game = library.lastGames[console.id] {
+                    Text("Last game: \(game.line)")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    // The verdict's fix is already the line above.
+                    if let cause = game.cause, cause != fix {
+                        Text(cause).foregroundStyle(.secondary)
+                    }
+                }
             }
             .accessibilityElement(children: .combine)
             #if os(macOS)

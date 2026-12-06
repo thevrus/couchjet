@@ -110,6 +110,41 @@ struct StreamSessionTests {
         h.engine.end()
     }
 
+    /// Stats count only while the picture is up; the game lands on the console's page when it ends.
+    @Test func theGameIsSummedWhileStreamingAndKeptForTheConsolePage() async {
+        let h = await Harness()
+        let second = StreamStats(rttMs: 20, fps: 60)
+        await h.send(.connecting)
+        await h.send(.stats(second))
+        await h.send(.streaming)
+        await h.send(.netCheck(busy))
+        for _ in 0..<SessionSummary.minimumSeconds { await h.send(.stats(second)) }
+        await h.send(.reconnecting)
+        await h.send(.stats(second))
+        #expect(h.session.summary.reconnects == 1)
+        #expect(h.library.lastGames[h.console.id] == nil)
+
+        h.engine.end()
+        await until { h.session.phase == .ended }
+        let game = h.library.lastGames[h.console.id]
+        #expect(game?.line == "10 s · 20 ms average delay · no frames dropped · 1 reconnect")
+        #expect(game?.cause == busy.advice)
+    }
+
+    /// A Picture change reports as reconnecting: the summary must not count it as a dropped link.
+    @Test func aPictureChangeIsNotCountedAsAReconnect() async {
+        let h = await Harness()
+        await h.send(.connecting)
+        await h.send(.streaming)
+        #expect(await h.session.changePicture(StreamOptions(resolution: 720), console: h.console.id, library: h.library))
+        await h.send(.reconnecting)
+        await h.send(.streaming)
+        #expect(h.session.summary.reconnects == 0)
+        await h.send(.reconnecting)
+        #expect(h.session.summary.reconnects == 1)
+        h.engine.end()
+    }
+
     /// The passcode sheet follows the console: asked, checking once sent, gone when the picture comes.
     @Test func thePasscodePromptReachesTheEngineAndClosesWhenThePictureArrives() async {
         let h = await Harness()

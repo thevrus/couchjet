@@ -77,7 +77,7 @@ Added 2026-12-06 from user posts about switching apps and from the official page
 
 | # | Idea | Value | Effort | Notes |
 |---|---|---|---|---|
-| 23 | Session summary when the stream ends | High | Low | Average delay, frames dropped and the likely cause. The PC streaming client shows a latency message after each stream |
+| 23 | Session summary when the stream ends | High | Low | Built in the Mac, iPad and Android apps, not yet tried by hand: play time, average delay, frames dropped, reconnects and the likely cause, on the end screen and as "Last game" on the console's page. The cause comes from the engine's connection check, else from loss or drops. The PC streaming client shows a latency message after each stream |
 | 24 | Split dropped frames in the overlay | High | Low to medium | Lost on the network, late (jitter) or dropped at the display, plus delay variance. The PC streaming client shows all three. Answers "is it the app or my Wi-Fi?" Grade each number in the colours the status line already uses |
 | 25 | HDR highlight brightness | Medium | Medium | Users of a paid client report HDR highlights too bright on phones and tablets. A peak-brightness choice in the HDR tone mapping (`rp-media`), not a general picture slider (see Skip). Waits for an `rp-media` owner and a person to judge the picture |
 
