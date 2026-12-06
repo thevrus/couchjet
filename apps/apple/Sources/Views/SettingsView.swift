@@ -26,6 +26,8 @@ enum SettingKey {
     /// How the 16:9 picture meets a screen of another shape (`PictureFit`).
     static let pictureFit = "picture.fit"
     static let haptics = "controls.haptics"
+    /// How hard the controller shakes while Vibration is on (`VibrationStrength`).
+    static let vibrationStrength = "controls.haptics.strength"
     static let adaptiveTriggers = "controls.adaptiveTriggers"
     static let microphone = "controls.microphone"
     /// Game sound on this Mac.
@@ -691,6 +693,7 @@ private struct PicturePage: View {
 
 private struct ControllerPage: View {
     @AppStorage(SettingKey.haptics) private var haptics = true
+    @AppStorage(SettingKey.vibrationStrength) private var strength = VibrationStrength.strong
     @AppStorage(SettingKey.adaptiveTriggers) private var adaptiveTriggers = true
     #if os(iOS)
     @AppStorage(SettingKey.touchControls) private var touchControls = true
@@ -710,6 +713,15 @@ private struct ControllerPage: View {
                         Text("Feel hits, engines and footsteps in your hands.")
                     }
                     .padToggle("haptics", $haptics)
+                    if haptics {
+                        Picker(selection: $strength) {
+                            ForEach(VibrationStrength.allCases) { Text($0.title).tag($0) }
+                        } label: {
+                            Text("Strength")
+                            Text("How hard the controller shakes.")
+                        }
+                        .padChoice("hapticsStrength", $strength, in: VibrationStrength.allCases)
+                    }
                     if controllers.dualSense != nil {
                         Toggle(isOn: $adaptiveTriggers) {
                             Text("Triggers that push back")
@@ -783,6 +795,13 @@ private struct ButtonsPage: View {
             #endif
             if !kind.buttons.isEmpty {
                 Section {
+                    if kind == .xbox || kind == .other {
+                        Toggle(isOn: nintendoLayout) {
+                            Text("Nintendo layout")
+                            Text("Swaps A with B and X with Y, for controllers with A on the right.")
+                        }
+                        .padToggle("buttons.nintendo", nintendoLayout)
+                    }
                     ForEach(kind.buttons.filter { !PadButton.paddles.contains($0) }, id: \.self) { button in
                         ButtonRow(controllers: controllers, kind: kind, source: .pad(button))
                     }
@@ -804,6 +823,17 @@ private struct ButtonsPage: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var nintendoLayout: Binding<Bool> {
+        Binding {
+            controllers.buttonMap(for: kind).isNintendoSwapped
+        } set: { on in
+            let map = controllers.buttonMap(for: kind).nintendoSwapped(on)
+            for button in ButtonMap.nintendoPairs.keys {
+                controllers.remap(.pad(button), to: map[.pad(button)], on: kind)
+            }
+        }
     }
 
     private func reset() { controllers.resetButtons(on: kind) }

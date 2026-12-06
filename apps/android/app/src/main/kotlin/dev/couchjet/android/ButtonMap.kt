@@ -94,6 +94,13 @@ class ButtonMap private constructor(private val changes: Map<PadButton, PSButton
 
     val isStandard: Boolean get() = changes.isEmpty()
 
+    /** True when A, B, X and Y send Circle, Cross, Triangle and Square: A on the right, as on Nintendo pads. */
+    val isNintendoSwapped: Boolean get() = NINTENDO.all { (button, target) -> this[button] == target }
+
+    /** This map with the Nintendo swap on or off (the four buttons back to standard). Other remaps stay. */
+    fun nintendoSwapped(on: Boolean): ButtonMap =
+        NINTENDO.entries.fold(this) { map, (button, target) -> map.with(button, if (on) target else PSButton.standard(button)) }
+
     /** What the physical [held] bits send. Bits that aren't a [PadButton] (PS) pass through. */
     fun apply(held: UInt): Mapped {
         if (isStandard) return Mapped(held)
@@ -131,6 +138,13 @@ class ButtonMap private constructor(private val changes: Map<PadButton, PSButton
 
     companion object {
         const val PREFIX = "controls.buttons."
+
+        private val NINTENDO = mapOf(
+            PadButton.A to PSButton.Circle,
+            PadButton.B to PSButton.Cross,
+            PadButton.X to PSButton.Triangle,
+            PadButton.Y to PSButton.Square,
+        )
 
         val Standard = ButtonMap(emptyMap())
 

@@ -2,6 +2,30 @@ import CoreHaptics
 import GameController
 import SwiftUI
 
+/// How hard the controller shakes: the game's rumble is scaled by this before it drives the motors.
+enum VibrationStrength: String, CaseIterable, Identifiable, Sendable {
+    case light, medium, strong
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .light: "Light"
+        case .medium: "Medium"
+        case .strong: "Strong"
+        }
+    }
+    var scale: Float {
+        switch self {
+        case .light: 0.4
+        case .medium: 0.7
+        case .strong: 1
+        }
+    }
+    /// The saved choice, Strong when none (so nobody feels a change).
+    static var saved: VibrationStrength {
+        UserDefaults.standard.string(forKey: SettingKey.vibrationStrength).flatMap(Self.init) ?? .strong
+    }
+}
+
 /// Live view of game controllers connected to this Mac (GameController framework).
 @Observable @MainActor
 final class Controllers {
@@ -1162,7 +1186,9 @@ final class Controllers {
         parameters: [CHHapticEventParameter(parameterID: .hapticIntensity, value: 1)],
         relativeTime: 0, duration: 30)], parameters: [])
 
-    private func setRumble(low: Float, high: Float) {
+    private func setRumble(low rawLow: Float, high rawHigh: Float) {
+        let scale = VibrationStrength.saved.scale
+        let low = rawLow * scale, high = rawHigh * scale
         guard low > 0 || high > 0 else { return stopRumble() }
         guard let pad = feedbackPad, let pattern = Self.rumblePattern else { return }
         guard ensureMotors(for: pad) else { return }

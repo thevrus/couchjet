@@ -408,3 +408,42 @@ struct DualShockTests {
         #expect((edge.x, edge.y) == (0.75, 0.5))
     }
 }
+
+struct NintendoLayoutTests {
+    @Test func swapOnReadsOnAndSendsTheSwappedButtons() {
+        let map = ButtonMap.standard.nintendoSwapped(true)
+        #expect(map.isNintendoSwapped)
+        #expect(map[.pad(.a)] == .circle)
+        #expect(map[.pad(.b)] == .cross)
+        #expect(map[.pad(.x)] == .triangle)
+        #expect(map[.pad(.y)] == .square)
+    }
+
+    @Test func swapOffRestoresStandard() {
+        let map = ButtonMap.standard.nintendoSwapped(true).nintendoSwapped(false)
+        #expect(!map.isNintendoSwapped)
+        #expect(map.isStandard)
+    }
+
+    @Test func partialRemapReadsOff() {
+        var map = ButtonMap.standard.nintendoSwapped(true)
+        map[.pad(.y)] = .off
+        #expect(!map.isNintendoSwapped)
+    }
+
+    @Test func swapKeepsOtherRemaps() {
+        var map = ButtonMap.standard
+        map[.pad(.l1)] = .r1
+        let on = map.nintendoSwapped(true)
+        #expect(on[.pad(.l1)] == .r1)
+        let off = on.nintendoSwapped(false)
+        #expect(off[.pad(.l1)] == .r1)
+        #expect(off == map)
+    }
+
+    @Test func strengthScalesAndDefaultsToStrong() {
+        #expect(VibrationStrength.light.scale == 0.4)
+        #expect(VibrationStrength.medium.scale == 0.7)
+        #expect(VibrationStrength.strong.scale == 1)
+    }
+}

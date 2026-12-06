@@ -227,6 +227,7 @@ class StreamActivity : ComponentActivity() {
 
     /** The Vibration setting, read when a stream starts. */
     private var rumbleOn = true
+    private var rumbleStrength = VibrationStrength.Strong
 
     /** The On-screen controls setting, read when the screen opens. */
     private var touchOn = true
@@ -685,6 +686,7 @@ class StreamActivity : ComponentActivity() {
         turnOffNotice = null
         heldNotice = null
         rumbleOn = settings.haptics
+        rumbleStrength = settings.vibrationStrength
         gamepads.setMap(settings.buttonMap)
         NativeWindow.smootherMotion(settings.smootherMotion)
         // The same picture and sound as on the LAN; only how the console is found differs.
@@ -868,8 +870,8 @@ class StreamActivity : ComponentActivity() {
     /** Runs the controller's motors at these levels, 0..1, until the next call. */
     private fun rumble(requestedLow: Float, requestedHigh: Float) {
         // Vibration off in Settings: the motors stay still.
-        val low = if (rumbleOn) requestedLow else 0f
-        val high = if (rumbleOn) requestedHigh else 0f
+        val low = if (rumbleOn) rumbleStrength.apply(requestedLow) else 0f
+        val high = if (rumbleOn) rumbleStrength.apply(requestedHigh) else 0f
         val target = rumbleDevice
         rumbling?.takeIf { it != target }?.let { motors(it, 0f, 0f) }
         rumbling = null

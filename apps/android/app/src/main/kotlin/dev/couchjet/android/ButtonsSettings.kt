@@ -37,11 +37,17 @@ fun ButtonsContent(onBack: () -> Unit) {
             modifier = Modifier.padding(start = GroupInset + RowPad, end = GroupInset + RowPad, top = 4.dp),
         )
         FormSection {
+            ToggleRow(
+                "Nintendo layout", map.isNintendoSwapped, Modifier.focusRequester(first),
+                note = "Swaps A with B and X with Y, for controllers with A on the right.",
+            ) { commit(map.nintendoSwapped(it)) }
+        }
+        FormSection {
             PadButton.entries.forEachIndexed { i, button ->
                 val target = map[button]
                 PickerRow(
                     button.title, PSButton.entries, target, { it.title },
-                    if (i == 0) Modifier.focusRequester(first) else Modifier,
+                    Modifier,
                     // Only a changed button says what it was.
                     note = buttonNote(button, target),
                 ) { commit(map.with(button, it)) }

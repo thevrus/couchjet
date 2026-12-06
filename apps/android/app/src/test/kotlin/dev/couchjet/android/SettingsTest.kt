@@ -99,6 +99,24 @@ class SettingsTest {
     }
 
     @Test
+    fun `vibration strength defaults to Strong and round trips`() {
+        assertEquals(VibrationStrength.Strong, settings.vibrationStrength)
+        settings.vibrationStrength = VibrationStrength.Light
+        assertEquals(VibrationStrength.Light, AppSettings(prefs).vibrationStrength)
+        settings.vibrationStrength = VibrationStrength.Medium
+        assertEquals(VibrationStrength.Medium, AppSettings(prefs).vibrationStrength)
+    }
+
+    @Test
+    fun `vibration strength scales levels and stays within 0 to 1`() {
+        assertEquals(0.4f, VibrationStrength.Light.apply(1f), 0.0001f)
+        assertEquals(0.35f, VibrationStrength.Medium.apply(0.5f), 0.0001f)
+        assertEquals(1f, VibrationStrength.Strong.apply(1f), 0f)
+        assertEquals(1f, VibrationStrength.Strong.apply(3f), 0f)
+        assertEquals(0f, VibrationStrength.Light.apply(-1f), 0f)
+    }
+
+    @Test
     fun `values persist and nonsense falls back to the default`() {
         settings.haptics = false
         settings.touchControls = false

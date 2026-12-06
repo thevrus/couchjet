@@ -226,4 +226,34 @@ class ButtonMapTest {
         gamepads.tick(MenuButtons.WAIT_MS + 50)
         assertFalse(pad.active)
     }
+
+    @Test
+    fun `the Nintendo swap turns on and off and reads back`() {
+        assertFalse(ButtonMap.Standard.isNintendoSwapped)
+        val on = ButtonMap.Standard.nintendoSwapped(true)
+        assertTrue(on.isNintendoSwapped)
+        assertEquals(PSButton.Circle, on[PadButton.A])
+        assertEquals(PSButton.Cross, on[PadButton.B])
+        assertEquals(PSButton.Triangle, on[PadButton.X])
+        assertEquals(PSButton.Square, on[PadButton.Y])
+        assertEquals(ButtonMap.Standard, on.nintendoSwapped(false))
+        on.save(prefs)
+        assertTrue(ButtonMap.load(prefs).isNintendoSwapped)
+    }
+
+    @Test
+    fun `a partial swap reads Off and turning it on completes it`() {
+        val partial = ButtonMap.Standard.with(PadButton.A, PSButton.Circle).with(PadButton.B, PSButton.Cross)
+        assertFalse(partial.isNintendoSwapped)
+        assertTrue(partial.nintendoSwapped(true).isNintendoSwapped)
+    }
+
+    @Test
+    fun `the Nintendo swap leaves other remaps alone`() {
+        val base = ButtonMap.Standard.with(PadButton.L1, PSButton.L2).with(PadButton.Menu, PSButton.Create)
+        val on = base.nintendoSwapped(true)
+        assertEquals(PSButton.L2, on[PadButton.L1])
+        assertEquals(PSButton.Create, on[PadButton.Menu])
+        assertEquals(base, on.nintendoSwapped(false))
+    }
 }

@@ -68,6 +68,11 @@ class AppSettings(private val prefs: SharedPreferences, private val tv: Boolean 
         get() = prefs.getBoolean(HAPTICS, true)
         set(v) = prefs.edit().putBoolean(HAPTICS, v).apply()
 
+    /** How hard the controller shakes when [haptics] is on. Strong, the full level, until changed. */
+    var vibrationStrength: VibrationStrength
+        get() = VibrationStrength.entries.firstOrNull { it.name == prefs.getString(VIBRATION_STRENGTH, null) } ?: VibrationStrength.Strong
+        set(v) = prefs.edit().putString(VIBRATION_STRENGTH, v.name).apply()
+
     /** Always off on a TV: there is no touchscreen to put them on. */
     var touchControls: Boolean
         get() = !tv && prefs.getBoolean(TOUCH_CONTROLS, true)
@@ -120,6 +125,7 @@ class AppSettings(private val prefs: SharedPreferences, private val tv: Boolean 
         private const val HDR = "picture.hdr"
         private const val SMOOTHER_MOTION = "picture.smootherMotion"
         private const val HAPTICS = "controls.haptics"
+        private const val VIBRATION_STRENGTH = "controls.vibrationStrength"
         private const val TOUCH_CONTROLS = "controls.touch"
         private const val VOLUME = "sound.volume"
         private const val MUTED = "sound.muted"
@@ -129,4 +135,14 @@ class AppSettings(private val prefs: SharedPreferences, private val tv: Boolean 
 
         fun of(context: Context) = AppSettings(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), context.isTv)
     }
+}
+
+/** How hard a game's rumble is played: [scale] multiplies what the game asks for. */
+enum class VibrationStrength(val title: String, val scale: Float) {
+    Light("Light", 0.4f),
+    Medium("Medium", 0.7f),
+    Strong("Strong", 1f);
+
+    /** [level] (0..1) as this strength plays it, kept within 0..1. */
+    fun apply(level: Float): Float = (level * scale).coerceIn(0f, 1f)
 }

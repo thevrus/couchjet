@@ -483,6 +483,23 @@ struct ButtonMap: Equatable, Codable, Sendable {
         set { changes[source] = newValue == source.standard ? nil : newValue }
     }
 
+    /// A, B, X and Y sent to the PlayStation buttons in the matching place on a Nintendo-style pad.
+    static let nintendoPairs: [PadButton: PSButton] = [.a: .circle, .b: .cross, .x: .triangle, .y: .square]
+
+    /// True exactly when all four face buttons are on their swapped targets.
+    var isNintendoSwapped: Bool {
+        Self.nintendoPairs.allSatisfy { self[.pad($0.key)] == $0.value }
+    }
+
+    /// The four face buttons swapped or back to standard, every other remap kept.
+    func nintendoSwapped(_ on: Bool) -> ButtonMap {
+        var map = self
+        for (button, target) in Self.nintendoPairs {
+            map[.pad(button)] = on ? target : InputSource.pad(button).standard
+        }
+        return map
+    }
+
     /// The console's button bits for the inputs held down.
     func buttons(for pressed: some Sequence<InputSource>) -> UInt32 {
         state(for: pressed).buttons

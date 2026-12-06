@@ -365,6 +365,7 @@ private fun ControllerPage(onBack: () -> Unit) {
     val context = LocalContext.current
     val settings = remember { AppSettings.of(context) }
     var haptics by remember { mutableStateOf(settings.haptics) }
+    var strength by remember { mutableStateOf(settings.vibrationStrength) }
     var touch by remember { mutableStateOf(settings.touchControls) }
     var glyphs by remember { mutableStateOf(settings.glyphs) }
     SettingsPage(Page.Controller.title, onBack) { first ->
@@ -372,6 +373,12 @@ private fun ControllerPage(onBack: () -> Unit) {
             ToggleRow("Vibration", haptics, Modifier.focusRequester(first), note = "Feel hits, engines and footsteps in your hands.") {
                 haptics = it
                 settings.haptics = it
+            }
+            if (haptics) {
+                PickerRow("Strength", VibrationStrength.entries, strength, { it.title }, note = "How hard the controller shakes.") {
+                    strength = it
+                    settings.vibrationStrength = it
+                }
             }
         }
         // A TV has no touchscreen to put controls on.
