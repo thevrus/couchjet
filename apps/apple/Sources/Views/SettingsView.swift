@@ -535,8 +535,8 @@ private struct NetworkCheckSection: View {
             return "Internet play may not connect here. This network shares one internet address with other customers, as mobile data often does."
         }
         switch check.mapping {
-        case .noNat, .endpointIndependent: return "Internet play should work from this network."
-        case .endpointDependent: return "Internet play may not connect here. This network's NAT changes the port for each connection."
+        case .noNat, .endpointIndependent: return "This check found no problem on this network. Internet play also depends on your PS5's network, and some mobile networks still block it."
+        case .endpointDependent: return "Internet play may not connect here. This network uses a different port for each connection, so the PS5 may not find this device."
         case .unknown, .blocked: return "The check could not finish. Try again in a moment."
         }
     }

@@ -322,9 +322,9 @@ internal fun networkNote(check: uniffi.rp_ffi.NetworkCheck): String = when {
     check.carrierNat ->
         "Internet play may not connect here. This network shares one internet address with other customers, as mobile data often does."
     check.mapping == uniffi.rp_ffi.NetworkMapping.ENDPOINT_DEPENDENT ->
-        "Internet play may not connect here. This network's NAT changes the port for each connection."
+        "Internet play may not connect here. This network uses a different port for each connection, so the PS5 may not find this device."
     check.mapping == uniffi.rp_ffi.NetworkMapping.UNKNOWN -> "The check could not finish. Try again in a moment."
-    else -> "Internet play should work from this network."
+    else -> "This check found no problem on this network. Internet play also depends on your PS5's network, and some mobile networks still block it."
 }
 
 /** Asks two STUN servers how this network maps a connection. Touches no console and no PSN. */

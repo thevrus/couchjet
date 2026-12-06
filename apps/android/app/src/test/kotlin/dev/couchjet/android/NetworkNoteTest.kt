@@ -11,14 +11,14 @@ class NetworkNoteTest {
 
     @Test
     fun `one port for every destination says it should work`() {
-        assertEquals("Internet play should work from this network.", note(NetworkMapping.ENDPOINT_INDEPENDENT))
-        assertEquals("Internet play should work from this network.", note(NetworkMapping.NO_NAT))
+        assertEquals("This check found no problem on this network. Internet play also depends on your PS5's network, and some mobile networks still block it.", note(NetworkMapping.ENDPOINT_INDEPENDENT))
+        assertEquals("This check found no problem on this network. Internet play also depends on your PS5's network, and some mobile networks still block it.", note(NetworkMapping.NO_NAT))
     }
 
     @Test
     fun `a port per destination warns`() {
         assertEquals(
-            "Internet play may not connect here. This network's NAT changes the port for each connection.",
+            "Internet play may not connect here. This network uses a different port for each connection, so the PS5 may not find this device.",
             note(NetworkMapping.ENDPOINT_DEPENDENT),
         )
     }
@@ -34,6 +34,11 @@ class NetworkNoteTest {
     @Test
     fun `no answer says blocked or offline`() {
         assertEquals("No answer came back. This network may block internet play, or it is offline.", note(NetworkMapping.BLOCKED))
+    }
+
+    @Test
+    fun `a check that could not compare asks to try again`() {
+        assertEquals("The check could not finish. Try again in a moment.", note(NetworkMapping.UNKNOWN))
     }
 
     @Test

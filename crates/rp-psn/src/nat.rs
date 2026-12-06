@@ -25,14 +25,15 @@ pub enum NatMapping {
     EndpointIndependent,
     /// A different public address or port per server: internet play may fail here.
     EndpointDependent,
-    /// Only one server answered, so the mapping could not be compared.
+    /// Only one server answered, or the second shared the first one's IP and reported the same
+    /// mapping, which an address-dependent NAT would also do: not enough to compare.
     OneServer,
     /// No server answered: UDP to the internet is blocked, or there is no internet.
     NoAnswer,
 }
 
-/// What [`nat_check`] found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What [`nat_check`] found. Its `Debug` leaves the public address out.
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct NatCheck {
     pub mapping: NatMapping,
     /// The network sits behind carrier-grade NAT (RFC 6598's 100.64.0.0/10) as well, as
@@ -42,9 +43,20 @@ pub struct NatCheck {
     pub public: Option<SocketAddrV4>,
 }
 
+impl std::fmt::Debug for NatCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NatCheck")
+            .field("mapping", &self.mapping)
+            .field("carrier_nat", &self.carrier_nat)
+            .field("public", &self.public.map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
 /// Asks the first two servers that answer, at different addresses, for `socket`'s public
 /// address and classifies the result. A server whose address was already asked is skipped,
-/// and servers on another IP than the first answer are tried before ones on the same IP. Blocks
+/// and servers on another IP than the first answer are tried before ones on the same IP (only
+/// a different IP can show an address-dependent NAT, RFC 5780 section 4.3). Blocks
 /// for up to two seconds per server that stays silent.
 pub fn nat_check(socket: &UdpSocket, servers: &[(&str, u16)]) -> NatCheck {
     let mut addrs: Vec<SocketAddr> = Vec::new();
@@ -61,9 +73,9 @@ pub fn nat_check(socket: &UdpSocket, servers: &[(&str, u16)]) -> NatCheck {
     };
     let mut rest: Vec<SocketAddr> = addrs.into_iter().filter(|&s| s != first_server).collect();
     rest.sort_by_key(|s| s.ip() == first_server.ip());
-    let second = rest.into_iter().find_map(|s| stun_query(socket, s));
+    let second = rest.into_iter().find_map(|s| stun_query(socket, s).map(|m| (s, m)));
     let local = local_address(socket, first_server);
-    let answers: Vec<SocketAddrV4> = std::iter::once(first).chain(second).collect();
+    let answers: Vec<(SocketAddr, SocketAddrV4)> = std::iter::once((first_server, first)).chain(second).collect();
     classify(local, &answers)
 }
 
@@ -88,20 +100,23 @@ fn local_address(socket: &UdpSocket, server: SocketAddr) -> Option<SocketAddrV4>
     }
 }
 
-/// The verdict from this socket's own address (when known) and the mapped addresses the
-/// servers reported, in the order they answered.
-fn classify(local: Option<SocketAddrV4>, answers: &[SocketAddrV4]) -> NatCheck {
-    let public = answers.first().copied();
+/// The verdict from this socket's own address (when known) and, in the order they answered,
+/// each server's address with the mapped address it reported.
+fn classify(local: Option<SocketAddrV4>, answers: &[(SocketAddr, SocketAddrV4)]) -> NatCheck {
+    let public = answers.first().map(|&(_, mapped)| mapped);
     let mapping = match answers {
         [] => NatMapping::NoAnswer,
-        [first, ..] if Some(*first) == local => NatMapping::NoNat,
+        [(_, first), ..] if Some(*first) == local => NatMapping::NoNat,
         [_] => NatMapping::OneServer,
-        [first, second, ..] if first == second => NatMapping::EndpointIndependent,
-        _ => NatMapping::EndpointDependent,
+        [(_, first), (_, second), ..] if first != second => NatMapping::EndpointDependent,
+        // Equal mappings from one IP: an address-dependent NAT gives those too.
+        [(a, _), (b, _), ..] if a.ip() == b.ip() => NatMapping::OneServer,
+        _ => NatMapping::EndpointIndependent,
     };
     // A mapped address in the shared range means the last NAT before the internet is not ours
     // to see past. So does an interface address in it that differs from the mapped one: the
-    // carrier gave this device (or its router) a shared address and maps it again.
+    // carrier gave this device (or its router) a shared address and maps it again. A mesh VPN
+    // that numbers its devices from this same range is flagged as carrier NAT too.
     let carrier_nat = public.is_some_and(|p| shared(*p.ip()))
         || local.zip(public).is_some_and(|(l, p)| shared(*l.ip()) && l.ip() != p.ip());
     NatCheck { mapping, carrier_nat, public }
@@ -156,11 +171,25 @@ mod tests {
 
     const PUBLIC: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 7);
 
+    /// Two servers on different IPs. macOS has only 127.0.0.1 on loopback, so the
+    /// different-IP cases are checked at `classify`.
+    const SERVER_A: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 1), 3478));
+    const SERVER_B: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 19302));
+    const LOCAL: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 20), 5000);
+
     #[test]
-    fn the_same_public_port_from_two_servers_is_endpoint_independent() {
-        let c = check(&[stun_server(0, Some(PUBLIC)), stun_server(0, Some(PUBLIC))]);
+    fn the_same_public_port_from_servers_on_two_ips_is_endpoint_independent() {
+        let mapped = SocketAddrV4::new(PUBLIC, 6000);
+        let c = classify(Some(LOCAL), &[(SERVER_A, mapped), (SERVER_B, mapped)]);
         assert_eq!(c.mapping, NatMapping::EndpointIndependent);
         assert!(!c.carrier_nat);
+        assert_eq!(c.public, Some(mapped));
+    }
+
+    #[test]
+    fn the_same_public_port_from_two_servers_on_one_ip_is_not_enough() {
+        let c = check(&[stun_server(0, Some(PUBLIC)), stun_server(0, Some(PUBLIC))]);
+        assert_eq!(c.mapping, NatMapping::OneServer);
         assert_eq!(c.public.map(|p| *p.ip()), Some(PUBLIC));
     }
 
@@ -178,8 +207,9 @@ mod tests {
 
     #[test]
     fn a_silent_server_is_skipped_for_the_next_one() {
-        let c = check(&[silent_server(), stun_server(0, Some(PUBLIC)), stun_server(0, Some(PUBLIC))]);
-        assert_eq!(c.mapping, NatMapping::EndpointIndependent);
+        // Two answers that differ: both servers after the silent one were asked.
+        let c = check(&[silent_server(), stun_server(0, Some(PUBLIC)), stun_server(7, Some(PUBLIC))]);
+        assert_eq!(c.mapping, NatMapping::EndpointDependent);
     }
 
     #[test]
@@ -205,16 +235,19 @@ mod tests {
 
     #[test]
     fn a_mapped_address_in_the_shared_range_is_carrier_nat() {
-        let c = check(&[stun_server(0, Some(Ipv4Addr::new(100, 72, 1, 2))), stun_server(0, Some(Ipv4Addr::new(100, 72, 1, 2)))]);
+        let mapped = SocketAddrV4::new(Ipv4Addr::new(100, 72, 1, 2), 6000);
+        let c = classify(Some(LOCAL), &[(SERVER_A, mapped), (SERVER_B, mapped)]);
         assert_eq!(c.mapping, NatMapping::EndpointIndependent);
         assert!(c.carrier_nat);
+        // The loopback flow reports it too.
+        assert!(check(&[stun_server(0, Some(*mapped.ip())), stun_server(0, Some(*mapped.ip()))]).carrier_nat);
     }
 
     #[test]
     fn a_shared_interface_address_mapped_elsewhere_is_carrier_nat() {
         let local = SocketAddrV4::new(Ipv4Addr::new(100, 100, 3, 4), 5000);
         let mapped = SocketAddrV4::new(PUBLIC, 6000);
-        let c = classify(Some(local), &[mapped, mapped]);
+        let c = classify(Some(local), &[(SERVER_A, mapped), (SERVER_B, mapped)]);
         assert!(c.carrier_nat);
         assert_eq!(c.mapping, NatMapping::EndpointIndependent);
     }
@@ -223,7 +256,7 @@ mod tests {
     fn a_home_network_address_behind_one_nat_is_not_carrier_nat() {
         let local = SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 20), 5000);
         let mapped = SocketAddrV4::new(PUBLIC, 5000);
-        assert!(!classify(Some(local), &[mapped, mapped]).carrier_nat);
+        assert!(!classify(Some(local), &[(SERVER_A, mapped), (SERVER_B, mapped)]).carrier_nat);
     }
 
     /// Against the built-in servers over the real network. Prints the verdict, not the address.
@@ -233,6 +266,20 @@ mod tests {
         let c = nat_check_default().unwrap();
         println!("mapping {:?}, carrier NAT {}", c.mapping, c.carrier_nat);
         assert_ne!(c.mapping, NatMapping::NoAnswer);
+    }
+
+    #[test]
+    fn different_ports_from_one_ip_are_still_endpoint_dependent() {
+        let a = SocketAddrV4::new(PUBLIC, 6000);
+        let b = SocketAddrV4::new(PUBLIC, 6001);
+        let other_port = SocketAddr::new(SERVER_A.ip(), 3479);
+        assert_eq!(classify(Some(LOCAL), &[(SERVER_A, a), (other_port, b)]).mapping, NatMapping::EndpointDependent);
+    }
+
+    #[test]
+    fn debug_leaves_the_public_address_out() {
+        let c = classify(Some(LOCAL), &[(SERVER_A, SocketAddrV4::new(PUBLIC, 6000))]);
+        assert!(!format!("{c:?}").contains("203.0.113.7"));
     }
 
     #[test]
