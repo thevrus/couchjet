@@ -917,6 +917,11 @@ public protocol EngineStreamProtocol: AnyObject, Sendable {
     func setHapticsEnabled(enabled: Bool) 
     
     /**
+     * Strength of the DualSense actuator haptics, 0.0..=1.0 (full by default). Never blocks.
+     */
+    func setHapticsGain(gain: Float) 
+    
+    /**
      * Only changes the verdict's advice text. Never blocks.
      */
     func setLink(link: EngineLink) 
@@ -1134,6 +1139,18 @@ open func setHapticsEnabled(enabled: Bool)  {try! rustCall() {
     uniffi_rp_ffi_fn_method_enginestream_set_haptics_enabled(
             self.uniffiCloneHandle(),
         FfiConverterBool.lower(enabled),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Strength of the DualSense actuator haptics, 0.0..=1.0 (full by default). Never blocks.
+     */
+open func setHapticsGain(gain: Float)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_method_enginestream_set_haptics_gain(
+            self.uniffiCloneHandle(),
+        FfiConverterFloat.lower(gain),uniffiCallStatus
     )
 }
 }
@@ -4344,6 +4361,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_method_enginestream_set_haptics_enabled() != 17869) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_method_enginestream_set_haptics_gain() != 16099) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_method_enginestream_set_link() != 11065) {

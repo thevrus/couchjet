@@ -79,11 +79,17 @@ pub struct Renderer {
     prev: [f32; 2],
     next: [f32; 2],
     playing: bool,
+    /// Strength applied to each stream sample as it is pulled, 0..=1.
+    gain: f32,
 }
 
 impl Renderer {
     pub fn new(device_rate: u32) -> Self {
-        Renderer { step: f64::from(HAPTICS_RATE) / f64::from(device_rate), pos: 0.0, prev: [0.0; 2], next: [0.0; 2], playing: false }
+        Renderer { step: f64::from(HAPTICS_RATE) / f64::from(device_rate), pos: 0.0, prev: [0.0; 2], next: [0.0; 2], playing: false, gain: 1.0 }
+    }
+
+    pub fn set_gain(&mut self, gain: f32) {
+        self.gain = gain;
     }
 
     /// Fills `data` (interleaved device frames of `channels` channels) from the ring.
@@ -117,13 +123,18 @@ impl Renderer {
             return [0.0; 2];
         }
         match rx.pop() {
-            Ok([l, r]) => [f32::from(l) / 32_768.0, f32::from(r) / 32_768.0],
+            Ok([l, r]) => [scaled(l, self.gain), scaled(r, self.gain)],
             Err(_) => {
                 self.playing = false;
                 [0.0; 2]
             }
         }
     }
+}
+
+/// One stream sample as -1.0..1.0 times `gain`.
+fn scaled(s: i16, gain: f32) -> f32 {
+    f32::from(s) / 32_768.0 * gain
 }
 
 /// One device frame: the actuators on channels 3/4, silence on the speaker channels and any
@@ -293,7 +304,10 @@ where
     device.build_output_stream(
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| match data_st.rx.try_lock() {
-            Ok(mut rx) => renderer.fill(&mut rx, channels, data),
+            Ok(mut rx) => {
+                renderer.set_gain(data_st.control.haptics_gain());
+                renderer.fill(&mut rx, channels, data);
+            }
             Err(_) => data.fill(T::from_sample(0.0)),
         },
         // An xrun is a glitch on a stream that still works; anything else means reopen.
@@ -331,6 +345,23 @@ mod tests {
         assert_eq!(frames(&[0; 120]).unwrap().count(), 30);
         assert!(frames(&[]).is_none());
         assert!(frames(&[0; 118]).is_none());
+    }
+
+    #[test]
+    fn gain_scales_samples() {
+        assert_eq!(scaled(16_384, 1.0), 0.5);
+        assert_eq!(scaled(16_384, 0.4), 0.5 * 0.4);
+        assert_eq!(scaled(i16::MIN, 0.7), -0.7);
+        assert_eq!(scaled(i16::MAX, 0.0), 0.0);
+        let (mut tx, mut rx) = ring();
+        for _ in 0..PREFILL + 8 {
+            tx.push([16_384, -16_384]).unwrap();
+        }
+        let mut r = Renderer::new(48_000);
+        r.set_gain(0.5);
+        let out = render(&mut r, &mut rx, 8, 4);
+        let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.2 && peak <= 0.25 + 1e-6, "{peak}");
     }
 
     #[test]

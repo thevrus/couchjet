@@ -227,6 +227,15 @@ impl AudioControl {
     pub fn haptics_enabled(&self) -> bool {
         self.0.haptics_on.load(Relaxed)
     }
+    /// Strength of the haptics on the pad's actuators, clamped to 0.0..=1.0 (NaN is full
+    /// strength); 1.0 by default. Takes effect within one device buffer.
+    pub fn set_haptics_gain(&self, gain: f32) {
+        let g = if gain.is_nan() { 1.0 } else { gain.clamp(0.0, 1.0) };
+        self.0.haptics_gain_bits.store(g.to_bits(), Relaxed);
+    }
+    pub fn haptics_gain(&self) -> f32 {
+        f32::from_bits(self.0.haptics_gain_bits.load(Relaxed))
+    }
 }
 
 /// Where game audio goes. Owned by the session's receive thread.
@@ -300,6 +309,8 @@ pub(crate) struct Shared {
     pub muted: AtomicBool,
     pub gain_bits: AtomicU32,
     pub haptics_on: AtomicBool,
+    /// Haptics strength as f32 bits, 0.0..=1.0; applied by the haptics device callback.
+    pub haptics_gain_bits: AtomicU32,
     /// The haptics watcher thread, parked while there is nothing to poll for.
     pub haptics_watcher: std::sync::Mutex<Option<std::thread::Thread>>,
     pub frames_in: AtomicU64,
@@ -334,6 +345,7 @@ impl Shared {
             muted: AtomicBool::new(false),
             gain_bits: AtomicU32::new(1.0f32.to_bits()),
             haptics_on: AtomicBool::new(true),
+            haptics_gain_bits: AtomicU32::new(1.0f32.to_bits()),
             haptics_watcher: std::sync::Mutex::new(None),
             frames_in: AtomicU64::new(0),
             frames_decoded: AtomicU64::new(0),
@@ -482,6 +494,21 @@ mod tests {
         assert_eq!(s.shared.gain(), 0.5);
         c.set_muted(true);
         assert_eq!(s.shared.gain(), 0.0);
+    }
+
+    #[test]
+    fn haptics_gain_defaults_to_full_and_clamps() {
+        let c = NullAudioSink::new().control();
+        assert_eq!(c.haptics_gain(), 1.0);
+        c.set_haptics_gain(0.4);
+        assert_eq!(c.haptics_gain(), 0.4);
+        c.set_haptics_gain(-3.0);
+        assert_eq!(c.haptics_gain(), 0.0);
+        c.set_haptics_gain(2.5);
+        assert_eq!(c.haptics_gain(), 1.0);
+        c.set_haptics_gain(0.4);
+        c.set_haptics_gain(f32::NAN);
+        assert_eq!(c.haptics_gain(), 1.0);
     }
 
     #[test]

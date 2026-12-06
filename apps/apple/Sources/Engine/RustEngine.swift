@@ -57,6 +57,7 @@ final class EngineSessionRunner: Sendable {
         let apply = { [weak stream] in
             let on = UserDefaults.standard.object(forKey: SettingKey.haptics) as? Bool ?? true
             stream?.setHapticsEnabled(enabled: on)
+            stream?.setHapticsGain(gain: VibrationStrength.saved.scale)
         }
         apply()
         vibrationSetting = Task {

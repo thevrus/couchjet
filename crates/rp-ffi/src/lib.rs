@@ -425,6 +425,11 @@ impl EngineStream {
         self.slot.apply(move |s| s.set_haptics_enabled(enabled));
     }
 
+    /// Strength of the DualSense actuator haptics, 0.0..=1.0 (full by default). Never blocks.
+    pub fn set_haptics_gain(&self, gain: f32) {
+        self.slot.apply(move |s| s.set_haptics_gain(gain));
+    }
+
     /// The window is hidden (false) or shown again (true). Hidden: decode continues, drawing
     /// stops; the picture is current again on the next frame.
     pub fn set_video_visible(&self, visible: bool) {

@@ -495,6 +495,12 @@ impl Session {
         self.inner.audio.set_haptics_enabled(on);
     }
 
+    /// Strength of the DualSense actuator haptics, 0.0..=1.0 (full by default). Never blocks;
+    /// any thread.
+    pub fn set_haptics_gain(&self, gain: f32) {
+        self.inner.audio.set_haptics_gain(gain);
+    }
+
     /// Never blocks. Queues the state for the input thread: stick and motion changes coalesce,
     /// button, trigger and touch edges are kept in order (bounded, oldest dropped when full).
     pub fn set_controller(&self, state: &ControllerState) {

@@ -79,6 +79,7 @@ Added 2026-12-06 from user posts about switching apps and from the official page
 |---|---|---|---|---|
 | 23 | Session summary when the stream ends | High | Low | Average delay, frames dropped and the likely cause. The PC streaming client shows a latency message after each stream |
 | 24 | Split dropped frames in the overlay | High | Low to medium | Lost on the network, late (jitter) or dropped at the display, plus delay variance. The PC streaming client shows all three. Answers "is it the app or my Wi-Fi?" Grade each number in the colours the status line already uses |
+| 25 | HDR highlight brightness | Medium | Medium | Users of a paid client report HDR highlights too bright on phones and tablets. A peak-brightness choice in the HDR tone mapping (`rp-media`), not a general picture slider (see Skip). Waits for an `rp-media` owner and a person to judge the picture |
 
 ## Skip
 | Idea | Why |
@@ -89,7 +90,7 @@ Added 2026-12-06 from user posts about switching apps and from the official page
 | PS Plus cloud streaming | A different protocol with more legal exposure, and very high effort |
 | Friends, invites and party chat | Needs PSN's social APIs. High effort for a client whose job is the stream |
 | Save the last 30 s as a clip, screenshot button | The console's Create button already saves screenshots and recent gameplay at full quality, and the OS can capture the window |
-| Brightness, contrast and saturation sliders | The game, the console and the screen each have these already. A filter pass also risks the direct-to-display path |
+| Brightness, contrast and saturation sliders | The game, the console and the screen each have these already. A filter pass also risks the direct-to-display path. HDR highlight peak is a separate tone-mapping choice, kept as #25 |
 | Colour-coded stats as a separate item | The status line already grades the delay. Folded into #24 |
 | Lock quality (never lower resolution) | Few would choose a frozen picture over a soft one, and dropping quality instead of freezing is a feature we advertise |
 | Vision Pro app | Small audience, a new input model, and both paid clients are already there |

@@ -744,6 +744,7 @@ class StreamActivity : ComponentActivity() {
                 // Off: the engine sends haptics as Rumble events (zeroed by rumble()) instead of
                 // playing them on a USB DualSense's actuators itself.
                 it.setHapticsEnabled(settings.haptics)
+                it.setHapticsGain(settings.vibrationStrength.scale)
             }
             Live.connecting(liveOwner, consoleId)
         } catch (e: FfiException) {

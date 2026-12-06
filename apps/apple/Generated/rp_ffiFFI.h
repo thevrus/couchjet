@@ -371,6 +371,11 @@ void uniffi_rp_ffi_fn_method_enginestream_set_controller(uint64_t ptr, RustBuffe
 void uniffi_rp_ffi_fn_method_enginestream_set_haptics_enabled(uint64_t ptr, int8_t enabled, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_ENGINESTREAM_SET_HAPTICS_GAIN
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_ENGINESTREAM_SET_HAPTICS_GAIN
+void uniffi_rp_ffi_fn_method_enginestream_set_haptics_gain(uint64_t ptr, float gain, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_ENGINESTREAM_SET_LINK
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_ENGINESTREAM_SET_LINK
 void uniffi_rp_ffi_fn_method_enginestream_set_link(uint64_t ptr, RustBuffer link, RustCallStatus *_Nonnull out_status
@@ -894,6 +899,12 @@ uint16_t uniffi_rp_ffi_checksum_method_enginestream_set_controller(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_ENGINESTREAM_SET_HAPTICS_ENABLED
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_ENGINESTREAM_SET_HAPTICS_ENABLED
 uint16_t uniffi_rp_ffi_checksum_method_enginestream_set_haptics_enabled(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_ENGINESTREAM_SET_HAPTICS_GAIN
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_ENGINESTREAM_SET_HAPTICS_GAIN
+uint16_t uniffi_rp_ffi_checksum_method_enginestream_set_haptics_gain(void
     
 );
 #endif
