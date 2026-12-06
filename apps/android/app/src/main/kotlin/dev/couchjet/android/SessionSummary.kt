@@ -31,7 +31,10 @@ class SessionSummary {
         private set
     private var delaySumMs = 0.0
     private var delaySamples = 0
-    /** [StreamStats.framesDropped] counts from each stream's start; a reconnect starts it again from zero. */
+    /**
+     * The engine's counters run for the whole session, through reconnects and Picture changes
+     * (one pipeline per session). A count that goes down anyway is kept, not lost.
+     */
     private var droppedBefore = 0L
     private var droppedNow = 0L
     private var lostBefore = 0L
@@ -50,12 +53,8 @@ class SessionSummary {
         }
     }
 
-    /** A new stream inside the same game: its drop counter starts again from zero. A Picture change is no reconnect. */
+    /** The engine reported a reconnect. A Picture change is no reconnect. The drop counters carry on as they are. */
     fun restarted(linkDropped: Boolean) {
-        droppedBefore += droppedNow
-        droppedNow = 0
-        lostBefore += lostNow
-        lostNow = 0
         if (linkDropped) reconnects++
     }
 

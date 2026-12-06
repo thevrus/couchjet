@@ -29,23 +29,25 @@ struct SessionSummaryTests {
         #expect(game(SessionSummary.minimumSeconds) { _ in second() }.isWorthShowing)
     }
 
-    /// The engine counts drops from each stream's start: a reconnect starts again from zero.
-    @Test func dropsAddUpAcrossAReconnect() {
+    /// The engine's counters run on through a reconnect (one pipeline per session): the drops
+    /// from before it are counted once, not again.
+    @Test func aReconnectDoesNotCountEarlierDropsTwice() {
         var s = SessionSummary()
-        for d: UInt64 in [0, 2, 5] { s.add(second(dropped: d)) }
+        for (d, l): (UInt64, UInt64) in [(0, 0), (2, 1), (5, 2)] { s.add(second(dropped: d, lost: l)) }
         s.restarted(linkDropped: true)
-        for d: UInt64 in [0, 1, 3] { s.add(second(dropped: d)) }
-        #expect(s.framesDropped == 8)
-        #expect(s.line.hasSuffix("8 frames dropped · 1 reconnect"))
+        for (d, l): (UInt64, UInt64) in [(5, 2), (6, 3)] { s.add(second(dropped: d, lost: l)) }
+        #expect(s.framesDropped == 6)
+        #expect(s.framesLostNetwork == 3)
+        #expect(s.line.hasSuffix("6 frames dropped · 1 reconnect"))
     }
 
-    /// The new stream's first counted second can already be past the old count.
-    @Test func dropsAddUpWhenTheNewStreamStartsHigh() {
+    /// Should a counter ever start again from zero, the drops before it still count.
+    @Test func aCountThatGoesDownKeepsTheEarlierDrops() {
         var s = SessionSummary()
-        for d: UInt64 in [0, 2, 5] { s.add(second(dropped: d)) }
-        s.restarted(linkDropped: true)
-        s.add(second(dropped: 6))
-        #expect(s.framesDropped == 11)
+        for (d, l): (UInt64, UInt64) in [(0, 0), (2, 1), (5, 2)] { s.add(second(dropped: d, lost: l)) }
+        for (d, l): (UInt64, UInt64) in [(0, 0), (1, 0), (3, 1)] { s.add(second(dropped: d, lost: l)) }
+        #expect(s.framesDropped == 8)
+        #expect(s.framesLostNetwork == 3)
     }
 
     /// A Picture change restarts the stream on purpose: no reconnect, and no blame on the network.

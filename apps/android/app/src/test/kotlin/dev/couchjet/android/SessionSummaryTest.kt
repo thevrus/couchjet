@@ -37,23 +37,25 @@ class SessionSummaryTest {
         assertTrue(game(SessionSummary.MINIMUM_SECONDS) { second() }.isWorthShowing)
     }
 
+    /** The engine's counters run on through a reconnect (one pipeline per session): earlier drops count once. */
     @Test
-    fun `drops add up across a reconnect`() {
+    fun `a reconnect does not count earlier drops twice`() {
         val s = SessionSummary()
-        listOf(0L, 2, 5).forEach { s.add(second(dropped = it)) }
+        listOf(0L to 0L, 2L to 1L, 5L to 2L).forEach { (d, l) -> s.add(second(dropped = d, lost = l)) }
         s.on(EngineEvent.Reconnecting, streaming = true, changingPicture = false)
-        listOf(0L, 1, 3).forEach { s.add(second(dropped = it)) }
-        assertEquals(8L, s.framesDropped)
-        assertTrue(s.line.endsWith("8 frames dropped · 1 reconnect"))
+        listOf(5L to 2L, 6L to 3L).forEach { (d, l) -> s.add(second(dropped = d, lost = l)) }
+        assertEquals(6L, s.framesDropped)
+        assertEquals(3L, s.framesLostNetwork)
+        assertTrue(s.line.endsWith("6 frames dropped · 1 reconnect"))
     }
 
     @Test
-    fun `drops add up when the new stream starts high`() {
+    fun `a count that goes down keeps the earlier drops`() {
         val s = SessionSummary()
-        listOf(0L, 2, 5).forEach { s.add(second(dropped = it)) }
-        s.restarted(linkDropped = true)
-        s.add(second(dropped = 6))
-        assertEquals(11L, s.framesDropped)
+        listOf(0L to 0L, 2L to 1L, 5L to 2L).forEach { (d, l) -> s.add(second(dropped = d, lost = l)) }
+        listOf(0L to 0L, 1L to 0L, 3L to 1L).forEach { (d, l) -> s.add(second(dropped = d, lost = l)) }
+        assertEquals(8L, s.framesDropped)
+        assertEquals(3L, s.framesLostNetwork)
     }
 
     @Test
