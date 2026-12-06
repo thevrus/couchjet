@@ -74,6 +74,17 @@ Both paid clients cover iPhone and Windows, which raises the value of those two 
 | 21 | Launch a specific game | High | Medium to high | The newer paid client claims it. Would allow a widget per game. The protocol path is unknown; a short investigation could move this into the top ten |
 | 22 | Internet play behind carrier NAT and over IPv6 | Medium | High | The older paid client's manual lists both as unsupported |
 
+Added 2026-12-06 from user posts about switching apps and from the official pages and source of an open-source PC game streaming client and an open-source browser add-on for cloud gaming. Users judge a stream by one delay number and by whether a stutter is the app's fault or the network's, so items 23 to 25 come first.
+
+| # | Idea | Value | Effort | Notes |
+|---|---|---|---|---|
+| 23 | Session summary when the stream ends | High | Low | Average delay, frames dropped and the likely cause. The PC streaming client shows a latency message after each stream |
+| 24 | Split dropped frames in the overlay | High | Low to medium | Lost on the network, late (jitter) or dropped at the display, plus delay variance. The PC streaming client shows all three. Answers "is it the app or my Wi-Fi?" |
+| 25 | Colour-coded stats | Medium | Low | Green, yellow, red per number, as the browser add-on does for ping, fps, decode time, bitrate and losses |
+| 26 | Brightness, contrast and saturation | Medium | Low | Next to the existing sharpen switch. The browser add-on has all three |
+| 27 | Screenshot button | Medium | Low | Optionally with picture filters applied |
+| 28 | Lock quality | Low | Low | Never lower resolution on a weak link, for players who prefer a stutter to a soft picture. The browser add-on calls it "Prevent resolution drops" |
+
 ## Skip
 | Idea | Why |
 |---|---|
