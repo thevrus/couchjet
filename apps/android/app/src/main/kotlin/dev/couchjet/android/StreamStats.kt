@@ -19,8 +19,14 @@ data class StreamStats(
     /** Of [fps], the frames made between real ones (smoother motion); 0 when it is off. */
     val fpsGenerated: Int = 0,
     val lossPct: Double = 0.0,
-    /** Since the stream started. */
+    /** Since the stream started: the sum of the three causes below. */
     val framesDropped: Long = 0,
+    /** Of [framesDropped]: never fully arrived, or held back because they predict from one that didn't. */
+    val framesLostNetwork: Long = 0,
+    /** Of [framesDropped]: replaced by a newer frame before the display took them (frames arrived bunched). */
+    val framesLate: Long = 0,
+    /** Of [framesDropped]: dropped on this device (buffers, decoder, display pacing). */
+    val framesDroppedDisplay: Long = 0,
     /** Per-frame averages: collecting a frame's packets, decoding it, decoded to on screen. */
     val receiveMs: Double = 0.0,
     val decodeMs: Double = 0.0,
@@ -43,6 +49,9 @@ data class StreamStats(
             fpsGenerated = rate(s.fpsGenerated),
             lossPct = s.lossPct.toDouble(),
             framesDropped = s.framesDropped.toLong(),
+            framesLostNetwork = s.framesLostNetwork.toLong(),
+            framesLate = s.framesLate.toLong(),
+            framesDroppedDisplay = s.framesDroppedDisplay.toLong(),
             receiveMs = s.assemblyMs.toDouble(),
             decodeMs = s.decodeMs.toDouble(),
             displayMs = s.glassMs.toDouble(),
@@ -72,6 +81,9 @@ class Readout(
     private fun figure(v: Double, places: Int, unit: String = "") =
         if (s.measured && v.isFinite()) String.format(locale, "%.${places}f", v) + unit else DASH
 
+    /** A frame count once measured, in the device's digits; a dash before. */
+    private fun count(n: Long) = if (s.measured) NumberFormat.getIntegerInstance(locale).format(n) else DASH
+
     val headlines: List<Headline>
         get() = listOf(
             Headline("Frame rate", if (s.fps > 0) s.fps.toString() else DASH, "fps"),
@@ -99,7 +111,10 @@ class Readout(
             add("Sent by console" to if (s.measured) "${s.fpsNet} fps" else DASH)
             if (s.measured && s.fpsGenerated > 0) add("Made smoother" to "${s.fpsGenerated} fps")
             add("Data lost" to figure(s.lossPct, 1, "%"))
-            add("Frames not shown" to if (s.measured) NumberFormat.getIntegerInstance(locale).format(s.framesDropped) else DASH)
+            add("Frames not shown" to count(s.framesDropped))
+            add("Lost on network" to count(s.framesLostNetwork))
+            add("Arrived late" to count(s.framesLate))
+            add("Dropped at display" to count(s.framesDroppedDisplay))
             controller?.let { add("Controller" to it) }
             playingFor?.let { add("Playing for" to it) }
         }

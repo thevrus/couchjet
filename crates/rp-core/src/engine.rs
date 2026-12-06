@@ -179,6 +179,39 @@ fn add(c: &mut Counters, d: &Counters) {
     c.latency_sum_us += d.latency_sum_us;
 }
 
+/// The frames not shown since the session began, by cause, so the overlay can tell the network
+/// from this device. Every counter that ends a frame's way to the screen lands in exactly one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DropSplit {
+    /// Corrupt reports (incomplete, unrecoverable by FEC, or a frame-index gap), H.265 frames
+    /// concealed because they predict from a lost picture, and frames the assembler skipped
+    /// while waiting for an IDR after a loss.
+    pub network: u64,
+    /// Decoded frames replaced by a newer one before the display asked for a picture.
+    pub late: u64,
+    /// The pipeline's pool and IDR-gate drops, and the sink's other drops (waiting for an
+    /// IDR, skipped by the decoder, no drawable in time).
+    pub display: u64,
+}
+
+impl DropSplit {
+    /// `total`: the session's network counters; `asm_skipped`: its assembler skips.
+    pub(crate) fn of(total: &Counters, asm_skipped: u64, p: &PipeStats) -> Self {
+        let sink = &p.sink;
+        let late = sink.dropped_superseded;
+        Self {
+            network: total.corrupt + total.concealed + asm_skipped,
+            late,
+            // Whatever else the sink counts as dropped, so a new reason there still adds up.
+            display: p.drops() + sink.frames_dropped.saturating_sub(late),
+        }
+    }
+
+    pub(crate) fn total(&self) -> u64 {
+        self.network + self.late + self.display
+    }
+}
+
 /// The session's counters, kept across attempts. Folds each stream's [`NetSample`]s and
 /// composes them with the sink side into `Stats`, `Report` and `NetCheck`.
 #[derive(Default)]
@@ -265,6 +298,7 @@ impl Meter {
         self.prev_half_sink = sink;
         let shown = if sink.frames_presented > 0 { d.frames_presented } else { d.frames_decoded };
         let pkts = c.lost + c.received;
+        let drops = DropSplit::of(&self.total, self.asm_skipped, p);
         SessionStats {
             rtt_ms: self.rtt_ms().unwrap_or(0.0),
             fps_net: c.frames as f32 / dt,
@@ -272,7 +306,10 @@ impl Meter {
             fps_generated: d.frames_generated as f32 / dt,
             mbps: c.av_bytes as f32 * 8.0 / dt / 1e6,
             loss_pct: if pkts > 0 { c.lost as f32 * 100.0 / pkts as f32 } else { 0.0 },
-            frames_dropped: p.drops() + sink.frames_dropped,
+            frames_dropped: drops.total(),
+            frames_lost_network: drops.network,
+            frames_late: drops.late,
+            frames_dropped_display: drops.display,
             assembly_ms: if c.frames > 0 { c.latency_sum_us as f32 / c.frames as f32 / 1000.0 } else { 0.0 },
             decode_ms: d.avg_decode_us() as f32 / 1000.0,
             glass_ms: d.avg_glass_us() as f32 / 1000.0,

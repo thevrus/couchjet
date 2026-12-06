@@ -216,7 +216,7 @@ struct MockEngine: RemotePlayEngine {
                             rttMs: base + Double.random(in: -0.6...0.9),
                             fps: Int.random(in: 0..<10) == 0 ? 59 : 60,
                             mbps: Double.random(in: 24...31),
-                            fpsNet: 60, lossPct: 0, framesDropped: 3,
+                            fpsNet: 60, lossPct: 0, framesDropped: 3, framesLostNetwork: 1, framesLate: 1, framesDroppedDisplay: 1,
                             receiveMs: Double.random(in: 1.6...2.4), decodeMs: Double.random(in: 2.8...3.6),
                             displayMs: Double.random(in: 6.5...9))))
                         try await Task.sleep(for: .milliseconds(500))

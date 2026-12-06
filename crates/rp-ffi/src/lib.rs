@@ -66,12 +66,25 @@ pub struct EngineStats {
     pub fps_generated: f32,
     pub mbps: f32,
     pub loss_pct: f32,
+    /// Frames not shown since the session began: the sum of the three counts below.
     pub frames_dropped: u64,
     pub assembly_ms: f32,
     pub decode_ms: f32,
     pub glass_ms: f32,
     /// Smoother motion is held back: this computer makes the extra frames too slowly.
     pub framegen_behind: bool,
+    /// Of `frames_dropped`: never fully arrived, FEC could not rebuild them, or held back
+    /// because they predict from one that didn't. Last with defaults, so existing callers of
+    /// the generated constructors keep compiling.
+    #[uniffi(default = 0)]
+    pub frames_lost_network: u64,
+    /// Of `frames_dropped`: decoded, then replaced by a newer frame before the display took
+    /// them (frames that arrived bunched).
+    #[uniffi(default = 0)]
+    pub frames_late: u64,
+    /// Of `frames_dropped`: dropped on this device (buffers, decoder, display pacing).
+    #[uniffi(default = 0)]
+    pub frames_dropped_display: u64,
 }
 
 /// How this computer reaches the network, from the platform's path monitor.
@@ -751,6 +764,9 @@ fn convert(event: core::SessionEvent) -> EngineEvent {
                 decode_ms: s.decode_ms,
                 glass_ms: s.glass_ms,
                 framegen_behind: s.framegen_behind,
+                frames_lost_network: s.frames_lost_network,
+                frames_late: s.frames_late,
+                frames_dropped_display: s.frames_dropped_display,
             },
         },
         E::Rumble(r) => {
@@ -1022,6 +1038,16 @@ mod tests {
         };
         let EngineEvent::NetCheck { check } = convert(core::SessionEvent::NetCheck(c)) else { panic!("not a verdict") };
         assert_eq!((check.grade, check.fix, check.advice.as_str()), (EngineGrade::Poor, EngineFix::WifiBusy, "Wi-Fi is busy"));
+    }
+
+    #[test]
+    fn converts_the_dropped_frame_split() {
+        let s = core::SessionStats { frames_dropped: 7, frames_lost_network: 1, frames_late: 2, frames_dropped_display: 4, ..Default::default() };
+        let EngineEvent::Stats { stats } = convert(core::SessionEvent::Stats(s)) else { panic!("not stats") };
+        assert_eq!(
+            (stats.frames_dropped, stats.frames_lost_network, stats.frames_late, stats.frames_dropped_display),
+            (7, 1, 2, 4)
+        );
     }
 
     #[test]

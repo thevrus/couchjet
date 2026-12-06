@@ -373,7 +373,8 @@ private final class EventRelay: EngineEvents, Sendable {
             // `log stream --predicate 'subsystem == "Couchjet"'` to compare with `rp play`.
             streamLog.info("""
                 stats fps_presented=\(s.fpsPresented, privacy: .public) fps_net=\(s.fpsNet, privacy: .public) \
-                dropped=\(s.framesDropped, privacy: .public) glass_ms=\(s.glassMs, privacy: .public) \
+                dropped=\(s.framesDropped, privacy: .public) lost_net=\(s.framesLostNetwork, privacy: .public) \
+                late=\(s.framesLate, privacy: .public) dropped_display=\(s.framesDroppedDisplay, privacy: .public) glass_ms=\(s.glassMs, privacy: .public) \
                 decode_ms=\(s.decodeMs, privacy: .public) assembly_ms=\(s.assemblyMs, privacy: .public) \
                 rtt_ms=\(s.rttMs, privacy: .public) mbps=\(s.mbps, privacy: .public) loss_pct=\(s.lossPct, privacy: .public) \
                 framegen_behind=\(s.framegenBehind, privacy: .public)
@@ -381,6 +382,7 @@ private final class EventRelay: EngineEvents, Sendable {
             continuation.yield(.stats(StreamStats(
                 rttMs: Double(s.rttMs), fps: Int(s.fpsPresented.rounded()), mbps: Double(s.mbps),
                 fpsNet: Int(s.fpsNet.rounded()), fpsGenerated: Int(s.fpsGenerated.rounded()), lossPct: Double(s.lossPct), framesDropped: s.framesDropped,
+                framesLostNetwork: s.framesLostNetwork, framesLate: s.framesLate, framesDroppedDisplay: s.framesDroppedDisplay,
                 receiveMs: Double(s.assemblyMs), decodeMs: Double(s.decodeMs), displayMs: Double(s.glassMs),
                 framegenBehind: s.framegenBehind)))
         case let .netCheck(engine):
@@ -420,7 +422,8 @@ private final class EventRelay: EngineEvents, Sendable {
             case let .stats(s):
                 log.note(
                     "stats fps_presented=\(s.fpsPresented) fps_net=\(s.fpsNet) fps_generated=\(s.fpsGenerated) "
-                        + "dropped=\(s.framesDropped) glass_ms=\(s.glassMs) decode_ms=\(s.decodeMs) "
+                        + "dropped=\(s.framesDropped) lost_net=\(s.framesLostNetwork) late=\(s.framesLate) "
+                        + "dropped_display=\(s.framesDroppedDisplay) glass_ms=\(s.glassMs) decode_ms=\(s.decodeMs) "
                         + "assembly_ms=\(s.assemblyMs) rtt_ms=\(s.rttMs) mbps=\(s.mbps) loss_pct=\(s.lossPct) "
                         + "framegen_behind=\(s.framegenBehind)",
                     for: id)

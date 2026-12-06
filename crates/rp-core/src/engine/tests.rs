@@ -101,6 +101,55 @@ fn untracked_sends_add_up_across_streams() {
     assert_eq!(m.send_overflows, 7);
 }
 
+/// Each counter that ends a frame's way to the screen lands in one cause only: powers of two
+/// make any double count or miss show in the sums.
+#[test]
+fn each_drop_counter_maps_to_one_cause() {
+    let net = Counters { corrupt: 1, concealed: 2, ..Default::default() };
+    let sink = SinkStats {
+        dropped_superseded: 8,
+        dropped_waiting_idr: 16,
+        dropped_by_decoder: 32,
+        dropped_no_drawable: 64,
+        frames_dropped: 8 + 16 + 32 + 64,
+        // Counted apart by the sink, never as drops.
+        skipped_hidden: 1 << 20,
+        framegen_left_out: 1 << 21,
+        ..Default::default()
+    };
+    let p = PipeStats { sink, dropped_pool: 128, dropped_gated: 256, ..no_pipe() };
+    let d = DropSplit::of(&net, 4, &p);
+    assert_eq!(d, DropSplit { network: 1 + 2 + 4, late: 8, display: 16 + 32 + 64 + 128 + 256 });
+    assert_eq!(d.total(), 511);
+}
+
+/// With no network loss the total is what `frames_dropped` was before the split: the pipeline's
+/// drops plus the sink's.
+#[test]
+fn without_network_loss_the_total_is_the_old_frames_dropped() {
+    let sink = SinkStats { dropped_superseded: 5, dropped_no_drawable: 3, frames_dropped: 8, ..Default::default() };
+    let p = PipeStats { sink, dropped_pool: 2, dropped_gated: 1, ..no_pipe() };
+    let d = DropSplit::of(&Counters::default(), 0, &p);
+    assert_eq!((d.network, d.late, d.display), (0, 5, 6));
+    assert_eq!(d.total(), p.drops() + sink.frames_dropped);
+}
+
+/// The stats carry the split since the session began, across a reconnect, and
+/// `frames_dropped` stays their sum.
+#[test]
+fn stats_split_drops_across_streams_and_sum_to_frames_dropped() {
+    let sample = |net, asm_skipped| NetSample { now_us: 0, stream_end: true, net, rtt_us: None, idr_requests: 0, asm_skipped, untracked: 0, netcheck: None };
+    let mut m = Meter::default();
+    m.stream_started();
+    m.compose(&sample(Counters { corrupt: 2, concealed: 1, ..Default::default() }, 3), &PATH, no_pipe, AudioStats::default);
+    m.stream_started();
+    m.compose(&sample(Counters { corrupt: 1, ..Default::default() }, 4), &PATH, no_pipe, AudioStats::default);
+    let sink = SinkStats { dropped_superseded: 6, dropped_no_drawable: 2, frames_dropped: 8, ..Default::default() };
+    let s = m.stats(&PipeStats { sink, dropped_pool: 1, ..no_pipe() }, 1_000_000);
+    assert_eq!((s.frames_lost_network, s.frames_late, s.frames_dropped_display), (2 + 1 + 3 + 1 + 4, 6, 3));
+    assert_eq!(s.frames_dropped, s.frames_lost_network + s.frames_late + s.frames_dropped_display);
+}
+
 /// Stats and report intervals run on the session clock, so they stay right across a
 /// reconnect and for the final report, which `run` takes after the last stream ended.
 #[test]
@@ -228,6 +277,8 @@ impl OldMeter {
         self.prev_half_sink = sink;
         let shown = if sink.frames_presented > 0 { d.frames_presented } else { d.frames_decoded };
         let pkts = c.lost + c.received;
+        // The split postdates this reference; it is checked on its own below.
+        let drops = DropSplit::of(&self.total, self.asm_skipped, p);
         SessionStats {
             rtt_ms: self.rtt_ms().unwrap_or(0.0),
             fps_net: c.frames as f32 / dt,
@@ -235,7 +286,10 @@ impl OldMeter {
             fps_generated: d.frames_generated as f32 / dt,
             mbps: c.av_bytes as f32 * 8.0 / dt / 1e6,
             loss_pct: if pkts > 0 { c.lost as f32 * 100.0 / pkts as f32 } else { 0.0 },
-            frames_dropped: p.drops() + sink.frames_dropped,
+            frames_dropped: drops.total(),
+            frames_lost_network: drops.network,
+            frames_late: drops.late,
+            frames_dropped_display: drops.display,
             assembly_ms: if c.frames > 0 { c.latency_sum_us as f32 / c.frames as f32 / 1000.0 } else { 0.0 },
             decode_ms: d.avg_decode_us() as f32 / 1000.0,
             glass_ms: d.avg_glass_us() as f32 / 1000.0,

@@ -1995,6 +1995,9 @@ public struct EngineStats: Equatable, Hashable {
     public var fpsGenerated: Float
     public var mbps: Float
     public var lossPct: Float
+    /**
+     * Frames not shown since the session began: the sum of the three counts below.
+     */
     public var framesDropped: UInt64
     public var assemblyMs: Float
     public var decodeMs: Float
@@ -2003,16 +2006,46 @@ public struct EngineStats: Equatable, Hashable {
      * Smoother motion is held back: this computer makes the extra frames too slowly.
      */
     public var framegenBehind: Bool
+    /**
+     * Of `frames_dropped`: never fully arrived, FEC could not rebuild them, or held back
+     * because they predict from one that didn't. Last with defaults, so existing callers of
+     * the generated constructors keep compiling.
+     */
+    public var framesLostNetwork: UInt64
+    /**
+     * Of `frames_dropped`: decoded, then replaced by a newer frame before the display took
+     * them (frames that arrived bunched).
+     */
+    public var framesLate: UInt64
+    /**
+     * Of `frames_dropped`: dropped on this device (buffers, decoder, display pacing).
+     */
+    public var framesDroppedDisplay: UInt64
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(rttMs: Float, fpsNet: Float, fpsPresented: Float, 
         /**
          * Of `fps_presented`, the frames made between real ones (smoother motion).
-         */fpsGenerated: Float, mbps: Float, lossPct: Float, framesDropped: UInt64, assemblyMs: Float, decodeMs: Float, glassMs: Float, 
+         */fpsGenerated: Float, mbps: Float, lossPct: Float, 
+        /**
+         * Frames not shown since the session began: the sum of the three counts below.
+         */framesDropped: UInt64, assemblyMs: Float, decodeMs: Float, glassMs: Float, 
         /**
          * Smoother motion is held back: this computer makes the extra frames too slowly.
-         */framegenBehind: Bool) {
+         */framegenBehind: Bool, 
+        /**
+         * Of `frames_dropped`: never fully arrived, FEC could not rebuild them, or held back
+         * because they predict from one that didn't. Last with defaults, so existing callers of
+         * the generated constructors keep compiling.
+         */framesLostNetwork: UInt64 = UInt64(0), 
+        /**
+         * Of `frames_dropped`: decoded, then replaced by a newer frame before the display took
+         * them (frames that arrived bunched).
+         */framesLate: UInt64 = UInt64(0), 
+        /**
+         * Of `frames_dropped`: dropped on this device (buffers, decoder, display pacing).
+         */framesDroppedDisplay: UInt64 = UInt64(0)) {
         self.rttMs = rttMs
         self.fpsNet = fpsNet
         self.fpsPresented = fpsPresented
@@ -2024,6 +2057,9 @@ public struct EngineStats: Equatable, Hashable {
         self.decodeMs = decodeMs
         self.glassMs = glassMs
         self.framegenBehind = framegenBehind
+        self.framesLostNetwork = framesLostNetwork
+        self.framesLate = framesLate
+        self.framesDroppedDisplay = framesDroppedDisplay
     }
 
     
@@ -2052,7 +2088,10 @@ public struct FfiConverterTypeEngineStats: FfiConverterRustBuffer {
                 assemblyMs: FfiConverterFloat.read(from: &buf), 
                 decodeMs: FfiConverterFloat.read(from: &buf), 
                 glassMs: FfiConverterFloat.read(from: &buf), 
-                framegenBehind: FfiConverterBool.read(from: &buf)
+                framegenBehind: FfiConverterBool.read(from: &buf), 
+                framesLostNetwork: FfiConverterUInt64.read(from: &buf), 
+                framesLate: FfiConverterUInt64.read(from: &buf), 
+                framesDroppedDisplay: FfiConverterUInt64.read(from: &buf)
         )
     }
 
@@ -2068,6 +2107,9 @@ public struct FfiConverterTypeEngineStats: FfiConverterRustBuffer {
         FfiConverterFloat.write(value.decodeMs, into: &buf)
         FfiConverterFloat.write(value.glassMs, into: &buf)
         FfiConverterBool.write(value.framegenBehind, into: &buf)
+        FfiConverterUInt64.write(value.framesLostNetwork, into: &buf)
+        FfiConverterUInt64.write(value.framesLate, into: &buf)
+        FfiConverterUInt64.write(value.framesDroppedDisplay, into: &buf)
     }
 }
 

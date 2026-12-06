@@ -6,6 +6,8 @@ struct SessionSummary: Sendable, Equatable {
     /// Seconds of picture: stats reports with frames on screen.
     private(set) var seconds = 0
     private(set) var framesDropped: UInt64 = 0
+    /// Of `framesDropped`, the frames lost on the network. The rest were dropped on this device.
+    private(set) var framesLostNetwork: UInt64 = 0
     /// Seconds where the network lost enough data to show (at or above `lossyPct`).
     private(set) var lossySeconds = 0
     private(set) var reconnects = 0
@@ -16,6 +18,8 @@ struct SessionSummary: Sendable, Equatable {
     /// `framesDropped` counts from each stream's start; a reconnect starts it again from zero.
     private var droppedBefore: UInt64 = 0
     private var droppedNow: UInt64 = 0
+    private var lostBefore: UInt64 = 0
+    private var lostNow: UInt64 = 0
 
     /// Loss below this is noise that FEC covers; the HUD never mentions it either.
     static let lossyPct = 2.0
@@ -33,6 +37,9 @@ struct SessionSummary: Sendable, Equatable {
         if s.framesDropped < droppedNow { droppedBefore += droppedNow }
         droppedNow = s.framesDropped
         framesDropped = droppedBefore + droppedNow
+        if s.framesLostNetwork < lostNow { lostBefore += lostNow }
+        lostNow = s.framesLostNetwork
+        framesLostNetwork = lostBefore + lostNow
     }
 
     /// A new stream inside the same game: its drop counter starts again from zero. `linkDropped`
@@ -40,6 +47,8 @@ struct SessionSummary: Sendable, Equatable {
     mutating func restarted(linkDropped: Bool) {
         droppedBefore += droppedNow
         droppedNow = 0
+        lostBefore += lostNow
+        lostNow = 0
         if linkDropped { reconnects += 1 }
     }
 
@@ -74,6 +83,8 @@ struct SessionSummary: Sendable, Equatable {
         if let netCheck, netCheck.fix != .nothing, netCheck.fix != .useCable { return netCheck.advice }
         if lossy { return "Data was lost on the way, so the network is the likely cause." }
         if reconnects > 0 { return "The connection dropped, so the network is the likely cause." }
+        // Low loss can still cost whole frames: FEC could not rebuild them, or they never came.
+        if framesLostNetwork > 0 { return "Frames were lost on the way, so the network is the likely cause." }
         return "The network kept up, so the frames were dropped on this device."
     }
 

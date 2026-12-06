@@ -85,7 +85,7 @@ struct DiagnosticsReportTests {
     }
 
     @Test func keepsStatsLinesWhole() {
-        let line = "stats fps_presented=59.9 fps_net=60.0 dropped=0 glass_ms=4.2 rtt_ms=1.5 mbps=28.75 loss_pct=0.0"
+        let line = "stats fps_presented=59.9 fps_net=60.0 dropped=0 lost_net=0 late=0 dropped_display=0 glass_ms=4.2 rtt_ms=1.5 mbps=28.75 loss_pct=0.0"
         #expect(DiagnosticsReport.redact(line, secrets: ["Living Room", "", "ab"]) == line)
         let engine = "engine frames=60 fec=0 corrupt=0 lost=0 recv=1020 kbytes=3500 late=0 pool=0 gated=0 idr=0"
         #expect(DiagnosticsReport.redact(engine, secrets: []) == engine)

@@ -1,8 +1,8 @@
 import Testing
 @testable import Couchjet
 
-private func second(rtt: Double = 20, loss: Double = 0, dropped: UInt64 = 0, fps: Int = 60) -> StreamStats {
-    StreamStats(rttMs: rtt, fps: fps, lossPct: loss, framesDropped: dropped)
+private func second(rtt: Double = 20, loss: Double = 0, dropped: UInt64 = 0, lost: UInt64 = 0, fps: Int = 60) -> StreamStats {
+    StreamStats(rttMs: rtt, fps: fps, lossPct: loss, framesDropped: dropped, framesLostNetwork: lost)
 }
 
 private func game(_ seconds: Int, _ make: (Int) -> StreamStats) -> SessionSummary {
@@ -81,6 +81,15 @@ struct SessionSummaryTests {
         var s = game(120) { i in second(dropped: UInt64(i / 10)) }
         s.measured(NetCheck(grade: .great, fix: .nothing, advice: "Great: wired, 2 ms"))
         #expect(s.cause == "The network kept up, so the frames were dropped on this device.")
+    }
+
+    /// Frames lost on the network with loss under `lossyPct` are still the network's, not this device's.
+    @Test func framesLostOnTheNetworkUnderLowLossBlameTheNetwork() {
+        var s = game(120) { i in second(loss: 0.5, dropped: UInt64(i / 10), lost: UInt64(i / 20)) }
+        s.measured(NetCheck(grade: .great, fix: .nothing, advice: "Great: wired, 2 ms"))
+        #expect(s.lossySeconds == 0)
+        #expect(s.framesLostNetwork == 5)
+        #expect(s.cause == "Frames were lost on the way, so the network is the likely cause.")
     }
 
     /// One dropped frame a minute goes unnoticed: no cause to name.

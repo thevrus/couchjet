@@ -12,7 +12,7 @@ import org.junit.Test
 class StreamStatsTest {
     private val live = StreamStats(
         rttMs = 12.4, fps = 60, mbps = 24.46, fpsNet = 30, fpsGenerated = 0, lossPct = 0.04,
-        framesDropped = 1234, receiveMs = 2.25, decodeMs = 3.0, displayMs = 1.0,
+        framesDropped = 1234, framesLostNetwork = 1000, framesLate = 200, framesDroppedDisplay = 34, receiveMs = 2.25, decodeMs = 3.0, displayMs = 1.0,
     )
 
     private fun readout(s: StreamStats) = Readout(s, Locale.US)
@@ -22,7 +22,7 @@ class StreamStatsTest {
         val r = readout(StreamStats())
         assertEquals(listOf("–", "–", "–"), r.headlines.map { it.value })
         assertEquals(listOf("–", "–", "–"), r.stages.map { it.text })
-        assertEquals(listOf("–", "–", "–", "–"), r.rows.map { it.second })
+        assertEquals(listOf("–", "–", "–", "–", "–", "–", "–"), r.rows.map { it.second })
         assertTrue(r.shares.isEmpty())
     }
 
@@ -39,7 +39,10 @@ class StreamStatsTest {
         assertEquals(listOf("fps", "ms", "Mbps"), r.headlines.map { it.unit })
         assertEquals(listOf("2.3 ms", "3.0 ms", "1.0 ms"), r.stages.map { it.text })
         assertEquals(
-            listOf("Picture" to "–", "Sent by console" to "30 fps", "Data lost" to "0.0%", "Frames not shown" to "1,234"),
+            listOf(
+                "Picture" to "–", "Sent by console" to "30 fps", "Data lost" to "0.0%", "Frames not shown" to "1,234",
+                "Lost on network" to "1,000", "Arrived late" to "200", "Dropped at display" to "34",
+            ),
             r.rows,
         )
     }
@@ -48,7 +51,7 @@ class StreamStatsTest {
     fun `made smoother appears only when the engine makes frames`() {
         val rows = readout(live.copy(fpsGenerated = 30)).rows
         assertEquals("Made smoother" to "30 fps", rows[2])
-        assertEquals(5, rows.size)
+        assertEquals(8, rows.size)
     }
 
     @Test
@@ -80,7 +83,8 @@ class StreamStatsTest {
     fun `numbers follow the device language`() {
         val r = Readout(live, Locale.GERMANY)
         assertEquals("24,5", r.headlines[2].value)
-        assertEquals("1.234", r.rows.last().second)
+        assertEquals("1.234", r.rows.first { it.first == "Frames not shown" }.second)
+        assertEquals("1.000", r.rows.first { it.first == "Lost on network" }.second)
     }
 
     @Test
@@ -89,11 +93,12 @@ class StreamStatsTest {
             EngineStats(
                 rttMs = 11f, fpsNet = 22f, fpsPresented = 33f, fpsGenerated = 44f, mbps = 55f, lossPct = 6.5f,
                 framesDropped = 77uL, assemblyMs = 8.5f, decodeMs = 9.5f, glassMs = 10.5f, framegenBehind = false,
+                framesLostNetwork = 12uL, framesLate = 13uL, framesDroppedDisplay = 52uL,
             ),
         )
         assertEquals(StreamStats(
             rttMs = 11.0, fps = 33, mbps = 55.0, fpsNet = 22, fpsGenerated = 44, lossPct = 6.5,
-            framesDropped = 77, receiveMs = 8.5, decodeMs = 9.5, displayMs = 10.5,
+            framesDropped = 77, framesLostNetwork = 12, framesLate = 13, framesDroppedDisplay = 52, receiveMs = 8.5, decodeMs = 9.5, displayMs = 10.5,
         ), s)
     }
 
@@ -115,7 +120,10 @@ class StreamStatsTest {
     fun `the table follows the Mac's order, with the picture first and the clock last`() {
         val rows = Readout(live, Locale.US, controller = "64%, charging", picture = "1920 × 1080 · H.265", playingFor = "1:30").rows
         assertEquals(
-            listOf("Picture", "Sent by console", "Data lost", "Frames not shown", "Controller", "Playing for"),
+            listOf(
+                "Picture", "Sent by console", "Data lost", "Frames not shown", "Lost on network", "Arrived late",
+                "Dropped at display", "Controller", "Playing for",
+            ),
             rows.map { it.first },
         )
         assertEquals("1920 × 1080 · H.265", rows.first().second)

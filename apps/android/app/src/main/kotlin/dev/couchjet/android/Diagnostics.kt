@@ -79,7 +79,8 @@ class DiagnosticsLog {
                 note(
                     id,
                     "stats fps_presented=$fpsPresented fps_net=$fpsNet fps_generated=$fpsGenerated " +
-                        "dropped=$framesDropped glass_ms=$glassMs decode_ms=$decodeMs assembly_ms=$assemblyMs " +
+                        "dropped=$framesDropped lost_net=$framesLostNetwork late=$framesLate dropped_display=$framesDroppedDisplay " +
+                        "glass_ms=$glassMs decode_ms=$decodeMs assembly_ms=$assemblyMs " +
                         "rtt_ms=$rttMs mbps=$mbps loss_pct=$lossPct framegen_behind=$framegenBehind",
                 )
             }

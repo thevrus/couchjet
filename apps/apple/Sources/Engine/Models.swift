@@ -276,8 +276,14 @@ struct StreamStats: Sendable, Equatable {
     /// Of `fps`, the frames made between real ones (smoother motion); 0 when it is off.
     var fpsGenerated: Int = 0
     var lossPct: Double = 0
-    /// Since the stream started.
+    /// Since the stream started: the sum of the three causes below.
     var framesDropped: UInt64 = 0
+    /// Of `framesDropped`: never fully arrived, or held back because they predict from one that didn't.
+    var framesLostNetwork: UInt64 = 0
+    /// Of `framesDropped`: replaced by a newer frame before the display took them (frames arrived bunched).
+    var framesLate: UInt64 = 0
+    /// Of `framesDropped`: dropped on this device (buffers, decoder, display pacing).
+    var framesDroppedDisplay: UInt64 = 0
     /// Per-frame averages: collecting a frame's packets, decoding it, decoded to on screen.
     var receiveMs: Double = 0
     var decodeMs: Double = 0

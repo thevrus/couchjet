@@ -18,6 +18,9 @@ class SessionSummary {
         private set
     var framesDropped = 0L
         private set
+    /** Of [framesDropped], the frames lost on the network. The rest were dropped on this device. */
+    var framesLostNetwork = 0L
+        private set
     /** Seconds where the network lost enough data to show (at or above [LOSSY_PCT]). */
     var lossySeconds = 0
         private set
@@ -31,6 +34,8 @@ class SessionSummary {
     /** [StreamStats.framesDropped] counts from each stream's start; a reconnect starts it again from zero. */
     private var droppedBefore = 0L
     private var droppedNow = 0L
+    private var lostBefore = 0L
+    private var lostNow = 0L
 
     /**
      * Feeds one engine event. [streaming] is whether the picture was up when it came, and
@@ -49,6 +54,8 @@ class SessionSummary {
     fun restarted(linkDropped: Boolean) {
         droppedBefore += droppedNow
         droppedNow = 0
+        lostBefore += lostNow
+        lostNow = 0
         if (linkDropped) reconnects++
     }
 
@@ -63,6 +70,9 @@ class SessionSummary {
         if (s.framesDropped < droppedNow) droppedBefore += droppedNow
         droppedNow = s.framesDropped
         framesDropped = droppedBefore + droppedNow
+        if (s.framesLostNetwork < lostNow) lostBefore += lostNow
+        lostNow = s.framesLostNetwork
+        framesLostNetwork = lostBefore + lostNow
     }
 
     fun measured(check: NetVerdict) {
@@ -99,6 +109,8 @@ class SessionSummary {
             netCheck?.let { if (it.fix != EngineFix.NONE && it.fix != EngineFix.USE_CABLE) return it.advice }
             if (lossy) return "Data was lost on the way, so the network is the likely cause."
             if (reconnects > 0) return "The connection dropped, so the network is the likely cause."
+            // Low loss can still cost whole frames: FEC could not rebuild them, or they never came.
+            if (framesLostNetwork > 0) return "Frames were lost on the way, so the network is the likely cause."
             return "The network kept up, so the frames were dropped on this device."
         }
 

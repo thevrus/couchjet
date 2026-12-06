@@ -12,8 +12,8 @@ import uniffi.rp_ffi.EngineStats
 
 /** The same cases and words as the Mac and iPad app's SessionSummaryTests. */
 class SessionSummaryTest {
-    private fun second(rtt: Double = 20.0, loss: Double = 0.0, dropped: Long = 0, fps: Int = 60) =
-        StreamStats(rttMs = rtt, fps = fps, lossPct = loss, framesDropped = dropped)
+    private fun second(rtt: Double = 20.0, loss: Double = 0.0, dropped: Long = 0, lost: Long = 0, fps: Int = 60) =
+        StreamStats(rttMs = rtt, fps = fps, lossPct = loss, framesDropped = dropped, framesLostNetwork = lost)
 
     private fun game(seconds: Int, make: (Int) -> StreamStats) =
         SessionSummary().apply { repeat(seconds) { add(make(it)) } }
@@ -92,6 +92,16 @@ class SessionSummaryTest {
         val s = game(120) { second(dropped = (it / 10).toLong()) }
         s.measured(NetVerdict(EngineGrade.GREAT, EngineFix.NONE, "Great: wired, 2 ms"))
         assertEquals("The network kept up, so the frames were dropped on this device.", s.cause)
+    }
+
+    /** Frames lost on the network with loss under [SessionSummary.LOSSY_PCT] are still the network's, not this device's. */
+    @Test
+    fun `frames lost on the network under low loss blame the network`() {
+        val s = game(120) { second(loss = 0.5, dropped = (it / 10).toLong(), lost = (it / 20).toLong()) }
+        s.measured(NetVerdict(EngineGrade.GREAT, EngineFix.NONE, "Great: wired, 2 ms"))
+        assertEquals(0, s.lossySeconds)
+        assertEquals(5L, s.framesLostNetwork)
+        assertEquals("Frames were lost on the way, so the network is the likely cause.", s.cause)
     }
 
     @Test

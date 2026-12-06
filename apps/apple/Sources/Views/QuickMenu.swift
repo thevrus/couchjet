@@ -394,6 +394,9 @@ private struct StreamReadout: View {
             }
             row("Data lost", measured ? "\(number(stats.lossPct, 1))%" : "–")
             row("Frames not shown", measured ? stats.framesDropped.formatted() : "–")
+            row("Lost on network", measured ? stats.framesLostNetwork.formatted() : "–")
+            row("Arrived late", measured ? stats.framesLate.formatted() : "–")
+            row("Dropped at display", measured ? stats.framesDroppedDisplay.formatted() : "–")
             if let pad, let level = pad.battery {
                 LabeledRow("Controller") {
                     HStack(spacing: 6) {

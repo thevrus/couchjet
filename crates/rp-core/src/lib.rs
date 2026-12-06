@@ -109,7 +109,19 @@ pub struct SessionStats {
     pub fps_generated: f32,
     pub mbps: f32,
     pub loss_pct: f32,
+    /// Frames of the stream that never reached the screen, since the session began: the sum of
+    /// the three counts below.
     pub frames_dropped: u64,
+    /// Lost on the network: a frame that never fully arrived or that FEC could not rebuild, and
+    /// the frames held back after it because they predict from it. A lower bound: one loss that
+    /// spans several frames (one corrupt report for a frame-index gap) counts as one.
+    pub frames_lost_network: u64,
+    /// Late: decoded, then replaced by a newer frame before the display took it. Frames that
+    /// arrive bunched (jitter) end here; so does a stream faster than the display.
+    pub frames_late: u64,
+    /// Dropped at the display: no free buffer, held back until the next IDR after such a drop,
+    /// skipped by the decoder, or no drawable in time.
+    pub frames_dropped_display: u64,
     pub assembly_ms: f32,
     pub decode_ms: f32,
     pub glass_ms: f32,

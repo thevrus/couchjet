@@ -48,11 +48,12 @@ class DiagnosticsTest {
     fun `engine events become lines`() {
         val (log, id) = began()
         log.event(id, EngineEvent.Streaming(1920u, 1080u, true, false))
-        log.event(id, EngineEvent.Stats(EngineStats(4f, 60f, 60f, 0f, 20f, 0f, 2u, 1f, 3f, 5f, false)))
+        log.event(id, EngineEvent.Stats(EngineStats(4f, 60f, 60f, 0f, 20f, 0f, 7u, 1f, 3f, 5f, false, 1u, 2u, 4u)))
         log.event(id, EngineEvent.Ended(null))
         val text = Diagnostics.text(log, device)
         assertTrue(text.contains("Picture: 1920 × 1080 · H.265"))
         assertTrue(text.contains("stats fps_presented=60.0 fps_net=60.0"))
+        assertTrue(text.contains("dropped=7 lost_net=1 late=2 dropped_display=4 glass_ms=5.0"))
         assertTrue(text.contains("Ended: stopped"))
     }
 
