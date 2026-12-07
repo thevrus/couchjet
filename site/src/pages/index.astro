@@ -72,34 +72,6 @@ const small = [
   },
 ];
 
-const inputs = [
-  {
-    name: "DualSense",
-    where: "Wherever you play",
-    works: "Buttons, sticks and rumble. On Mac and iPad, also adaptive triggers, the full touchpad, motion sensors and haptics over USB. On Android, built but not yet tested by hand.",
-  },
-  {
-    name: "Xbox and other controllers",
-    where: "Wherever you play",
-    works: "Buttons and sticks. On Mac and iPad, Share or a paddle stands in for the touchpad.",
-  },
-  {
-    name: "Keyboard and mouse",
-    where: "Mac",
-    works: "WASD, mouse to aim, mouse buttons for R2, L2 and R3. All remappable. Built, not yet tested by hand in a game.",
-  },
-  {
-    name: "On-screen touch controls",
-    where: "iPad and Android",
-    works: "PlayStation or Xbox symbols. On iPhone, only tried in the simulator.",
-  },
-  {
-    name: "Android TV remote",
-    where: "Android TV",
-    works: "Built, not yet tested by hand on a real TV.",
-  },
-];
-
 const both = [
   "Streams your own PS5 or PS4 over home Wi-Fi",
   "Wakes the console from rest mode",
@@ -247,29 +219,6 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
             ))
           }
         </div>
-      </div>
-    </section>
-
-    <section id="controllers" class="band">
-      <div class="wrap">
-        <h2 class="max-w-[52rem] font-display text-h2 font-bold tracking-heading text-ink">
-          Which controllers work
-        </h2>
-        <p class="mt-6 max-w-[40rem] text-lead text-ink/88">
-          Use whatever you have. Anything marked as not yet tested by hand is built and passes automated checks, but nobody has played with it yet.
-        </p>
-
-        <ul class="mt-[clamp(2rem,5vh,3.5rem)]">
-          {
-            inputs.map((i) => (
-              <li class="grid gap-x-8 gap-y-1 border-t border-ink/12 py-5 lg:grid-cols-[14rem_11rem_1fr]">
-                <h3 class="font-display text-title font-semibold tracking-title text-ink">{i.name}</h3>
-                <p class="text-ui text-ink/88">{i.where}</p>
-                <p class="max-w-[36rem] text-ui text-ink/88">{i.works}</p>
-              </li>
-            ))
-          }
-        </ul>
       </div>
     </section>
 

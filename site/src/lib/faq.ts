@@ -28,7 +28,7 @@ export const faqItems: FaqItem[] = [
   },
   {
     q: "Which controllers work?",
-    a: "DualSense works with rumble and adaptive triggers. Xbox controllers work too, without triggers that push back. You can remap any button, or use keyboard and mouse. On iPad, see <a href=\"/guides/dualsense-ipad-remote-play\">DualSense on iPad</a>.",
+    a: "DualSense works with rumble and adaptive triggers. Xbox controllers work too, without triggers that push back. You can remap any button, or use keyboard and mouse. The <a href=\"/guides/ps5-remote-play-controllers\">controllers guide</a> lists what works where. On iPad, see <a href=\"/guides/dualsense-ipad-remote-play\">DualSense on iPad</a>.",
   },
   {
     q: "Why is PS5 Remote Play laggy, and what helps?",
