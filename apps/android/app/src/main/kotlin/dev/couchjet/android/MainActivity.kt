@@ -52,8 +52,9 @@ class MainActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 drawerOpen = { drawer.targetValue == DrawerValue.Open }
                 SettingsDrawer(drawer, byController) {
-                    // The gear and Options open Settings; Options again closes it.
-                    Home(library, pad, onSettings = { scope.launch { if (drawer.isClosed) drawer.open() else drawer.close() } })
+                    // The gear and Options open Settings; Options again closes it. Home takes focus
+                    // back once the drawer has finished closing (isClosed), not when closing starts.
+                    Home(library, pad, settingsShown = !drawer.isClosed, onSettings = { scope.launch { if (drawer.isClosed) drawer.open() else drawer.close() } })
                 }
                 UpdatePrompt()
             }

@@ -131,7 +131,7 @@ private val LocalPrimaryFocus = staticCompositionLocalOf<FocusRequester?> { null
 private fun Modifier.primaryFocus(): Modifier = LocalPrimaryFocus.current?.let { focusRequester(it) } ?: this
 
 @Composable
-fun Home(library: Library, pad: HomePad, onSettings: () -> Unit) {
+fun Home(library: Library, pad: HomePad, settingsShown: Boolean, onSettings: () -> Unit) {
     val primaryFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     DisposableEffect(pad) {
@@ -170,8 +170,9 @@ fun Home(library: Library, pad: HomePad, onSettings: () -> Unit) {
         library.hasScanned -> "none"
         else -> "searching"
     }
-    LaunchedEffect(screen) {
-        if (inputMode.inputMode == InputMode.Keyboard) {
+    // Also when Settings closes: the control that had focus in it is gone, and focus with it.
+    LaunchedEffect(screen, settingsShown) {
+        if (!settingsShown && inputMode.inputMode == InputMode.Keyboard) {
             withFrameNanos { }
             runCatching { primaryFocus.requestFocus() }
             pad.ringShown = true
