@@ -1,5 +1,5 @@
 ---
-import { Layers2, Zap, CodeXml, Gamepad2, MousePointerClick, PictureInPicture2, CirclePlay, TriangleAlert, ArrowRightLeft } from "@lucide/astro";
+import { Layers2, Zap, CodeXml, Gamepad2, CirclePlay, TriangleAlert } from "@lucide/astro";
 import { Image } from "astro:assets";
 import SiteFooter from "../components/SiteFooter.astro";
 import PosterPreload from "../components/PosterPreload.astro";
@@ -23,52 +23,34 @@ const small = [
     anim: "layers",
   },
   {
-    title: "Fast, because it\u2019s Rust",
-    body: "A frame reaches the screen in under 5\u00a0ms. No web wrapper, no garbage-collection pauses, no extra copies of the picture. Our 60\u00a0fps test run dropped no frames.",
-    icon: Zap,
-    anim: "zap",
-  },
-  {
-    title: "Free and open source",
-    body: "No subscription, no ads, no account with us. Anyone can read the code.",
-    icon: CodeXml,
-    anim: "code",
-  },
-  {
-    title: "Your controller, all of it",
-    body: "Rumble and adaptive triggers on DualSense. Xbox controllers work too.",
-    icon: Gamepad2,
-    anim: "pad",
-  },
-  {
-    title: "Keyboard, mouse and touch",
-    body: "No controller nearby? Play with keyboard and mouse, or the on-screen touch controls.",
-    icon: MousePointerClick,
-    anim: "click",
-  },
-  {
-    title: "Play while you work",
-    body: "Picture in Picture shrinks the game to a window over your other apps. The controller keeps working.",
-    icon: PictureInPicture2,
-    anim: "pip",
-  },
-  {
-    title: "A sharper picture",
-    body: "1080p at up to 50\u00a0Mbps, H.265, and HDR on screens that support it. Filters smooth banding, sharpen soft edges and upscale.",
+    title: "One press to play",
+    body: "Couchjet finds your PS5, wakes it from rest mode and drops you into the game. On Mac and iPad, just ask Siri.",
     icon: CirclePlay,
     anim: "play",
   },
   {
-    title: "Knows when something is wrong",
-    body: "A check before every session gives a plain verdict and a fix. On a weak network it drops quality instead of freezing.",
+    title: "Under 5\u00a0ms to the screen",
+    body: "Measured on Mac, from decoded frame to display. Native code, no web wrapper, no extra copies of the picture.",
+    icon: Zap,
+    anim: "zap",
+  },
+  {
+    title: "Play with whatever you have",
+    body: "DualSense with rumble and adaptive triggers, Xbox controllers, keyboard and mouse on Mac, or touch on iPad and Android. Remap any button.",
+    icon: Gamepad2,
+    anim: "pad",
+  },
+  {
+    title: "Tells you what to fix",
+    body: "A check before every game gives a plain verdict on your connection and a fix if it needs one.",
     icon: TriangleAlert,
     anim: "alert",
   },
   {
-    title: "More settings",
-    body: "Switch picture mode, HDR and quality mid-game. Remap any button per controller, set mouse speed, check for stick drift, watch live stats.",
-    icon: ArrowRightLeft,
-    anim: "swap",
+    title: "Free, no subscription",
+    body: "No ads, no account with us, nothing to pay. Anyone can read the code.",
+    icon: CodeXml,
+    anim: "code",
   },
 ];
 
@@ -204,7 +186,7 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
             Everything the console does. Nothing in the way.
           </h2>
           <p class="mt-6 max-w-[40rem] text-lead text-ink/88">
-            Couchjet streams your own PS5 over home Wi-Fi, with Smoother motion, full DualSense support and a check before each session that tells you what to fix.
+            Couchjet streams your own PS5 over home Wi-Fi, with Smoother motion, DualSense and Xbox controllers, and a check before each game that tells you what to fix.
           </p>
         </div>
 
@@ -270,7 +252,7 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
         </table>
 
         <p class="mt-10 max-w-[30rem] text-caption text-ink/88">
-          The Sony column follows what PlayStation&rsquo;s Remote Play pages for PC and Mac list, read on 30&nbsp;November 2026. A dash means the pages don&rsquo;t list it. Features marked new in Couchjet have passed automated checks but not yet hands-on play. Couchjet is not affiliated with Sony Interactive Entertainment. <a href="/guides/ps5-remote-play-apps-compared" class="text-deep underline decoration-from-font underline-offset-[0.18em]">See how five Remote Play apps compare</a>.
+          The Sony column follows what PlayStation&rsquo;s Remote Play pages for PC and Mac list, read on 30&nbsp;November 2026. A dash means the pages don&rsquo;t list it. Picture in Picture and keyboard and mouse on Mac have passed automated checks but not yet hands-on play. Couchjet is not affiliated with Sony Interactive Entertainment. <a href="/guides/ps5-remote-play-apps-compared" class="text-deep underline decoration-from-font underline-offset-[0.18em]">See how five Remote Play apps compare</a>.
         </p>
       </div>
     </section>
@@ -336,11 +318,8 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
       zap: (s) => [[s, { rotate: -4 }, { rotate: 0 }]],
       code: (s) => [[s, { scale: 1.05 }, { scale: 1 }]],
       pad: (s) => [[s, { rotate: -3 }, { rotate: 0 }]],
-      click: (s) => [[s, { x: 1, y: 1 }, { x: 0, y: 0 }]],
-      pip: (s) => [[kids(s).at(-1)!, { x: -1.5, y: -1 }, { x: 0, y: 0 }]],
       play: (s) => [[s, { scale: 1.05 }, { scale: 1 }]],
       alert: (s) => [[s, { rotate: [0, -4, 4, 0] }, undefined, { duration: 0.6, ease: ease.inOut }]],
-      swap: (s) => [[s, { x: 1.5 }, { x: 0 }]],
     };
     for (const f of feats) {
       const make = fx[f.dataset.anim ?? ""];
@@ -463,11 +442,8 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
   .feat[data-anim="zap"] { --hue: 95; }
   .feat[data-anim="code"] { --hue: 150; }
   .feat[data-anim="pad"] { --hue: 300; }
-  .feat[data-anim="click"] { --hue: 205; }
-  .feat[data-anim="pip"] { --hue: 345; }
   .feat[data-anim="play"] { --hue: 30; }
   .feat[data-anim="alert"] { --hue: 70; }
-  .feat[data-anim="swap"] { --hue: 175; }
   /* Hover motion on the icons runs in Motion; fill-box makes each part turn about its own centre. */
   .feat svg, .feat svg * { transform-box: fill-box; transform-origin: center; }
 </style>
