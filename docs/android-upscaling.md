@@ -1,6 +1,6 @@
 # Android upscaling
 
-Status: proposed, 2026-12-06. Reviewed once (Fable, FIX-FIRST, all nine fixes applied). It changes the Android row of `docs/feature-specs.md` §4 from "None in v1" to an opt-in, measured upscaler. **[docs]** means read in official sources on 2026-12-06 (listed at the end). **[verify]** means it has to be checked on a device before anything is built on it.
+Status: proposed, 2026-12-06. Reviewed by Fable (nine fixes applied) and a four-angle cleanup pass. It changes the Android row of `docs/feature-specs.md` §4 from "None in v1" to an opt-in, measured upscaler. **[docs]** means read in official sources on 2026-12-06 (listed at the end). **[verify]** means it has to be checked on a device before anything is built on it.
 
 ## Decision
 
@@ -42,7 +42,7 @@ Most 1080p phones on a good link gain nothing. That is correct, and it is why th
 `feature-specs.md:116` said that routing through GL/ImageReader "risks losing HDR and adds latency".
 
 - **HDR:** this spec doesn't touch it. HDR and 10-bit streams stay on the direct decoder→window path, as Smoother motion already does (`framegen.rs:34`).
-- **Latency:** this is the real cost, and it is measured instead of assumed. The GL path exists today and shows a 60 fps frame "at once" with one draw (`framegen.rs:22`). It still has to beat or match the direct path on decoded→glass before the toggle can default on (see Gate).
+- **Latency:** this is the real cost, and it is measured instead of assumed. The GL path exists today and shows a 60 fps frame "at once" with one draw (`framegen.rs:22`). It still has to beat or match the direct path on decoded→glass before the switch can default on (see Measuring decoded→glass).
 
 ## Pipeline
 
@@ -56,145 +56,132 @@ What exists today in `crates/rp-media/src/android/`:
 New, inside the GL path:
 
 1. **Blit:** external texture → private `RGBA8` texture at stream size. `blit.frag` already does the crop and the driver's YUV→RGB.
-   - A separate pass is needed because SGSR uses `textureGather` on a `sampler2D` **[docs]**, and gather on an external sampler isn't a documented option.
-   - The output is gamma-encoded BT.709 in 0–1. That is what SGSR's 8/255 thresholds imply. The repo doesn't state it **[docs, inferred]**.
-   - When Smoother motion is on, the generated frame comes out at this point instead (its warp pass renders here, not into the window).
+   - It is a separate pass because SGSR uses `textureGather` on a `sampler2D` **[docs]**. Gather on an external sampler isn't a documented option.
+   - The output is gamma-encoded BT.709 in 0–1. SGSR's 8/255 thresholds imply that range, but the repo doesn't state it **[docs, inferred]**.
+   - When Smoother motion is on, `warp.frag` renders the generated frame straight into this texture rather than the window, so there is no extra copy. A real frame shown twice is not blitted again.
+   - **Worth timing in step 4:** a fused variant. Patch SGSR to read `samplerExternalOES` with four `texture()` taps in place of each gather, so there is no blit pass. On a tiled GPU this saves one stream-size write and read per frame. Keep whichever measures faster.
 2. **SGSR pass:** `RGBA8` texture → window back buffer at **output size**.
-   - Set `OperationMode` to 1 (RGBA) with the default `EdgeSharpness` of 2.0 and an `EdgeThreshold` of 8/255. Those are the repo's mobile defaults **[docs]**. Edge-direction mode stays off.
-   - Vendor one file, `sgsr1_shader_mobile.frag`, with its licence header.
-   - Strip its `#version` line, because `Program::new` prepends its own header (`gl.rs:264`). The prepended header carries the version and extension chosen by the probe (see GLES version).
+   - `OperationMode` 1 (RGBA), `EdgeSharpness` 2.0, `EdgeThreshold` 8/255. These are the repo's mobile defaults **[docs]**. Edge-direction mode stays off.
+   - Vendor `sgsr1_shader_mobile.frag` with its licence header, and strip its `#version` line. `Program::new` prepends its own header (`gl.rs:264`), which is `#version 310 es`.
    - Pair it with a vertex shader of our own. The repo ships fragment only **[docs]**.
-3. **Window geometry and output size:**
-   - Native code has no view size today: `surfaceChanged` is empty (`StreamActivity.kt:407`), and `Gl.size` drives both the viewport and `able()`.
-   - Add `McSink::set_output_size(w, h)`, called from `surfaceChanged` with physical pixels.
+3. **Output size:**
+   - Native code has no view size today. `surfaceChanged` is empty (`StreamActivity.kt:407`), and `Gl.size` drives both the viewport and `able()`.
+   - First try reading the surface size natively with `ANativeWindow_getWidth/Height` after `set_buffers_geometry(0, 0, …)` (`gl.rs:209`) **[verify that it tracks rotation and split screen]**. Only if it doesn't, add `McSink::set_output_size(w, h)` from `surfaceChanged`.
    - Split `Gl.size` into `stream` and `output`.
-   - The sink computes the scale (output / stream, longer axis) at `configure`. That gives the stream-start decision.
-   - While upscaling, `set_buffers_geometry` takes the output size. It is re-set on `set_output_size` (rotation, split screen, a TV mode change), and the EGL surface is recreated then, not per frame.
+   - The sink computes the scale (output / stream, longer axis) at `configure`.
+   - While upscaling, `set_buffers_geometry` takes the output size. The EGL surface is recreated only when that size actually changes, not on every `surfaceChanged`.
    - With upscaling off, the buffers stay stream-sized as today.
 
-**Capability probe.** SGSR declares `#version 300 es` but calls `textureGather` with a component argument. That is core in GLES 3.1, or `GL_EXT_texture_gather` on 3.0 **[docs + verify]**. Our context asks for ES 3 (`gl.rs`).
+**Capability probe.** SGSR calls `textureGather` with a component argument, which is core GLES 3.1 **[docs + verify]**. Require 3.1. The 3.0 + `GL_EXT_texture_gather` route is left out: such devices are unlikely to meet the budget, and it would be a second shader header to test.
 
-No GL context exists before a GL-path stream, so probe once per app install and OS version, on an `EGL` pbuffer context, and cache the result:
+The probe runs on a background thread on an `EGL` pbuffer context, the first time Settings opens or a stream starts, never at launch. It does this:
 
-- Read `GL_VERSION` and `GL_EXTENSIONS`.
-- If 3.1+, the prepended header uses `#version 310 es`.
-- Else, if `GL_EXT_texture_gather` is present, it uses `#version 300 es` plus `#extension GL_EXT_texture_gather : require`.
-- Else, no upscaler.
-- Compile and link the SGSR program. Failure means no upscaler, logged once to logcat (tag `rp-media`).
+- Read `GL_VERSION`. Anything below 3.1 means no upscaler.
 - Check `GL_EXT_disjoint_timer_query`. Without it the budget can't be proven, so there is no upscaler unless `RP_MEDIA_UPSCALE=sgsr` forces one.
+- Compile and link the SGSR program. Failure means no upscaler, logged once to logcat (tag `rp-media`). Keep the binary (`glGetProgramBinary`) so a stream doesn't compile again.
+- Cache the result, keyed by app version and OS version (drivers change with either). A budget failure (see Gate) is written into the same cached result. There is no separate failure store.
 
-Only a passing probe makes the Settings switch visible and lets a stream enter the GL path for upscaling.
+Only a passing probe with no recorded failure makes the Settings switch visible and lets a stream enter the GL path for upscaling.
 
-**Switching paths.** The decoder renders into either the window or the reader, never both. The sink can still move it during a stream: it drops the session and asks for an IDR, as `set_frame_generation` and a framegen failure already do (`mod.rs:469`, `mod.rs:546`). So:
+**Switching paths.** The decoder renders into either the window or the reader, never both. The sink can still move it during a stream: it drops the session and asks for an IDR, as `set_frame_generation` and a framegen failure already do (`mod.rs:469`, `mod.rs:546`).
 
-- **At stream start**, use the GL path if Smoother motion is on, or if Sharper picture is on, the probe passed and the scale is ≥ 1.25×.
-- **Budget failure with Smoother motion off:** reopen on the direct path (one IDR) with stream-sized buffers. A stream must never sit on the GL path paying its cost for nothing.
-- **Budget failure with Smoother motion on:** stay in GL, draw bilinear into stream-sized buffers, and let the compositor scale as today.
-- **A rotation that drops the scale below 1.25×:** handled the same way as a budget failure.
+- **At stream start**, use the GL path if Smoother motion is on, or if the gate holds (below).
+- **When the gate stops holding** (budget failure, or a rotation that drops the scale below 1.25×):
+  - With Smoother motion off, reopen on the direct path (one IDR) with stream-sized buffers. A stream must never sit on the GL path paying its cost for nothing.
+  - With Smoother motion on, stay in GL and draw bilinear into stream-sized buffers.
 
 ## Gate
 
-The gate lives in `rp-media`, as Apple's MetalFX rule does (`apple/present.rs:127`). `DisplayCaps` and an `rp-core` gate exist only in `feature-specs.md`, not in code. Moving both platforms' gates to `rp-core` is a separate change. Write the gate as a pure function so it can be unit-tested.
+Write the gate as one platform-neutral pure function in `rp-media`: `fn(probe, format, stream, output, gpu_p95) -> Decision`, unit-tested. Apple's MetalFX rule (`apple/present.rs:127`) is the same shape (SDR, enlarging, about 1 ms) and should call it too. Apple has no live budget check because it was measured once, at about 1 ms on an M5. `DisplayCaps` and an `rp-core` gate exist only in `feature-specs.md`. Moving the function there later is a file move.
 
 Run SGSR only when all of these hold:
 
-- The probe passed.
+- The probe passed, and has no recorded failure for this output size.
 - 8-bit SDR BT.709 at 1920×1080 or less, the same check as `fits` (`framegen.rs:111`).
 - Output size / stream size ≥ 1.25 on the longer axis.
-- The SGSR pass's GPU-time p95 is < 1.0 ms over a 120-frame window. A failure counts only after **3 consecutive failing windows** (about 6 s at 60 fps), so one hitch doesn't kill it.
+- The SGSR pass's GPU-time p95 is < 1.0 ms over a 360-frame window (about 6 s at 60 fps, so one hitch doesn't kill it). Use the existing `LatencyHistogram` (`latency.rs:17`, `percentile_us` at `:107`), as Apple's stats do.
 
 How GPU time is measured:
 
-- Use `GL_EXT_disjoint_timer_query`, with `TIME_ELAPSED_EXT` around the SGSR draw only.
-- Use a small ring of queries (4), because a real and a generated frame can each have an SGSR draw in flight.
+- `GL_EXT_disjoint_timer_query`, `TIME_ELAPSED_EXT` around the SGSR draw only. Use enough queries to cover the draws in flight (a real and a generated frame).
 - Read results one frame late, and drop a sample when `GPU_DISJOINT_EXT` is set **[docs]**.
-- Tiled GPUs may give coarse timestamps or one timestamp per FBO **[docs]**. The SGSR draw is its own render pass into the window, so it gets its own timing.
+- Tiled GPUs may give coarse timestamps, or one timestamp per FBO **[docs]**. The SGSR draw is its own render pass into the window, so it is timed separately.
+- Time every frame until the first full window passes, then 1 frame in 8. Go back to every frame after an output-size change.
 
-Keep it apart from framegen's budget:
+Keep it apart from framegen's budget, so a failing upscaler never turns off frame generation:
 
-- `interpolate` times its own draw with `glFinish` and feeds `pacer.ran` (`framegen.rs:522`).
-- The SGSR draw for a generated frame goes **after** that timed span, so it is not counted in `took_us`.
-- `REAL_EARLY` (3 ms, `framegen.rs:78`) is how early the real frame is drawn before its slot. It must now cover blit plus SGSR. Re-measure it at 4K output, and raise it by the measured SGSR p95 if needed.
+- `interpolate` times its own draw with `glFinish` and feeds `pacer.ran` (`framegen.rs:522`). The SGSR draw for a generated frame goes after that timed span.
+- `REAL_EARLY` (3 ms, `framegen.rs:78`) must now cover blit plus SGSR. Re-measure it at 4K output, and raise it by the measured SGSR p95 if needed.
+- Not in v1: one per-slot GPU-cost ledger in the pacer with named spans (generate, blit, upscale), which would compute `REAL_EARLY` instead of fixing it. It would also merge the two timing mechanisms.
 
-What happens when the budget fails:
+A budget failure switches paths (above) and writes the failure into the cached probe result for this output size. The next stream starts on the direct path with no wasted IDR. The switch then reads "Off on this screen (too slow)".
 
-- Switch paths as above for the rest of the stream.
-- Remember the failure per device model and output size, in app storage (not the network).
-- After failures in two separate streams, the switch reads "Off on this screen (too slow)".
-- The stored failure expires on an app update or an OS update, because drivers change.
+## Measuring decoded→glass
 
-Defaulting on needs both:
+**Default-on rule (it is also the stop condition in build step 2):**
 
-- A side-by-side run on the same device and the same stream (direct path vs GL path with SGSR) shows a decoded→glass p95 rise of ≤ 2 ms.
-- A person has judged the picture. Until both are recorded for at least one phone and one TV, the toggle is **off by default** and labelled Beta.
+- A side-by-side run on the same device and stream, direct path vs GL path with SGSR, shows a decoded→glass p95 rise of ≤ 2 ms.
+- A person has judged the picture.
+- Until both are recorded for at least one phone and one TV, the switch is **off by default** and labelled Beta.
 
-## Measuring decoded→glass on both paths
+The A/B has to use **one clock for both paths**. The EGL display-present time and MediaCodec's render callback are different events, so a 2 ms comparison across them is unsound.
 
-Neither path records glass time today. `gl.rs` looks up `EGL_ANDROID_get_frame_timestamps`, but its `last_shown` (`gl.rs:827`) only feeds the pacer's phase, and nothing on Android writes `glass_us_sum`.
-
-The A/B has to use **one clock for both paths**. The EGL display-present time and MediaCodec's render callback are different events, so a 2 ms comparison across them is unsound. Do this:
-
-- **A/B source (the gate's evidence):** take per-layer present times from `adb shell dumpsys SurfaceFlinger --latency <layer>` for the SurfaceView layer. Match them to decode-done times logged by the sink with the same `CLOCK_MONOTONIC` **[verify that its columns and units hold on each test device]**. It is the same tool for both paths, it is offline, and it needs no app code.
-- **Live stats (later, nice to have):**
-  - On the GL path, record frame id → pts and fill `glass_us_sum` from `EGL_DISPLAY_PRESENT_TIME_ANDROID`.
-  - On the direct path, `AMediaCodec_setOnFrameRenderedCallback` is **[verify]**. It is probably API 33, which is above `minSdk` 30. Look it up at run time with `dlsym`, and leave the stat empty where it's missing.
-  - Never compare the two live numbers against each other.
+- Take per-layer present times from `adb shell dumpsys SurfaceFlinger --latency <layer>` for the SurfaceView layer **[verify that columns and units hold on each test device]**.
+- Join them with the sink's existing decode-done timestamps (`android/mod.rs:284`), taken on `monotonic_ns()` (`:361`).
+- That script is the only new tool.
+- Live glass stats on Android are a separate change. The GL path's frame-ID ring and `frame_times()` (`gl.rs:162`, `:868`) would feed the existing `glass_us_sum` (`lib.rs:315`).
 
 ## Interfaces
 
 - `McSink` gains:
-  - `set_upscale(bool)`, which behaves like `set_frame_generation` (`mod.rs:469`): a change mid-stream takes effect at the next IDR.
-  - `set_output_size(w, h)`.
-  - `upscaler_available() -> bool`, from the cached probe.
-  - These are exposed through rp-ffi, so the Kotlin bindings regenerate.
-- No `DisplayCaps` in v1 (see Gate).
-- The env override is `RP_MEDIA_UPSCALE=sgsr|off`, matching Apple's `RP_MEDIA_UPSCALE=metalfx`.
+  - `set_upscale(bool)`, behaving like `set_frame_generation` (`mod.rs:469`).
+  - `upscaler_available() -> bool`, read from the cached probe.
+  - Both are exposed through rp-ffi.
+- `set_output_size(w, h)` exists only if `ANativeWindow_getWidth` falls short (see Pipeline).
+- `RP_MEDIA_UPSCALE` gains the values `sgsr` and `off` on Android. It is the same variable Apple reads with `metalfx` (`apple/present.rs:130`).
 - Stats:
   - `upscale: off | sgsr | bilinear-fallback`
   - `upscale_gpu_p95_us`
-  - Both go into the overlay line and the diagnostics report.
+  - Both appear in the overlay line and the diagnostics report.
 - Settings (Kotlin):
-  - Add a "Sharper picture" switch under Picture: "Sharpens the picture when the screen is larger than the stream. Uses a little more battery."
+  - A "Sharper picture" switch under Picture: "Sharpens the picture when the screen is larger than the stream. Uses a little more battery."
   - It is hidden when `upscaler_available()` is false.
-  - Per the copy rule, it uses no semicolons.
 
 ## Licence
 
-Vendor the one SGSR GLSL file with its BSD 3-clause header. Add the notice to `apps/licenses` and the in-app licence list.
+Add SGSR's BSD 3-clause notice to `apps/licenses` and the in-app licence list.
 
 ## Build order
 
-1. **Prereq:** the decode-done log on the same monotonic clock, plus a script that joins it with `dumpsys SurfaceFlinger --latency`. Prove it on a device with one baseline run of the direct path.
-2. **Prereq:** GL path vs direct path, decoded→glass at 60 fps, measured with that script. For the GL run, force Smoother motion on with a 60 fps game so nothing is generated (`RP_MEDIA_FRAMEGEN=1`). If the GL path alone costs more than 2 ms p95, stop here. The upscaler can't pay for that.
-3. Add `set_output_size` and the `Gl.size` split, then the capability probe on a pbuffer.
-4. Blit to `RGBA8`, the SGSR pass and the window geometry change. Force it with `RP_MEDIA_UPSCALE=sgsr`. Log GPU time from the query ring.
-5. Add the gate function in `rp-media` with unit tests: scale threshold, SDR check, p95 window, 3 consecutive windows, dropping disjoint samples, and the two-stream memory with expiry. Then wire the switch back to the direct path, and re-measure `REAL_EARLY`.
+1. **Prereq:** the `dumpsys SurfaceFlinger --latency` join script. Prove it on a device with one baseline run of the direct path.
+2. **Prereq:** the GL path alone vs the direct path at 60 fps. For the GL run, force Smoother motion on with a 60 fps game so nothing is generated (`RP_MEDIA_FRAMEGEN=1`). If the GL path costs more than 2 ms p95, stop here.
+3. Output size (`ANativeWindow_getWidth` first), the `Gl.size` split, and the probe.
+4. Blit (or fused) + SGSR and the window geometry. Force it with `RP_MEDIA_UPSCALE=sgsr`, and log GPU time.
+5. The shared gate function and its tests, the path switch, failure recording, and re-measuring `REAL_EARLY`.
 6. FFI, stats and the Settings switch (off by default, Beta).
-7. Device runs:
-   - SHIELD TV at 4K (2× scale, the worst GPU-time case).
-   - One QHD phone or tablet.
-   - One phone on Light quality.
-   - A person judges the picture each time.
-   - Record the numbers in this doc. Default it on only where the gate's numbers hold.
+7. Device runs, each with a person judging the picture. Record the numbers here:
+   - SHIELD TV at 4K (2×, the worst GPU-time case)
+   - one QHD phone or tablet
+   - one phone on Light quality
 
 ## Risks
 
 - **SHIELD's GPU at 4K output:**
-  - SGSR cost scales linearly with output pixels **[docs]**. 8.3 MP is about 3.5× Qualcomm's test output.
-  - Extrapolating their 0.30 to 0.48 ms gives roughly 1.0 to 1.7 ms on Adreno 6xx/7xx. Tegra X1 is older and is not an Adreno.
-  - The TV may fail the 1 ms budget. That is the gate working, not a bug.
-- **Non-Adreno GPUs (Mali, Tegra):** the shader is plain GLSL and "tailored to Adreno" **[docs]**. Correctness elsewhere is **[verify]** on each device run.
-- **Compositor overlay:** the window buffer grows from stream size to screen size. SurfaceFlinger may still place it on an overlay plane, but that isn't guaranteed **[docs: HWC overlay support varies by device]**. The glass-time comparison catches it.
-- **Battery:** a full-screen GL pass every frame. Measure it with `dumpsys batterystats` over a 30 min run on the phone **[verify]**.
-- **Smoother motion + Sharper picture together:** the costs add up in each frame slot. They are measured apart (see Gate), so a failing upscaler doesn't turn off frame generation. `REAL_EARLY` has to cover both.
+  - SGSR cost scales linearly with output pixels **[docs]**. 8.3 MP is about 3.5× Qualcomm's test output, which works out to roughly 1.0 to 1.7 ms on Adreno 6xx/7xx.
+  - Tegra X1 is older and isn't an Adreno.
+  - The TV may fail the budget. That is the gate working.
+  - 4K output buffers also take about 33 MB each.
+  - A 1440p output cap with the compositor doing the rest is the fallback to try if it fails.
+- **Non-Adreno GPUs (Mali, Tegra):** the shader is plain GLSL but "tailored to Adreno" **[docs]**. Whether it renders correctly is **[verify]** on each device run.
+- **Compositor overlay:** a screen-sized buffer may lose the overlay plane. HWC support varies by device **[docs]**. The A/B catches it.
+- **Battery:** a full-screen GL pass every frame. Measure with `dumpsys batterystats` over 30 min on the phone **[verify]**.
 
 ## Ownership
 
 | Work | Owner |
 |---|---|
-| Blit/SGSR pass, probe, output size, window geometry, GPU timing, gate, decode-done log | rp-media session |
-| `set_upscale`, `set_output_size`, `upscaler_available`, stats over FFI | rp-ffi session |
-| A/B join script for `dumpsys SurfaceFlinger --latency` | rp-media session (under `tools/`) |
+| Passes, probe, output size, GPU timing, gate, A/B script (`tools/`) | rp-media session |
+| FFI calls and stats | rp-ffi session |
 | Settings switch, copy, licence list | Android app owner |
 | Device runs, picture judgment | A person with a slot in the device queue |
 
