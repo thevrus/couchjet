@@ -29,7 +29,6 @@ pub const CTRL_SESSION_ID_TIMEOUT: Duration = Duration::from_millis(10000);
 pub const MAX_INIT_REQUESTS: usize = 3;
 /// HTTP request and response header buffers are 512 bytes.
 pub const HTTP_BUF_SIZE: usize = 512;
-pub const HANDSHAKE_KEY_SIZE: usize = 16;
 pub const DID_SIZE: usize = 32;
 
 /// RP-Application-Reason codes.

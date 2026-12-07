@@ -13,8 +13,6 @@
 
 /// Primitive polynomial for w = 8.
 pub const PRIM_POLY: u16 = 0x11d;
-/// Word size w in bits.
-pub const WORD_SIZE: usize = 8;
 /// A Cauchy matrix over GF(2^w) needs k + m <= 2^w.
 pub const MAX_UNITS: usize = 256;
 

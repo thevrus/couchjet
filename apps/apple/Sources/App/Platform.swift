@@ -85,15 +85,6 @@ extension PlatformScreen {
         #endif
     }
 
-    /// Whether any display can use "Sharper picture" (a Mac may have none built in; an iPad always does).
-    @MainActor static var hasBuiltIn: Bool {
-        #if os(macOS)
-        NSScreen.screens.contains(where: \.isBuiltIn)
-        #else
-        true
-        #endif
-    }
-
     /// Fires when a display is attached or removed, or changes mode (refresh rate included).
     /// One shared publisher, so a view that re-renders keeps its subscription.
     @MainActor static let changes: AnyPublisher<Void, Never> = {
