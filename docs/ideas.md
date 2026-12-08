@@ -57,7 +57,7 @@ Both paid clients cover iPhone and Windows, which raises the value of those two 
 | 4 | Update the site's comparison table | High | Low | Add the two paid clients with prices. "Free on every device" against $39.99 |
 | 5 | Homebrew cask, TestFlight, Obtainium or F-Droid | High | Low to medium | Replaces "build from source" for the previews. TestFlight needs App Store review |
 | 6 | Turn the console off when the stream ends | Medium | Low | Also in "Next" |
-| 7 | Idle auto-stop | Medium | Low | No input for N minutes ends the stream and frees the console. Pairs with turning the console off |
+| 7 | Idle auto-stop | Medium | Low | No input for N minutes ends the stream and frees the console. Pairs with turning the console off. Warn on screen before stopping, as the PS Portal does before its 10-minute idle disconnect in cloud sessions |
 | 8 | Mic noise suppression and echo cancelling | Medium | Low | The open-source client has it. Apple's voice processing provides it on Mac and iPad |
 | 9 | Settings backup and iCloud sync | Medium | Low | Two paid clients have it. Saves redoing remaps. Waits for the first public release: the ad hoc signed Mac app and AltStore or SideStore installs can't carry the iCloud entitlement |
 | 10 | Zoom and stretch view modes | Medium | Low | Built in the Apple app (Picture fit: Fit, Fill, Safe zoom, and pinch to zoom on iPad and iPhone), not yet tried by hand. Android still to do |
@@ -65,7 +65,7 @@ Both paid clients cover iPhone and Windows, which raises the value of those two 
 | 12 | iPhone app | High | Medium | Layout work on the iPad target, plus touch controls for a small screen |
 | 13 | Couch co-op | High | Medium | On the roadmap under "Next". The newer paid client has it, and reviews of the older one ask for it |
 | 14 | STUN client and NAT check for internet play | High | Medium | Built: STUN, hole punching, and a NAT check in Settings that compares the mapped port from two STUN servers (RFC 5780 section 4.3). A test on a real device away from home is still open (see "Next") |
-| 15 | Sign-in by QR code | Medium | Low to medium | "Companion pairing" in "Next". The older paid client does it on TV and PC |
+| 15 | Sign-in by QR code | Medium | Low to medium | "Companion pairing" in "Next". The older paid client does it on TV and PC. The PS Portal uses QR codes for public Wi-Fi sign-in (2024) and new-account setup (2026). Android TV gains most |
 | 16 | Per-game profiles | Medium | Low to medium | Remember remaps, picture mode and Smoother motion per title. Depends on how reliable the title shown for "playing" is |
 | 17 | Input latency tuning | Medium | Medium | Also in "Next" |
 | 19 | Type on a keyboard into PS5 text fields | Medium | Medium | The protocol's on-screen-keyboard channel, with paste and dictation. Needs testing on the console |
@@ -77,9 +77,21 @@ Added 2026-12-06 from user posts about switching apps and from the official page
 
 | # | Idea | Value | Effort | Notes |
 |---|---|---|---|---|
-| 23 | Session summary when the stream ends | High | Low | Built in the Mac, iPad and Android apps, not yet tried by hand: play time, average delay, frames dropped, reconnects and the likely cause, on the end screen and as "Last game" on the console's page. The cause comes from the engine's connection check, else from loss or drops. The PC streaming client shows a latency message after each stream |
+| 23 | Session summary when the stream ends | High | Low | Built in the Mac, iPad and Android apps, not yet tried by hand: play time, average delay, frames dropped, reconnects and the likely cause, on the end screen and as "Last game" on the console's page. The cause comes from the engine's connection check, else from loss or drops. The PC streaming client shows a latency message after each stream. The PS Portal ends cloud sessions with a one-tap quality rating |
 | 24 | Split dropped frames in the overlay | High | Low to medium | Lost on the network, late (jitter) or dropped at the display, plus delay variance. The PC streaming client shows all three. Answers "is it the app or my Wi-Fi?" Grade each number in the colours the status line already uses |
 | 25 | HDR highlight brightness | Medium | Medium | Users of a paid client report HDR highlights too bright on phones and tablets. A peak-brightness choice in the HDR tone mapping (`rp-media`), not a general picture slider (see Skip). Waits for an `rp-media` owner and a person to judge the picture |
+
+Added 2026-12-07 from the PS Portal update posts on the PlayStation Blog (June 2024 to December 2026). Most of that work is cloud streaming, which stays in Skip. These are the parts that fit a Remote Play client.
+
+| # | Idea | Value | Effort | Notes |
+|---|---|---|---|---|
+| 26 | 3D Audio in Remote Play | Medium | Medium to high | The PS Portal has offered it with headphones or PlayStation Link since November 2025, so the console can render 3D audio for a Remote Play client. This replaces the old Skip reason ("the console sends stereo"). How the client asks for it (maybe a headphone flag at session start) and what audio comes back are unknown. Needs a PS Portal capture |
+| 27 | Remaining playtime for child accounts | Medium | Low to medium | `PlayTimeLeft = 18` exists in `rp-proto/src/proto.rs`, but nothing reads it. Show the time left in the quick menu and a toast when it runs low, as the PS Portal does since December 2026. Whether the PS5 sends it during Remote Play is unknown. Needs a child account with a time limit and a capture |
+| 28 | Accessibility pass on the screens before the stream | Medium | Low | VoiceOver, TalkBack and the largest text size through discovery, pairing, PIN entry and sign-in. During Remote Play the PS5's own settings apply, so these are the only screens ours cover. The PS Portal added Large Text and Screen Reader to its sign-in screen in December 2026 |
+| 29 | Network status from the quick menu | Medium | Low | Already built: the quick menu opens on the stream readout (`QuickMenu.swift`, `ReadoutPanel` in `StreamMenu.kt`). The PS Portal puts it under Quick menu > Troubleshoot > Show Network Status (November 2025) |
+| 30 | Quality names that say what changes | Low | Low | Already covered. The PS Portal names its modes "1080p Standard" and "1080p High Quality" and applies a change only after the player restarts the session (March 2026). Our Settings note under each Picture choice gives its upside and cost on both apps, and a change in the quick menu restarts the stream by itself ("Switching to…", `switchPicture` in `StreamView.swift`). Resolution names would fit poorly, since Automatic and Smoothest change the size too |
+| 31 | Touchpad touch feedback | Low | Low | Built in the iPad and iPhone app, not yet tried by hand: a dark mark under each finger on the lit touchpad pill, where the console reads it (`TouchpadFingers` in `TouchPad.swift`). The PS Portal added touchpad feedback in June 2024. Android still to do |
+| 32 | PS button opens the quick menu | Low | Low | The PS Portal opens its quick menu with the PS button (December 2026). Ours must still send PS to the console, so a long press could split the two |
 
 ## Skip
 | Idea | Why |
@@ -95,7 +107,6 @@ Added 2026-12-06 from user posts about switching apps and from the official page
 | Lock quality (never lower resolution) | Few would choose a frozen picture over a soft one, and dropping quality instead of freezing is a feature we advertise |
 | Vision Pro app | Small audience, a new input model, and both paid clients are already there |
 | Frame generation from 60 to 120 fps | Adds delay to games that are already smooth |
-| Spatial audio | The console sends stereo; spatialising it adds nothing real |
 | Controller-only mode, streamer mode, output for streamers, Live Activity, Mac menu bar item, moving a game between devices | Checklist features with few users. The widget and Siri already cover quick start |
 | Ambient glow in the bars around the picture | Anything drawn over or behind the bars takes the Mac full-screen picture off the direct-to-display path, which costs about a frame (see e8183db). Sampling colours cheaply would also need a new rp-ffi call |
 | Public compatibility table | Needs uploads from users, which conflicts with the "no analytics" promise |
