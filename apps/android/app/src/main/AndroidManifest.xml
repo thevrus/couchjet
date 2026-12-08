@@ -25,6 +25,7 @@
 
     <application
         android:name=".CouchjetApp"
+        android:appCategory="game"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:banner="@drawable/banner"

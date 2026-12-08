@@ -12,10 +12,10 @@ import android.content.SharedPreferences
  * are analog and reach the console as they are.
  */
 enum class PadButton(val saved: String, val bit: UInt, val title: String) {
-    A("a", Btn.CROSS, "Cross (A)"),
-    B("b", Btn.CIRCLE, "Circle (B)"),
-    X("x", Btn.SQUARE, "Square (X)"),
-    Y("y", Btn.TRIANGLE, "Triangle (Y)"),
+    A("a", Btn.CROSS, "Cross (bottom)"),
+    B("b", Btn.CIRCLE, "Circle (right)"),
+    X("x", Btn.SQUARE, "Square (left)"),
+    Y("y", Btn.TRIANGLE, "Triangle (top)"),
     Up("up", Btn.UP, "D-pad up"),
     Down("down", Btn.DOWN, "D-pad down"),
     Left("left", Btn.LEFT, "D-pad left"),

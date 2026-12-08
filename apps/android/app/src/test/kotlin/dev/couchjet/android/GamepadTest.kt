@@ -202,4 +202,19 @@ class GamepadTest {
         gamepads.tick(700)
         assertFalse("no tap from its release", pad.active)
     }
+
+    @Test
+    fun `rumble plays on the pad, else on a handheld's body, else nowhere`() {
+        assertEquals(RumbleOut.Pad, rumbleOut(padMotors = 2, external = true))
+        assertEquals(RumbleOut.Pad, rumbleOut(padMotors = 1, external = false))
+        assertEquals(RumbleOut.Body, rumbleOut(padMotors = 0, external = false))
+        assertEquals(RumbleOut.Nowhere, rumbleOut(padMotors = 0, external = true))
+    }
+
+    @Test
+    fun `Home names a connected pad before the built-in controls`() {
+        assertEquals("dualsense", shownPad(listOf("built-in", "dualsense")) { it != "built-in" })
+        assertEquals("built-in", shownPad(listOf("built-in")) { it != "built-in" })
+        assertEquals(null, shownPad(emptyList<String>()) { true })
+    }
 }

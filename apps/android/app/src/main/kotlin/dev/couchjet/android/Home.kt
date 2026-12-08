@@ -31,6 +31,7 @@ import kotlin.math.roundToInt
 import android.content.Context
 import android.content.Intent
 import android.hardware.BatteryState
+import android.os.BatteryManager
 import android.view.KeyEvent
 import android.hardware.input.InputManager
 import android.os.Build
@@ -558,7 +559,7 @@ private fun ConnectionRow(console: Console) {
 
 private data class Pad(val name: String, val charging: Boolean, val battery: Float?)
 
-/** The first game controller, with its battery, kept current as pads come and go. */
+/** The game controller Home names ([shownPad]), with its battery, kept current as pads come and go. */
 @Composable
 private fun rememberPad(): Pad? {
     val context = LocalContext.current
@@ -576,10 +577,16 @@ private fun rememberPad(): Pad? {
     // Battery changes don't always come as a device change; look again now and then.
     LaunchedEffect(Unit) { while (true) { delay(30_000); version++ } }
     return remember(version) {
-        InputDevice.getDeviceIds().asSequence().mapNotNull(InputDevice::getDevice).firstOrNull { isController(it) }?.let { d ->
+        val pads = InputDevice.getDeviceIds().asSequence().mapNotNull(InputDevice::getDevice).filter { isController(it) }.toList()
+        shownPad(pads) { it.isExternal }?.let { d ->
             var charging = false
             var level: Float? = null
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (!d.isExternal) {
+                // A handheld's built-in controls run on the device's own battery.
+                val bm = context.getSystemService(BatteryManager::class.java)
+                charging = bm.isCharging
+                level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }?.let { it / 100f }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val b = d.batteryState
                 if (b.isPresent) {
                     charging = b.status == BatteryState.STATUS_CHARGING

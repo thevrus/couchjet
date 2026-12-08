@@ -8,6 +8,9 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.CombinedVibration
+import android.app.GameManager
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -691,7 +694,8 @@ class StreamActivity : ComponentActivity() {
         rumbleOn = settings.haptics
         rumbleStrength = settings.vibrationStrength
         gamepads.setMap(settings.buttonMap)
-        NativeWindow.smootherMotion(settings.smootherMotion)
+        // Smoother motion costs GPU time; the device's Battery game mode turns it off.
+        NativeWindow.smootherMotion(settings.smootherMotion && !batteryGameMode())
         // The same picture and sound as on the LAN; only how the console is found differs.
         val remoteConfig = remote?.let {
             EngineRemoteConfig(
@@ -884,6 +888,11 @@ class StreamActivity : ComponentActivity() {
         if (target != null && motors(target, low, high) && (low > 0f || high > 0f)) rumbling = target
     }
 
+    /** The player picked Battery in the device's game mode (a handheld's performance switch). */
+    private fun batteryGameMode(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            getSystemService(GameManager::class.java)?.gameMode == GameManager.GAME_MODE_BATTERY
+
     /** [low] is the large motor, [high] the small one. False if the device has no vibrator. */
     private fun motors(deviceId: Int, low: Float, high: Float): Boolean {
         val device = InputDevice.getDevice(deviceId) ?: return false
@@ -892,8 +901,12 @@ class StreamActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val manager = device.vibratorManager
                 val ids = manager.vibratorIds.sorted()
+                when (rumbleOut(ids.size, device.isExternal)) {
+                    RumbleOut.Nowhere -> return false
+                    RumbleOut.Body -> return body(on, maxOf(low, high))
+                    RumbleOut.Pad -> {}
+                }
                 when {
-                    ids.isEmpty() -> return false
                     !on -> manager.cancel()
                     // Android drives a Linux rumble pad as vibrator 0, the strong (large) motor,
                     // and 1, the weak (small) one (FF_STRONG/WEAK_MAGNITUDE_CHANNEL_IDX in EventHub).
@@ -908,7 +921,11 @@ class StreamActivity : ComponentActivity() {
             } else {
                 @Suppress("DEPRECATION")
                 val vibrator = device.vibrator
-                if (!vibrator.hasVibrator()) return false
+                when (rumbleOut(if (vibrator.hasVibrator()) 1 else 0, device.isExternal)) {
+                    RumbleOut.Nowhere -> return false
+                    RumbleOut.Body -> return body(on, maxOf(low, high))
+                    RumbleOut.Pad -> {}
+                }
                 if (on) vibrator.vibrate(steady(maxOf(low, high))) else vibrator.cancel()
             }
         } catch (e: RuntimeException) {
@@ -916,6 +933,19 @@ class StreamActivity : ComponentActivity() {
             Log.w(TAG, "rumble failed", e)
             return false
         }
+        return true
+    }
+
+    /** The device's own motor, for a handheld whose built-in controls have none. One motor, so the stronger level. */
+    private fun body(on: Boolean, level: Float): Boolean {
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Vibrator::class.java)
+        }
+        if (vibrator == null || !vibrator.hasVibrator()) return false
+        if (on) vibrator.vibrate(steady(level)) else vibrator.cancel()
         return true
     }
 

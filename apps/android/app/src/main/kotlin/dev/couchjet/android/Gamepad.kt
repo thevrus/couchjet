@@ -256,3 +256,20 @@ class Gamepads(private val pad: PadState, private val analogTriggers: (Int) -> B
         fun nowMs() = System.nanoTime() / 1_000_000
     }
 }
+
+/** Where a controller's rumble plays. */
+enum class RumbleOut { Pad, Body, Nowhere }
+
+/**
+ * A pad's own motors first. A handheld's built-in controls ([external] false) often have none of
+ * their own: the motors are the device's, so the rumble goes to the body. A connected pad
+ * without motors stays still: the phone it's clipped to shaking would be a surprise.
+ */
+fun rumbleOut(padMotors: Int, external: Boolean): RumbleOut = when {
+    padMotors > 0 -> RumbleOut.Pad
+    !external -> RumbleOut.Body
+    else -> RumbleOut.Nowhere
+}
+
+/** The controller Home names: one the player connected, before a handheld's built-in controls. */
+fun <T> shownPad(pads: List<T>, external: (T) -> Boolean): T? = pads.firstOrNull(external) ?: pads.firstOrNull()
