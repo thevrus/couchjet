@@ -64,9 +64,13 @@ class AppSettings(
         get() = prefs.getBoolean(HDR, false)
         set(v) = prefs.edit().putBoolean(HDR, v).apply()
 
-    /** Shows a 30 fps game at 60 with made-up frames in between. Off by default: it adds delay. */
+    /**
+     * Shows a 30 fps game at 60 with made-up frames in between. Off by default on phones: it adds
+     * delay. On by default on a TV: frames then go through OpenGL, and the decoder's own path into
+     * the window lost a quarter of a 60 fps stream on a Shield (75% shown against 99%, 2026-12-08).
+     */
     var smootherMotion: Boolean
-        get() = prefs.getBoolean(SMOOTHER_MOTION, false)
+        get() = prefs.getBoolean(SMOOTHER_MOTION, tv)
         set(v) = prefs.edit().putBoolean(SMOOTHER_MOTION, v).apply()
 
     /** Enlarges the picture on the GPU when the screen is larger than the stream. Off by default: it is in beta. */
