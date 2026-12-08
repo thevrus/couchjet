@@ -211,6 +211,8 @@ class StreamActivity : ComponentActivity() {
     private var notice by mutableStateOf<StreamNotice?>(null)
     private var heldNotice: StreamNotice? = null
     private var toldFramegenBehind = false
+    /** How to open the quick menu was said once this stream (a controller has no button for it). */
+    private var toldMenu = false
     /** A controller is connected; without one, the quick menu offers PS, Create and Options. */
     private var padsConnected by mutableStateOf(false)
     private val padNames = mutableMapOf<Int, String>()
@@ -244,8 +246,11 @@ class StreamActivity : ComponentActivity() {
                 controlsVisible = false
                 padsConnected = true
                 val name = padName(device!!).also { padNames[deviceId] = it }
-                // Mid-game, a controller coming or going is worth a word, as on the Mac.
-                if (phase is Phase.Streaming) notice = StreamNotice(NoticeKind.PadIn, "$name connected")
+                // Mid-game, a controller coming or going is worth a word, as on the Mac. The first
+                // one also hears how to reach the quick menu.
+                if (phase is Phase.Streaming) {
+                    notice = if (toldMenu) StreamNotice(NoticeKind.PadIn, "$name connected") else menuHint(device)
+                }
             }
         }
 
@@ -512,6 +517,13 @@ class StreamActivity : ComponentActivity() {
         if (device.vendorId == SONY_VENDOR_ID && device.productId in DUALSENSE_PRODUCTS) "DualSense" else device.name
 
     /** Smoother motion was asked for and this device can't make the frames in time: says so once. */
+    /** The chord that opens the quick menu, named as on [device]: the console's own pad, or any other. */
+    private fun menuHint(device: InputDevice): StreamNotice {
+        toldMenu = true
+        val keys = if (device.vendorId == SONY_VENDOR_ID) "Create and Options" else "View and Menu"
+        return StreamNotice(NoticeKind.PadIn, "Hold $keys for the menu")
+    }
+
     private fun tellFramegenBehind() {
         if (!stats.framegenBehind || toldFramegenBehind || phase !is Phase.Streaming || statsOpen) return
         toldFramegenBehind = true
@@ -825,6 +837,7 @@ class StreamActivity : ComponentActivity() {
             }
             is EngineEvent.Streaming -> {
                 if (phase !is Phase.Streaming) Library.markPlayed(this, consoleId)
+                if (!toldMenu) controllers.firstOrNull()?.let { InputDevice.getDevice(it) }?.let { notice = menuHint(it) }
                 phase = Phase.Streaming
                 Live.playing(liveOwner, consoleId)
                 resting = false
