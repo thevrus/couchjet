@@ -1,5 +1,6 @@
 [
  {"package": "Sparkle", "file": "sparkle-LICENSE", "platforms": ["mac"]},
+ {"package": "Snapdragon Game Super Resolution (shader in rp-media)", "file": "snapdragon-gsr-LICENSE", "platforms": ["android"]},
  {"package": "AndroidX (Compose, Activity, Lifecycle and the AndroidX libraries they use)", "file": "apache-2.0.txt", "platforms": ["android"]},
  {"package": "Kotlin standard library", "file": "apache-2.0.txt", "platforms": ["android"]},
  {"package": "kotlinx.coroutines", "file": "apache-2.0.txt", "platforms": ["android"]},

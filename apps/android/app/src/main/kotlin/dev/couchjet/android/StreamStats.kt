@@ -33,6 +33,8 @@ data class StreamStats(
     val displayMs: Double = 0.0,
     /** Smoother motion is held back: this device makes the extra frames too slowly. */
     val framegenBehind: Boolean = false,
+    /** Sharper picture: whether it runs, and its GPU time. */
+    val upscale: UpscaleStatus = UpscaleStatus(),
 ) {
     /** A dash stands in until the first report lands, so a zero never passes for a reading. */
     val measured: Boolean get() = fps > 0 && rttMs.isFinite()
@@ -104,12 +106,13 @@ class Readout(
             return if (ok) stages.map { (it.ms / total).toFloat() } else emptyList()
         }
 
-    /** The Mac's table, in its order. "Made smoother" only shows when the engine makes extra frames. */
+    /** The Mac's table, in its order. "Made smoother" only shows when the engine makes extra frames, "Sharpened" while the picture is. */
     val rows: List<Pair<String, String>>
         get() = buildList {
             add("Picture" to (picture ?: DASH))
             add("Sent by console" to if (s.measured) "${s.fpsNet} fps" else DASH)
             if (s.measured && s.fpsGenerated > 0) add("Made smoother" to "${s.fpsGenerated} fps")
+            if (s.upscale.on) add("Sharpened" to (s.upscale.gpuUs?.let { figure(it / 1000.0, 2, " ms GPU") } ?: "On"))
             add("Data lost" to figure(s.lossPct, 1, "%"))
             add("Frames not shown" to count(s.framesDropped))
             add("Lost on network" to count(s.framesLostNetwork))
@@ -173,4 +176,25 @@ fun netNotice(check: NetVerdict, running: Quality): String? {
     if (check.fix != EngineFix.TURN_OFF_VPN && check.grade != EngineGrade.POOR) return null
     val suggestLight = check.fix in setOf(EngineFix.WIFI_BUSY, EngineFix.DROPPING_DATA, EngineFix.UNEVEN) && running != Quality.Light
     return check.advice + if (suggestLight) " Or set Picture to ${Quality.Light.title}." else ""
+}
+
+/** How Sharper picture is doing on the playing stream, from [NativeWindow.upscaleStatus]. */
+data class UpscaleStatus(
+    val on: Boolean = false,
+    /** It stopped, or could not start, for the rest of this stream. */
+    val failed: Boolean = false,
+    /** Of those, because this device can't run it, or not fast enough: remembered until an update. */
+    val unfit: Boolean = false,
+    /** GPU time per picture at the 95th percentile over the last few seconds, in µs; null until known. */
+    val gpuUs: Int? = null,
+) {
+    companion object {
+        /** Bit 63: on. Bit 62: stopped. Bit 61: unfit. Low 32 bits: the GPU time in µs plus 1, or 0 while unknown. */
+        fun of(packed: Long) = UpscaleStatus(
+            on = packed ushr 63 != 0L,
+            failed = (packed ushr 62) and 1L != 0L,
+            unfit = (packed ushr 61) and 1L != 0L,
+            gpuUs = (packed and 0xFFFF_FFFFL).toInt().takeIf { it != 0 }?.minus(1),
+        )
+    }
 }

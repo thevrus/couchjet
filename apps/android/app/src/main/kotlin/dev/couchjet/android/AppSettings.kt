@@ -44,7 +44,12 @@ data class Picture(val height: Int, val fps: Int, val hdr: Boolean, val highQual
  * TouchControls already uses ([GLYPHS_KEY]), so the picker there and the one in Settings agree.
  * StreamActivity reads everything once, when a stream starts.
  */
-class AppSettings(private val prefs: SharedPreferences, private val tv: Boolean = false) {
+class AppSettings(
+    private val prefs: SharedPreferences,
+    private val tv: Boolean = false,
+    /** This app build on this OS build: a GPU driver changes with either. */
+    private val device: String = "",
+) {
     var quality: Quality
         get() = Quality.entries.firstOrNull { it.name == prefs.getString(QUALITY, null) } ?: Quality.Auto
         set(v) = prefs.edit().putString(QUALITY, v.name).apply()
@@ -63,6 +68,20 @@ class AppSettings(private val prefs: SharedPreferences, private val tv: Boolean 
     var smootherMotion: Boolean
         get() = prefs.getBoolean(SMOOTHER_MOTION, false)
         set(v) = prefs.edit().putBoolean(SMOOTHER_MOTION, v).apply()
+
+    /** Enlarges the picture on the GPU when the screen is larger than the stream. Off by default: it is in beta. */
+    var sharperPicture: Boolean
+        get() = prefs.getBoolean(SHARPER_PICTURE, false)
+        set(v) = prefs.edit().putBoolean(SHARPER_PICTURE, v).apply()
+
+    /** Sharper picture ran too slowly on this app and OS build, so it stays off until either changes. */
+    val sharperPictureTooSlow: Boolean
+        get() = prefs.getString(SHARPER_TOO_SLOW, null) == device
+
+    fun markSharperPictureTooSlow() = prefs.edit().putString(SHARPER_TOO_SLOW, device).apply()
+
+    /** What the engine is told when a stream starts. */
+    val sharperPictureOn: Boolean get() = sharperPicture && !sharperPictureTooSlow
 
     var haptics: Boolean
         get() = prefs.getBoolean(HAPTICS, true)
@@ -124,6 +143,8 @@ class AppSettings(private val prefs: SharedPreferences, private val tv: Boolean 
         private const val FRAME_RATE = "picture.frameRate"
         private const val HDR = "picture.hdr"
         private const val SMOOTHER_MOTION = "picture.smootherMotion"
+        private const val SHARPER_PICTURE = "picture.sharperPicture"
+        private const val SHARPER_TOO_SLOW = "picture.sharperPictureTooSlow"
         private const val HAPTICS = "controls.haptics"
         private const val VIBRATION_STRENGTH = "controls.vibrationStrength"
         private const val TOUCH_CONTROLS = "controls.touch"
@@ -133,7 +154,11 @@ class AppSettings(private val prefs: SharedPreferences, private val tv: Boolean 
         private const val UPDATE_CHECKED = "updates.checked"
         private const val UPDATE_SKIPPED = "updates.skipped"
 
-        fun of(context: Context) = AppSettings(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE), context.isTv)
+        fun of(context: Context) = AppSettings(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE),
+            context.isTv,
+            "${BuildConfig.VERSION_CODE}/${android.os.Build.FINGERPRINT}",
+        )
     }
 }
 

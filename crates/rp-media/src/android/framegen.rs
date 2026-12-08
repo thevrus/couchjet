@@ -149,6 +149,8 @@ unsafe impl Sync for Reader {}
 pub(super) struct FrameGen {
     /// The reader's window, which the decoder renders into.
     target: NativeWindow,
+    /// Pictures are enlarged by the upscale pass.
+    upscaling: bool,
     signal: Arc<Signal>,
     /// The session's stop flag.
     stop: Arc<AtomicBool>,
@@ -160,15 +162,18 @@ pub(super) struct FrameGen {
 impl FrameGen {
     /// Starts drawing into `window`. `None` when this device cannot do it (no OpenGL ES 3, a
     /// shader it refuses, no reader): the window is then left as it was, for the decoder.
-    /// Returns once the context is up and its ten shaders are compiled, however long that
-    /// takes: the caller is the decode thread, opening the decoder for an IDR.
-    /// `stop` ends the thread; `always` generates whatever the game's rate.
+    /// Returns once the context is up and its shaders are compiled, however long that takes:
+    /// the caller is the decode thread, opening the decoder for an IDR.
+    /// `stop` ends the thread. `generate`: [`mode`], `None` for no generated frames.
+    /// `upscale`: [`super::Upscale`], enlarging each picture to the window's size. With
+    /// neither, or with only an upscale this device cannot run, there is nothing to do here.
     pub(super) fn start(
         window: &NativeWindow,
         format: &VideoFormat,
         shared: &Arc<Shared>,
         stop: &Arc<AtomicBool>,
-        always: bool,
+        generate: Option<bool>,
+        upscale: super::Upscale,
     ) -> Option<Self> {
         let size = (format.width, format.height);
         // GPU-only buffers in the decoder's own format; no CPU access is asked for.
@@ -202,9 +207,17 @@ impl FrameGen {
             let (shared, stop) = (Arc::clone(shared), Arc::clone(stop));
             std::thread::Builder::new().name("rp-media-framegen".into()).spawn(move || {
                 // Everything OpenGL lives and dies on this thread.
-                let gl = match Gl::new(window, size) {
+                let gl = match Gl::new(window, size, upscale.on, upscale.forced) {
                     Ok(gl) => {
-                        let _ = ready.send(Ok(()));
+                        if upscale.on && !gl.upscaling() {
+                            // This device cannot run the pass: not again this sink.
+                            let _ = shared.upscale_unfit();
+                            if generate.is_none() {
+                                let _ = ready.send(Err("no upscaling on this device".into()));
+                                return;
+                            }
+                        }
+                        let _ = ready.send(Ok(gl.upscaling()));
                         gl
                     }
                     Err(why) => {
@@ -212,7 +225,7 @@ impl FrameGen {
                         return;
                     }
                 };
-                run(gl, &reader.0, &signal, &shared, &stop, always);
+                run(gl, &reader.0, &signal, &shared, &stop, generate);
             })
         };
         let Ok(thread) = thread else {
@@ -220,9 +233,9 @@ impl FrameGen {
             return None;
         };
         match started.recv() {
-            Ok(Ok(())) => {
-                log(&format!("frame generation ready, {}x{}", size.0, size.1));
-                Some(Self { target, signal, stop: Arc::clone(stop), thread: Some(thread), _reader: reader })
+            Ok(Ok(upscaling)) => {
+                log(&format!("OpenGL path ready, {}x{}", size.0, size.1));
+                Some(Self { target, upscaling, signal, stop: Arc::clone(stop), thread: Some(thread), _reader: reader })
             }
             failed => {
                 // The thread is ending (it said why, or it panicked) and lets go of the window
@@ -231,9 +244,9 @@ impl FrameGen {
                 let why = match failed {
                     Ok(Err(why)) => why,
                     Err(_) => "the OpenGL context did not come up".into(),
-                    Ok(Ok(())) => unreachable!("matched above"),
+                    Ok(Ok(_)) => unreachable!("matched above"),
                 };
-                log(&format!("frame generation off: {why}"));
+                log(&format!("OpenGL path off: {why}"));
                 None
             }
         }
@@ -242,6 +255,11 @@ impl FrameGen {
     /// The window the decoder is to render into.
     pub(super) fn window(&self) -> &NativeWindow {
         &self.target
+    }
+
+    /// Pictures are enlarged by the upscale pass.
+    pub(super) fn upscaling(&self) -> bool {
+        self.upscaling
     }
 
     /// Ends the thread, and with it every image it held and its hold on the app's window.
@@ -277,6 +295,7 @@ pub(super) fn drain(codec: &MediaCodec, stop: &AtomicBool, shared: &Shared, soft
             Ok(DequeuedOutputBufferInfoResult::Buffer(b)) => {
                 let now = shared.us(Instant::now());
                 let pts = b.info().presentation_time_us().max(0) as u64;
+                super::log_decoded(pts);
                 Counters::add(&c.decoded);
                 if software {
                     Counters::add(&c.software_decode_samples);
@@ -392,6 +411,7 @@ fn show(gl: &mut Gl, shared: &Shared, frame: &Held, at: f64) {
         return;
     }
     gl.blit(frame);
+    super::log_queued(frame.pts_us, (at * 1e9) as i64);
     if !gl.swap(at) {
         // The window is gone, or would not take the frame.
         Counters::add(&c.dropped_no_drawable);
@@ -440,9 +460,10 @@ impl Drop for Watch<'_> {
 }
 
 /// Body of the drawing thread.
-fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop: &AtomicBool, always: bool) {
+fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop: &AtomicBool, generate: Option<bool>) {
     // First, so it is dropped after everything else made here.
     let _watch = Watch { shared, stop };
+    let always = generate.unwrap_or(false);
     let c = &shared.counters;
     let mut detector = Detector::default();
     // A repeat is left out only for a generated frame, and a repeat, cut or still is shown at
@@ -460,6 +481,12 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
     let mut report = Report::default();
 
     while !stop.load(Relaxed) {
+        if gl.over_budget() && shared.upscale_unfit() {
+            // The sink opens the decoder again at the IDR this asks for: on the window itself,
+            // or here without the pass while frames are generated.
+            log(&format!("upscaling off: {} us of GPU time at the 95th percentile", gl.upscale_state().p95_us.unwrap_or(0)));
+            shared.need_idr.store(true, Relaxed);
+        }
         if gl.refused() {
             // Nothing reaches the screen this way; the frames go on being taken until the
             // sink closes the session, so the decoder is never left waiting for a buffer.
@@ -483,6 +510,11 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
             // Shown first, without a moment's delay; then only looked at.
             due.cancel(c);
             show(&mut gl, shared, &frame, seconds());
+        }
+        shared.publish(gl.upscale_state());
+        if generate.is_none() {
+            // Here only to upscale: nothing to look at or make.
+            continue;
         }
         let looked = Instant::now();
         let seen = gl.look(&mut detector, &frame);
@@ -529,6 +561,10 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
                             report.failed += 1;
                         }
                         report.rests += u32::from(pacer.ran(took_us));
+                        if made {
+                            // Enlarged after the timing above: its cost has a budget of its own.
+                            gl.upscale();
+                        }
                         made
                     });
                     let now = seconds();

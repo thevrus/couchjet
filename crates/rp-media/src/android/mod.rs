@@ -15,16 +15,25 @@
 //!
 //! With generated frames asked for ([`McSink::set_frame_generation`], off by default) an 8-bit
 //! SDR stream of 1080p or less takes another way to the same window, through OpenGL ES: see
-//! [`framegen`]. Everything above is what happens without it.
+//! [`framegen`]. So does such a stream with upscaling asked for ([`McSink::set_upscale`], off by
+//! default) when the window is at least 1.25x its size: each picture is then enlarged to the
+//! window's size by the SGSR pass in [`gl`] (`docs/android-upscaling.md`). Everything above is
+//! what happens without either.
+//!
+//! For measuring, two `debug.rp.*` system properties stand in for environment variables an app
+//! cannot be given (`adb shell setprop debug.rp.framelog 1`, read when the sink is made):
+//! `debug.rp.framelog=1` writes a logcat line (tag `rp-media`) when each frame is decoded and
+//! when it is queued for the screen, which `tools/android-glass` joins with SurfaceFlinger's
+//! present times; `debug.rp.upscale=sgsr` forces the pass on and `off` forces it off.
 
 mod framegen;
 mod gl;
 
-use std::ffi::c_void;
+use std::ffi::{CStr, c_char, c_void};
 use std::ptr::NonNull;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -123,6 +132,11 @@ struct Shared {
     /// Showing frames through OpenGL did not work on this device ([`framegen`]): from the next
     /// session on the decoder renders into the window itself, whatever was asked for.
     framegen_failed: AtomicBool,
+    /// The upscale pass could not start or stopped: no more of it for this sink.
+    upscale_failed: AtomicBool,
+    /// Of those, this device cannot run it or ran it over budget, which the app remembers.
+    /// A decoder that would not open for it does not count.
+    upscale_unfit: AtomicBool,
     pts: [AtomicU64; IN_FLIGHT],
     lag_us: [AtomicU64; IN_FLIGHT],
 }
@@ -130,6 +144,20 @@ struct Shared {
 impl Shared {
     fn us(&self, t: Instant) -> u64 {
         t.saturating_duration_since(self.epoch).as_micros() as u64
+    }
+
+    /// This device cannot run the upscale pass, or not within budget. False when already known.
+    fn upscale_unfit(&self) -> bool {
+        self.upscale_failed.store(true, Relaxed);
+        !self.upscale_unfit.swap(true, Relaxed)
+    }
+
+    /// Makes how the upscale pass is doing known to [`upscale_status`].
+    fn publish(&self, state: gl::UpscaleState) {
+        let failed = self.upscale_failed.load(Relaxed);
+        let unfit = self.upscale_unfit.load(Relaxed);
+        let p95 = state.p95_us.map_or(0, |us| u64::from(us) + 1);
+        UPSCALE.store(u64::from(state.on) << 63 | u64::from(failed) << 62 | u64::from(unfit) << 61 | p95, Relaxed);
     }
 
     /// `submit` entered → arrival lag for the frame with presentation time `pts`, if still known.
@@ -140,25 +168,81 @@ impl Shared {
     }
 }
 
+/// Whether pictures are to be enlarged by the upscale pass, and whether its cost may go
+/// unmeasured (forced for measuring).
+#[derive(Clone, Copy, Default)]
+struct Upscale {
+    on: bool,
+    forced: bool,
+}
+
+/// The last upscale state any sink published: one stream plays at a time.
+static UPSCALE: AtomicU64 = AtomicU64::new(0);
+
+/// How the upscale pass of the stream playing is doing, for the app's stats and its memory of
+/// a device the pass is too slow on. Bit 63: on. Bit 62: stopped, or could not start, for the
+/// rest of the stream. Bit 61: of those, because this device cannot run it or ran it over its
+/// GPU-time budget. Low 32 bits: its GPU time at the 95th percentile over the last whole
+/// window in µs, plus 1 (0 while unknown).
+pub fn upscale_status() -> u64 {
+    UPSCALE.load(Relaxed)
+}
+
+/// A `debug.rp.*` system property, or where there is none, the environment variable that
+/// stands for it (tests and command-line tools have an environment, an app does not).
+fn setting(env: &str, prop: &CStr) -> Option<String> {
+    let mut value = [0 as c_char; libc::PROP_VALUE_MAX as usize];
+    // SAFETY: a NUL-terminated name and room for the longest value, which comes back
+    // NUL-terminated.
+    let len = unsafe { libc::__system_property_get(prop.as_ptr(), value.as_mut_ptr()) };
+    if len > 0 {
+        // SAFETY: as above.
+        return Some(unsafe { CStr::from_ptr(value.as_ptr()) }.to_string_lossy().into_owned());
+    }
+    std::env::var(env).ok()
+}
+
+/// Each frame's decode and queue times go to logcat (`debug.rp.framelog=1`), read once.
+fn frame_log() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| setting("RP_MEDIA_FRAMELOG", c"debug.rp.framelog").as_deref() == Some("1"))
+}
+
+/// The frame with presentation time `pts` left the decoder. `tools/android-glass` parses this.
+fn log_decoded(pts: u64) {
+    if frame_log() {
+        framegen::log(&format!("framelog decoded pts={pts} ns={}", monotonic_ns()));
+    }
+}
+
+/// The frame was queued to be shown at `desired` (CLOCK_MONOTONIC ns). Parsed as above.
+fn log_queued(pts: u64, desired: i64) {
+    if frame_log() {
+        framegen::log(&format!("framelog queued pts={pts} desired={desired}"));
+    }
+}
+
 /// One configured codec and the thread draining its output.
 struct Session {
     codec: Arc<SharedCodec>,
     stop: Arc<AtomicBool>,
     output: Option<JoinHandle<()>>,
     name: String,
-    /// Draws the decoder's frames into the window while generated frames are on. After
-    /// `codec`, so the decoder is deleted before the reader it renders into.
+    /// Draws the decoder's frames into the window while generated frames or the upscale pass
+    /// are on. After `codec`, so the decoder is deleted before the reader it renders into.
     framegen: Option<framegen::FrameGen>,
 }
 
 impl Session {
-    /// `generate`: [`framegen::mode`], `None` for the decoder rendering into the window itself.
+    /// `generate`: [`framegen::mode`], `None` for no generated frames. With neither those nor
+    /// an upscale the window enlarges enough for, the decoder renders into the window itself.
     fn new(
         format: &VideoFormat,
         params: &ParamSets,
         window: Option<&NativeWindow>,
         shared: &Arc<Shared>,
         generate: Option<bool>,
+        upscale: Upscale,
     ) -> Result<Self> {
         let hevc = format.codec.is_hevc();
         let mime = if hevc { "video/hevc" } else { "video/avc" };
@@ -168,12 +252,27 @@ impl Session {
         // Google's software codecs; a stream on one of them is counted, as on Windows.
         let software = name.starts_with("c2.android.") || name.starts_with("OMX.google.");
         let stop = Arc::new(AtomicBool::new(false));
-        // Generated frames: the decoder renders into a reader, whose images are drawn into the
-        // window. Where that cannot be set up the decoder gets the window, as without them.
-        let framegen = generate
-            .zip(window)
-            .filter(|_| framegen::fits(format))
-            .and_then(|(always, window)| framegen::FrameGen::start(window, format, shared, &stop, always));
+        // The window's own size, before any context sets its buffers' (the session before let
+        // go of them).
+        let size = (format.width, format.height);
+        let upscale = Upscale {
+            on: upscale.on
+                && window.is_some_and(|w| crate::upscale::enlarges(size, (w.width().max(0) as u32, w.height().max(0) as u32))),
+            ..upscale
+        };
+        // Generated frames or upscaling: the decoder renders into a reader, whose images are
+        // drawn into the window. Where that cannot be set up the decoder gets the window, as
+        // without them.
+        // HDR, 10-bit and anything over 1080p stay with the decoder and the window.
+        let fits = framegen::fits(format);
+        let framegen = window
+            .filter(|_| (generate.is_some() || upscale.on) && fits)
+            .and_then(|window| framegen::FrameGen::start(window, format, shared, &stop, generate, upscale));
+        if upscale.on && fits && framegen.is_none() {
+            // Tried and could not: not again this sink (the thread says whether it is the
+            // device's fault).
+            shared.upscale_failed.store(true, Relaxed);
+        }
         // The drawing thread has the app's window for as long as it runs.
         let through_reader = framegen.is_some();
         let target = framegen.as_ref().map(|f| f.window()).or(window);
@@ -277,6 +376,7 @@ fn drain(codec: &MediaCodec, stop: &AtomicBool, shared: &Shared, render: bool, s
             Ok(DequeuedOutputBufferInfoResult::Buffer(b)) => {
                 let now = shared.us(Instant::now());
                 let pts = b.info().presentation_time_us().max(0) as u64;
+                log_decoded(pts);
                 Counters::add(&c.decoded);
                 if software {
                     Counters::add(&c.software_decode_samples);
@@ -337,7 +437,9 @@ fn show(codec: &MediaCodec, shared: &Shared, buf: OutputBuffer<'_>, pts: u64, re
     let released = if visible {
         // Show at the next vsync: an explicit `now` on the monotonic clock, instead of the
         // default render time (the buffer's pts, which counts from the sink's epoch).
-        codec.release_output_buffer_at_time(buf, monotonic_ns())
+        let desired = monotonic_ns();
+        log_queued(pts, desired);
+        codec.release_output_buffer_at_time(buf, desired)
     } else {
         codec.release_output_buffer(buf, false)
     };
@@ -381,6 +483,8 @@ pub struct McSink {
     slot: usize,
     /// Generated frames are asked for ([`McSink::set_frame_generation`]).
     framegen: bool,
+    /// Upscaling is asked for ([`McSink::set_upscale`]).
+    upscale: bool,
     /// Frames a second the stream was asked for ([`McSink::set_stream_fps`]), 0 until known.
     stream_fps: u32,
 }
@@ -413,6 +517,8 @@ impl McSink {
                 presenting: AtomicBool::new(true),
                 eos: AtomicBool::new(false),
                 framegen_failed: AtomicBool::new(false),
+                upscale_failed: AtomicBool::new(false),
+                upscale_unfit: AtomicBool::new(false),
                 pts: std::array::from_fn(|_| AtomicU64::new(u64::MAX)),
                 lag_us: std::array::from_fn(|_| AtomicU64::new(0)),
             }),
@@ -424,6 +530,7 @@ impl McSink {
             input: Vec::new(),
             slot: 0,
             framegen: false,
+            upscale: false,
             stream_fps: 0,
         }
     }
@@ -477,6 +584,26 @@ impl McSink {
         }
     }
 
+    /// "Sharper picture": enlarges each picture to the window's size with the SGSR pass instead
+    /// of leaving it to the compositor, where the window is at least 1.25x the stream on its
+    /// longer axis (`docs/android-upscaling.md`). Off by default. It applies to 8-bit SDR
+    /// streams of 1920x1080 or less on a device with OpenGL ES 3.1 and a GPU timer, and stops
+    /// for the rest of the sink's life when the pass takes 1 ms of GPU time or more at the
+    /// 95th percentile ([`upscale_status`] says so). Frames then take the OpenGL path, as with
+    /// generated frames, which may cost delay of its own: measure before turning it on.
+    ///
+    /// Call it before `configure`. Changed while a stream runs, it takes effect at the next
+    /// IDR, which the sink asks for.
+    pub fn set_upscale(&mut self, on: bool) {
+        if self.upscale == on {
+            return;
+        }
+        self.upscale = on;
+        if self.session.take().is_some() {
+            self.need_idr();
+        }
+    }
+
     /// Returns once every submitted frame has left the decoder (or after 2 s), for tests and for
     /// the end of a clip. Decoders may hold several frames for reordering; this drains them with
     /// an end-of-stream buffer and then closes the codec, so the next frame must be an IDR.
@@ -517,16 +644,30 @@ impl McSink {
     }
 
     fn open(&self, format: &VideoFormat) -> Result<Session> {
-        let failed = &self.shared.framegen_failed;
-        let generate = framegen::mode(self.framegen).filter(|_| !failed.load(Relaxed));
-        let s = match Session::new(format, &self.params, self.window.as_ref(), &self.shared, generate) {
+        let shared = &self.shared;
+        let generate = framegen::mode(self.framegen).filter(|_| !shared.framegen_failed.load(Relaxed));
+        let (wanted, forced) = match setting("RP_MEDIA_UPSCALE", c"debug.rp.upscale").as_deref() {
+            Some("sgsr") => (true, true),
+            Some("off") => (false, false),
+            _ => (self.upscale, false),
+        };
+        let upscale = Upscale {
+            on: wanted && !shared.upscale_failed.load(Relaxed)
+                // Without OpenGL there is no pass either.
+                && !shared.framegen_failed.load(Relaxed),
+            forced,
+        };
+        let window = self.window.as_ref();
+        let s = match Session::new(format, &self.params, window, shared, generate, upscale) {
             // A decoder that will not render into the reader: the window itself, then.
-            Err(_) if generate.is_some() => {
+            Err(_) if generate.is_some() || upscale.on => {
+                let failed = if generate.is_some() { &shared.framegen_failed } else { &shared.upscale_failed };
                 failed.store(true, Relaxed);
-                Session::new(format, &self.params, self.window.as_ref(), &self.shared, None)?
+                Session::new(format, &self.params, window, shared, None, Upscale::default())?
             }
             opened => opened?,
         };
+        shared.publish(gl::UpscaleState::default());
         let c = &self.shared.counters;
         Counters::add(&c.sessions);
         c.width.store(format.width.into(), Relaxed);
@@ -542,8 +683,12 @@ impl McSink {
         };
         let shared = Arc::clone(&self.shared);
         let c = &shared.counters;
-        // The drawing thread gave up (and asked for an IDR): the session that feeds it goes.
-        if shared.framegen_failed.load(Relaxed) && self.session.as_ref().is_some_and(|s| s.framegen.is_some()) {
+        // The drawing thread gave up, or the upscale pass went over budget (and asked for an
+        // IDR): the session that feeds it goes.
+        if self.session.as_ref().is_some_and(|s| {
+            (shared.framegen_failed.load(Relaxed) && s.framegen.is_some())
+                || (shared.upscale_failed.load(Relaxed) && s.framegen.as_ref().is_some_and(|f| f.upscaling()))
+        }) {
             self.session = None;
             self.need_idr();
         }

@@ -21,6 +21,7 @@ use ndk::native_window::NativeWindow;
 use super::framegen::log;
 use crate::dedup::{self, Detector, Seen};
 use crate::motion::{self, LEVELS};
+use crate::upscale;
 
 type EGLint = i32;
 type EGLBoolean = u32;
@@ -74,6 +75,16 @@ const GL_FRAGMENT_SHADER: u32 = 0x8B30;
 const GL_VERTEX_SHADER: u32 = 0x8B31;
 const GL_COMPILE_STATUS: u32 = 0x8B81;
 const GL_LINK_STATUS: u32 = 0x8B82;
+const GL_VERSION: u32 = 0x1F02;
+const GL_EXTENSIONS: u32 = 0x1F03;
+const GL_MAJOR_VERSION: u32 = 0x821B;
+const GL_MINOR_VERSION: u32 = 0x821C;
+/// `GL_EXT_disjoint_timer_query` (values from the extension's text in the Khronos registry).
+/// On OpenGL ES 3 its queries go through the core query functions (the extension's issue 17).
+const GL_TIME_ELAPSED_EXT: u32 = 0x88BF;
+const GL_GPU_DISJOINT_EXT: u32 = 0x8FBB;
+const GL_QUERY_RESULT: u32 = 0x8866;
+const GL_QUERY_RESULT_AVAILABLE: u32 = 0x8867;
 
 #[link(name = "EGL")]
 unsafe extern "C" {
@@ -148,6 +159,13 @@ unsafe extern "C" {
     fn glUniform4f(location: i32, x: f32, y: f32, z: f32, w: f32);
     /// `GL_OES_EGL_image_external`.
     fn glEGLImageTargetTexture2DOES(target: u32, image: Handle);
+    fn glGetString(name: u32) -> *const u8;
+    fn glGetIntegerv(name: u32, value: *mut i32);
+    fn glGenQueries(count: i32, queries: *mut u32);
+    fn glDeleteQueries(count: i32, queries: *const u32);
+    fn glBeginQuery(target: u32, query: u32);
+    fn glEndQuery(target: u32);
+    fn glGetQueryObjectuiv(query: u32, name: u32, value: *mut u32);
 }
 
 /// `EGL_ANDROID_get_frame_timestamps`, when the device has it.
@@ -181,6 +199,10 @@ const HALF: &str = include_str!("shaders/half.frag");
 const MATCH: &str = include_str!("shaders/match.frag");
 const MEDIAN: &str = include_str!("shaders/median.frag");
 const WARP: &str = include_str!("shaders/warp.frag");
+const SGSR: &str = include_str!("shaders/sgsr1.frag");
+
+/// Timer queries in flight: one per upscale pass, read a frame or more later.
+const QUERIES: usize = 4;
 
 /// The display connection, the context and the window surface. Dropping it lets go of the
 /// window, so that a decoder or another context can take it.
@@ -207,6 +229,34 @@ impl Drop for Egl {
         }
         // Back to the window's own size and format for whoever draws into it next.
         let _ = self.window.set_buffers_geometry(0, 0, None);
+    }
+}
+
+impl Egl {
+    /// Gives the window buffers of `size` and draws into them through a new surface, keeping
+    /// the context and everything made in it.
+    fn remake_surface(&mut self, config: Handle, size: (u32, u32), visual: EGLint) -> Result<(), String> {
+        // SAFETY: this object's display, surface and context; the context is let go of before
+        // its surface is destroyed and made current again on the new one. A null surface left
+        // by a failure is skipped by `Egl::drop`.
+        unsafe {
+            eglMakeCurrent(self.display, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            eglDestroySurface(self.display, self.surface);
+            self.surface = ptr::null_mut();
+            self.window
+                .set_buffers_geometry(size.0 as i32, size.1 as i32, Some(visual.into()))
+                .map_err(|e| format!("ANativeWindow_setBuffersGeometry: {e}"))?;
+            self.surface = eglCreateWindowSurface(self.display, config, self.window.ptr().as_ptr().cast(), ptr::null());
+            if self.surface.is_null() {
+                return Err(format!("eglCreateWindowSurface: {:#x}", eglGetError()));
+            }
+            if eglMakeCurrent(self.display, self.surface, self.surface, self.context) == 0 {
+                return Err(format!("eglMakeCurrent: {:#x}", eglGetError()));
+            }
+            // The swap interval belongs to the surface.
+            eglSwapInterval(self.display, 0);
+        }
+        Ok(())
     }
 }
 
@@ -262,7 +312,12 @@ struct Program(u32);
 impl Program {
     /// `defines`: extra lines for this build of `fragment`.
     fn new(name: &str, defines: &str, fragment: &str, samplers: &[&CStr]) -> Result<Self, String> {
-        let header = motion::glsl_defines();
+        Self::versioned(name, "#version 300 es", defines, fragment, samplers)
+    }
+
+    /// As [`Program::new`], for both stages at another GLSL `version` (linked stages share one).
+    fn versioned(name: &str, version: &str, defines: &str, fragment: &str, samplers: &[&CStr]) -> Result<Self, String> {
+        let header = motion::glsl_defines().replacen("#version 300 es", version, 1);
         let vertex = compile(GL_VERTEX_SHADER, &format!("{header}{VERTEX}")).map_err(|log| format!("quad.vert: {log}"))?;
         let fragment = compile(GL_FRAGMENT_SHADER, &format!("{header}{defines}{fragment}"))
             .map_err(|log| format!("{name}: {log}"))?;
@@ -371,10 +426,136 @@ impl Drop for Held {
     }
 }
 
+/// The SGSR pass (`docs/android-upscaling.md`): the picture drawn into `rgb` at the stream's
+/// size, then enlarged and sharpened into the window at its own size, timed on the GPU.
+struct Upscaler {
+    program: Program,
+    rgb: Target,
+    /// Queries not in use, and those waiting for their result, oldest first.
+    idle: Vec<u32>,
+    waiting: VecDeque<u32>,
+    budget: upscale::Budget,
+    /// The last window was over budget (or measured nothing).
+    failed: bool,
+    /// Runs whatever the budget says, for measuring.
+    forced: bool,
+}
+
+impl Upscaler {
+    /// The pass for pictures of `size`, or why this context cannot run it: SGSR gathers four
+    /// texels at once (`textureGather`, OpenGL ES 3.1), and its cost has to be measurable
+    /// (`GL_EXT_disjoint_timer_query`) unless `forced`.
+    fn new(size: (u32, u32), forced: bool) -> Result<Self, String> {
+        let (mut major, mut minor) = (0, 0);
+        // SAFETY: the context is current; two integer out-pointers.
+        unsafe {
+            glGetIntegerv(GL_MAJOR_VERSION, &mut major);
+            glGetIntegerv(GL_MINOR_VERSION, &mut minor);
+        }
+        if (major, minor) < (3, 1) {
+            return Err(format!("OpenGL ES {major}.{minor}, not 3.1 ({})", gl_string(GL_VERSION)));
+        }
+        let timed = gl_string(GL_EXTENSIONS).split_ascii_whitespace().any(|e| e == "GL_EXT_disjoint_timer_query");
+        if !timed && !forced {
+            return Err("no GL_EXT_disjoint_timer_query, so its cost cannot be measured".into());
+        }
+        let program = Program::versioned("sgsr1.frag", "#version 310 es", "", SGSR, &[c"ps0"])?;
+        let rgb = Target::new(size, GL_RGBA8, GL_LINEAR)?;
+        let idle = if timed {
+            let mut idle = vec![0; QUERIES];
+            // SAFETY: the context is current; room for as many names as asked for. Reading the
+            // disjoint flag clears whatever it held from before.
+            unsafe {
+                glGenQueries(QUERIES as i32, idle.as_mut_ptr());
+                glGetIntegerv(GL_GPU_DISJOINT_EXT, &mut 0);
+            }
+            idle
+        } else {
+            Vec::new()
+        };
+        // Neither changes for the context's life, and the program keeps them.
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        program.select();
+        program.set(c"flip", &[1.0]);
+        // Texel size, then size in texels (the shader's `ViewportInfo`).
+        program.set(c"ViewportInfo[0]", &[1.0 / w, 1.0 / h, w, h]);
+        Ok(Self {
+            program,
+            rgb,
+            idle,
+            waiting: VecDeque::new(),
+            budget: upscale::Budget::default(),
+            failed: false,
+            forced,
+        })
+    }
+
+    /// Reads the results that are in, oldest first, into the budget.
+    fn collect(&mut self) {
+        let mut disjoint = None;
+        while let Some(&query) = self.waiting.front() {
+            let (mut available, mut elapsed_ns) = (0u32, 0u32);
+            // SAFETY: a query this context made and ended; integer out-pointers.
+            unsafe { glGetQueryObjectuiv(query, GL_QUERY_RESULT_AVAILABLE, &mut available) };
+            if available == 0 {
+                return;
+            }
+            // Read once there is a result, and reading clears it: it covers every result read
+            // in this call.
+            let disjoint = *disjoint.get_or_insert_with(|| {
+                let mut flag = 0;
+                // SAFETY: the context is current; an integer out-pointer.
+                unsafe { glGetIntegerv(GL_GPU_DISJOINT_EXT, &mut flag) };
+                flag
+            });
+            // SAFETY: as above; the result is in, so this does not wait.
+            unsafe { glGetQueryObjectuiv(query, GL_QUERY_RESULT, &mut elapsed_ns) };
+            self.waiting.pop_front();
+            self.idle.push(query);
+            // A disjoint operation (the GPU slept, its clock changed) since the flag was last
+            // read makes these times meaningless: they are dropped.
+            if disjoint == 0 && self.budget.record(elapsed_ns / 1000) == upscale::Verdict::Fails && !self.forced {
+                self.failed = true;
+            }
+        }
+    }
+}
+
+impl Drop for Upscaler {
+    fn drop(&mut self) {
+        let queries: Vec<u32> = self.idle.iter().chain(&self.waiting).copied().collect();
+        // SAFETY: on the context's thread (the `Gl` that owns this drops it before its `Egl`);
+        // names this context made.
+        unsafe { glDeleteQueries(queries.len() as i32, queries.as_ptr()) };
+    }
+}
+
+/// A `glGetString` value, or "" when there is none.
+fn gl_string(name: u32) -> String {
+    // SAFETY: the context is current; a static NUL-terminated string owned by GL, or null.
+    unsafe {
+        let value = glGetString(name);
+        if value.is_null() { String::new() } else { CStr::from_ptr(value.cast()).to_string_lossy().into_owned() }
+    }
+}
+
+/// How the upscale pass is doing, for the sink's owner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct UpscaleState {
+    /// The pass runs.
+    pub on: bool,
+    /// The last whole window's GPU time at the 95th percentile, in microseconds.
+    pub p95_us: Option<u32>,
+}
+
 /// The context, the programs and the textures of one stream.
 pub(super) struct Gl {
     /// The picture's size.
     size: (u32, u32),
+    /// The window's buffers: the picture's size, or the window's own while upscaling.
+    output: (u32, u32),
+    /// The SGSR pass, while it runs. Dropped before `egl` (declared before it).
+    upscaler: Option<Upscaler>,
     sizes: motion::Sizes,
     blit: Program,
     sample: Program,
@@ -413,8 +594,13 @@ pub(super) struct Gl {
 impl Gl {
     /// A context on `window`, drawing pictures of `size`, with every program built: a device
     /// that cannot run one of them fails here, before the decoder is pointed away from the
-    /// window.
-    pub(super) fn new(window: NativeWindow, size: (u32, u32)) -> Result<Self, String> {
+    /// window. With `upscale` (the caller checked the window enlarges `size` enough), pictures
+    /// are enlarged to the window's own size by the SGSR pass where this context can run it (see [`Gl::upscaling`]); `forced` runs it even when its
+    /// cost cannot be measured.
+    pub(super) fn new(window: NativeWindow, size: (u32, u32), upscale: bool, forced: bool) -> Result<Self, String> {
+        // The window's own size: nobody has set its buffers' geometry (a context that did put
+        // it back when dropped).
+        let own = (window.width().max(0) as u32, window.height().max(0) as u32);
         // SAFETY: plain EGL calls with valid arguments; the default display.
         let display = unsafe { eglGetDisplay(ptr::null_mut()) };
         // SAFETY: as above; the version is not wanted.
@@ -462,9 +648,11 @@ impl Gl {
         // SAFETY: the config just chosen.
         unsafe { eglGetConfigAttrib(display, config, EGL_NATIVE_VISUAL_ID, &mut visual) };
         // Buffers the size of the picture, which the compositor scales to the view as it does
-        // the decoder's own; the format is the one the config draws.
+        // the decoder's own; or the window's own size, for the upscale pass to fill. The
+        // format is the one the config draws.
+        let output = if upscale { own } else { size };
         window
-            .set_buffers_geometry(size.0 as i32, size.1 as i32, Some(visual.into()))
+            .set_buffers_geometry(output.0 as i32, output.1 as i32, Some(visual.into()))
             .map_err(|e| format!("ANativeWindow_setBuffersGeometry: {e}"))?;
         let mut egl = Egl { display, surface: ptr::null_mut(), context: ptr::null_mut(), window };
         let version = [EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE];
@@ -496,6 +684,26 @@ impl Gl {
             glGenVertexArrays(1, &mut vertices);
             glBindVertexArray(vertices);
         }
+        let upscaler = if upscale {
+            match Upscaler::new(size, forced) {
+                Ok(upscaler) => {
+                    log(&format!("upscaling {}x{} to {}x{}", size.0, size.1, output.0, output.1));
+                    Some(upscaler)
+                }
+                Err(why) => {
+                    log(&format!("no upscaling: {why}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        // Without the pass, back to buffers the picture's size, on a new surface: one made
+        // current may already hold a buffer of the old size.
+        let output = if upscaler.is_some() { output } else { size };
+        if upscale && upscaler.is_none() {
+            egl.remake_surface(config, output, visual)?;
+        }
         let frame_times = has("EGL_ANDROID_get_frame_timestamps").then(|| frame_times(&egl)).flatten();
 
         let sizes = motion::sizes(size.0, size.1);
@@ -511,6 +719,8 @@ impl Gl {
         let coarse = format!("#define RADIUS {}\n", motion::COARSE_RADIUS);
         let this = Self {
             size,
+            output,
+            upscaler,
             sizes,
             blit: Program::new("blit.frag", "", BLIT, &[c"frame"])?,
             sample: Program::new("sample.frag", "", SAMPLE, &[c"frame"])?,
@@ -655,7 +865,7 @@ impl Gl {
 
     /// Draws the selected program into `target`, or into the window.
     fn draw(&self, target: Option<&Target>) {
-        let (framebuffer, size) = target.map_or((0, self.size), |t| (t.framebuffer, t.size));
+        let (framebuffer, size) = target.map_or((0, self.output), |t| (t.framebuffer, t.size));
         // SAFETY: the context is current; a framebuffer of this context or the window's. The
         // vertex shader makes the triangle from the vertex number alone.
         unsafe {
@@ -674,10 +884,61 @@ impl Gl {
         bind(0, GL_TEXTURE_EXTERNAL_OES, frame.texture);
     }
 
-    /// Draws `frame` into the window's back buffer.
+    /// Draws `frame` into the window's back buffer, through the upscale pass while it runs.
     pub(super) fn blit(&mut self, frame: &Held) {
-        self.reading(&self.blit, frame, true);
+        let Some(rgb) = self.upscaler.as_ref().map(|u| &u.rgb) else {
+            self.reading(&self.blit, frame, true);
+            self.draw(None);
+            return;
+        };
+        self.reading(&self.blit, frame, false);
+        self.draw(Some(rgb));
+        self.upscale();
+    }
+
+    /// The SGSR pass: the picture in the upscaler's `rgb` target into the window's back
+    /// buffer, timed on the GPU now and then. Nothing without an upscaler.
+    pub(super) fn upscale(&mut self) {
+        let query = {
+            let Some(up) = self.upscaler.as_mut() else {
+                return;
+            };
+            up.collect();
+            let query = if up.budget.time_this() { up.idle.pop() } else { None };
+            up.program.select();
+            bind(0, GL_TEXTURE_2D, up.rgb.texture);
+            if let Some(query) = query {
+                // SAFETY: the context is current; a query this context made, not active.
+                unsafe { glBeginQuery(GL_TIME_ELAPSED_EXT, query) };
+            }
+            query
+        };
         self.draw(None);
+        if let Some(query) = query {
+            // SAFETY: as above; the query begun just before.
+            unsafe { glEndQuery(GL_TIME_ELAPSED_EXT) };
+            if let Some(up) = self.upscaler.as_mut() {
+                up.waiting.push_back(query);
+            }
+        }
+    }
+
+    /// Whether the upscale pass runs, and how its GPU time stands.
+    pub(super) fn upscale_state(&self) -> UpscaleState {
+        self.upscaler
+            .as_ref()
+            .map_or_else(UpscaleState::default, |u| UpscaleState { on: true, p95_us: u.budget.p95_us() })
+    }
+
+    /// The upscale pass runs in this context.
+    pub(super) fn upscaling(&self) -> bool {
+        self.upscaler.is_some()
+    }
+
+    /// The upscale pass took longer than its budget over a whole window: the sink is to open
+    /// the decoder again without it.
+    pub(super) fn over_budget(&self) -> bool {
+        self.upscaler.as_ref().is_some_and(|u| u.failed)
     }
 
     /// What `frame` is next to the last new picture `detector` saw.
@@ -769,7 +1030,10 @@ impl Gl {
         bind(0, GL_TEXTURE_2D, self.flow[0].texture);
         self.draw(Some(&self.smooth));
 
-        self.reading(&self.warp, later, true);
+        // Into the window, or into the upscaler's target for the caller to enlarge
+        // ([`Gl::upscale`]) once it has timed this.
+        let rgb = self.upscaler.as_ref().map(|u| u.rgb.framebuffer);
+        self.reading(&self.warp, later, rgb.is_none());
         let (w, h) = self.sizes.luma[0];
         self.warp.set(c"cell", &[1.0 / w as f32, 1.0 / h as f32]);
         bind(0, GL_TEXTURE_EXTERNAL_OES, earlier.texture);
@@ -777,7 +1041,7 @@ impl Gl {
         bind(2, GL_TEXTURE_2D, self.smooth.texture);
         bind(3, GL_TEXTURE_2D, self.levels[before][0].texture);
         bind(4, GL_TEXTURE_2D, self.levels[after][0].texture);
-        self.draw(None);
+        self.draw(self.upscaler.as_ref().map(|u| &u.rgb));
         // SAFETY: the context is current.
         let error = unsafe {
             glFinish();

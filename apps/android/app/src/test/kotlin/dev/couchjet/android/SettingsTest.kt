@@ -55,6 +55,21 @@ class SettingsTest {
     }
 
     @Test
+    fun `sharper picture stays off on a build it was too slow on, and tries again on the next`() {
+        val here = AppSettings(prefs, device = "41/phone:15/a")
+        assertFalse(here.sharperPicture)
+        here.sharperPicture = true
+        assertTrue(here.sharperPictureOn)
+        here.markSharperPictureTooSlow()
+        assertTrue(here.sharperPictureTooSlow)
+        assertFalse(here.sharperPictureOn)
+        // The setting itself is kept: an update brings it back.
+        assertTrue(here.sharperPicture)
+        assertTrue(AppSettings(prefs, device = "42/phone:15/a").sharperPictureOn)
+        assertTrue(AppSettings(prefs, device = "41/phone:16/b").sharperPictureOn)
+    }
+
+    @Test
     fun `each quality asks for its rows and bitrate`() {
         // Sharpest and Balanced both ask for 1080; only Sharpest asks for more bitrate.
         assertEquals(1080, Quality.Sharp.rows(fit = 720))

@@ -696,6 +696,7 @@ class StreamActivity : ComponentActivity() {
         gamepads.setMap(settings.buttonMap)
         // Smoother motion costs GPU time; the device's Battery game mode turns it off.
         NativeWindow.smootherMotion(settings.smootherMotion && !batteryGameMode())
+        NativeWindow.sharperPicture(settings.sharperPictureOn)
         // The same picture and sound as on the LAN; only how the console is found differs.
         val remoteConfig = remote?.let {
             EngineRemoteConfig(
@@ -852,7 +853,11 @@ class StreamActivity : ComponentActivity() {
             // Adaptive triggers: Android has no API for a controller's trigger motors, so the
             // effects can't reach a DualSense connected to the phone.
             is EngineEvent.Stats -> {
-                stats = StreamStats.of(event.stats)
+                val upscale = UpscaleStatus.of(NativeWindow.upscaleStatus())
+                stats = StreamStats.of(event.stats).copy(upscale = upscale)
+                // Only a stream that asked for it can find the device unfit for it. Remembered for
+                // this app and OS build, so later streams start without it.
+                if (upscale.unfit) AppSettings.of(this).let { if (it.sharperPictureOn) it.markSharperPictureTooSlow() }
                 tellFramegenBehind()
             }
             // Bad Wi-Fi or a VPN in the way gets a notice over the game; any other advice waits

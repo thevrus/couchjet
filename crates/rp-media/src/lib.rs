@@ -30,6 +30,7 @@ pub mod motion;
 pub mod pace;
 pub mod skip;
 pub mod sps;
+pub mod upscale;
 
 #[cfg(target_vendor = "apple")]
 pub mod apple;

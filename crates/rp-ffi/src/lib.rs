@@ -584,6 +584,7 @@ fn video_sink(layer: u64, fps: u32) -> Result<Box<dyn core::VideoSink + Send>, F
     let mut sink = unsafe { McSink::with_window(layer as usize as *mut std::ffi::c_void) }
         .map_err(|e| FfiError::InvalidConfig { message: format!("video surface: {e}") })?;
     sink.set_frame_generation(jni::SMOOTHER_MOTION.load(std::sync::atomic::Ordering::Relaxed));
+    sink.set_upscale(jni::SHARPER_PICTURE.load(std::sync::atomic::Ordering::Relaxed));
     sink.set_stream_fps(fps);
     Ok(Box::new(sink))
 }
@@ -616,6 +617,29 @@ mod jni {
         on: u8,
     ) {
         SMOOTHER_MOTION.store(on != 0, Relaxed);
+    }
+
+    /// The app's "Sharper picture" setting, read when a stream starts, kept here for the same
+    /// reason as [`SMOOTHER_MOTION`].
+    pub static SHARPER_PICTURE: AtomicBool = AtomicBool::new(false);
+
+    /// `NativeWindow.sharperPicture(on: Boolean)`: whether streams started from now on enlarge
+    /// the picture with the SGSR pass (`rp_media::android::McSink::set_upscale`). Off until
+    /// called.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_couchjet_android_NativeWindow_sharperPicture(
+        _env: *mut c_void,
+        _this: *mut c_void,
+        on: u8,
+    ) {
+        SHARPER_PICTURE.store(on != 0, Relaxed);
+    }
+
+    /// `NativeWindow.upscaleStatus(): Long`: how the stream playing's upscale pass is doing,
+    /// packed as `rp_media::android::upscale_status` says.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_couchjet_android_NativeWindow_upscaleStatus(_env: *mut c_void, _this: *mut c_void) -> i64 {
+        rp_media::android::upscale_status() as i64
     }
 
     /// `NativeWindow.fromSurface(surface: Surface): Long`. 0 when `surface` is not valid.

@@ -358,6 +358,7 @@ private fun PicturePage(onBack: () -> Unit) {
     var frameRate by remember { mutableIntStateOf(settings.frameRate) }
     var hdr by remember { mutableStateOf(settings.hdr) }
     var smoother by remember { mutableStateOf(settings.smootherMotion) }
+    var sharper by remember { mutableStateOf(settings.sharperPicture) }
     SettingsPage(Page.Picture.title, onBack) { first ->
         FormSection {
             PickerRow(
@@ -389,6 +390,17 @@ private fun PicturePage(onBack: () -> Unit) {
             ) {
                 smoother = it
                 settings.smootherMotion = it
+            }
+            ToggleRow(
+                "Sharper picture (beta)", sharper,
+                note = if (settings.sharperPictureTooSlow) {
+                    "Off on this device. It didn't run well here. It tries again after the next app or system update."
+                } else {
+                    "Sharpens the picture when the screen is larger than the stream. Uses a little more battery. Changes apply the next time you play."
+                },
+            ) {
+                sharper = it
+                settings.sharperPicture = it
             }
         }
     }

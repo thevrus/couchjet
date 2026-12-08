@@ -55,6 +55,22 @@ class StreamStatsTest {
     }
 
     @Test
+    fun `sharpened appears only while the picture is upscaled, with its GPU time once known`() {
+        assertEquals(7, readout(live.copy(upscale = UpscaleStatus(failed = true))).rows.size)
+        assertEquals("Sharpened" to "On", readout(live.copy(upscale = UpscaleStatus(on = true))).rows[2])
+        assertEquals("Sharpened" to "0.62 ms GPU", readout(live.copy(upscale = UpscaleStatus(on = true, gpuUs = 620))).rows[2])
+    }
+
+    @Test
+    fun `the packed upscale status unpacks as the engine packs it`() {
+        assertEquals(UpscaleStatus(), UpscaleStatus.of(0))
+        assertEquals(UpscaleStatus(on = true), UpscaleStatus.of(1L shl 63))
+        assertEquals(UpscaleStatus(failed = true, gpuUs = 1200), UpscaleStatus.of(1L shl 62 or 1201))
+        assertEquals(UpscaleStatus(on = true, gpuUs = 0), UpscaleStatus.of(1L shl 63 or 1))
+        assertEquals(UpscaleStatus(failed = true, unfit = true), UpscaleStatus.of(1L shl 62 or (1L shl 61)))
+    }
+
+    @Test
     fun `an unknown round trip is a dash while the rest shows`() {
         val r = readout(live.copy(rttMs = 0.0))
         assertEquals(listOf("60", "–", "24.5"), r.headlines.map { it.value })

@@ -185,6 +185,23 @@ Add SGSR's BSD 3-clause notice to `apps/licenses` and the in-app licence list.
 | Settings switch, copy, licence list | Android app owner |
 | Device runs, picture judgment | A person with a slot in the device queue |
 
+## Implementation status (2026-12-06)
+
+Steps 3 to 6 are written. They build, and unit tests and gates pass. Nothing has run on a device yet. Steps 1 and 2 (the A/B) and 7 (device runs) wait for one.
+
+- `tools/android-glass/glass.py` is the A/B script. Run `adb shell setprop debug.rp.framelog 1` before a stream starts, then `glass.py --seconds 30`. `debug.rp.upscale=sgsr|off` forces the pass. An app gets no environment variables, so these system properties stand in for `RP_MEDIA_*`.
+- The gate is `crates/rp-media/src/upscale.rs`, unit-tested. `LatencyHistogram` was not used after all: its 1 ms buckets can't resolve a 1 ms budget.
+- The pass is in `crates/rp-media/src/android/gl.rs` (`Upscaler`) and the vendored shader in `android/shaders/sgsr1.frag`. The shader has four small patches, listed in its header.
+
+Simpler than the spec above, for now:
+
+- **No separate probe.** The capability check (GLES 3.1, the timer query, compiling SGSR) runs when a stream opens the GL path. An upscale-only stream that fails it falls back to the direct path at once. The Settings switch is always shown, as "Sharper picture (beta)".
+- **Failure memory is per app build and OS build** (`Build.FINGERPRINT`), not per output size. It is kept in app preferences. Only a device that can't run the pass, or ran it over budget, is remembered. A decoder that wouldn't open stops the pass for that stream only.
+- **A window whose GPU times all read 0 counts as a failure.** A tiled GPU that defers the draw to the swap reports about 0 ns, which proves nothing about the cost **[verify on Adreno and Mali]**.
+- **The output size is read once,** from `ANativeWindow_getWidth/Height` when the session opens. A size change mid-stream is not followed until the next session **[verify on rotation and split screen]**.
+- **`REAL_EARLY` is unchanged** at 3 ms. Re-measure it at 4K with both features on.
+- **Not done:** the fused one-pass variant, and moving Apple's MetalFX rule onto the shared gate.
+
 ## Sources read (2026-12-06)
 
 - FSR 1:
