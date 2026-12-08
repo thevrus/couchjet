@@ -99,11 +99,15 @@ pub(super) fn log(line: &str) {
 }
 
 /// Whether generated frames are asked for, and at any rate (`Some(true)`) or only for a game
-/// at 30. `asked` is the sink owner's wish; the environment can add to it, not take away.
+/// at 30. `asked` is the sink owner's wish. `RP_MEDIA_FRAMEGEN`, or in an app the
+/// `debug.rp.framegen` property, overrides it for measuring: `1` (on), `always`, or `off`.
 pub(super) fn mode(asked: bool) -> Option<bool> {
-    let env = std::env::var(ENV);
-    let always = env.as_deref() == Ok("always");
-    (asked || always || env.as_deref() == Ok("1")).then_some(always)
+    match super::setting(ENV, c"debug.rp.framegen").as_deref() {
+        Some("off") => None,
+        Some("always") => Some(true),
+        Some("1") => Some(false),
+        _ => asked.then_some(false),
+    }
 }
 
 /// A picture can be made between frames of this stream: 8-bit SDR, 1920x1080 at most. The

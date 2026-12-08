@@ -20,11 +20,13 @@
 //! window's size by the SGSR pass in [`gl`] (`docs/android-upscaling.md`). Everything above is
 //! what happens without either.
 //!
-//! For measuring, two `debug.rp.*` system properties stand in for environment variables an app
-//! cannot be given (`adb shell setprop debug.rp.framelog 1`, read when the sink is made):
+//! For measuring, `debug.rp.*` system properties stand in for environment variables an app
+//! cannot be given (`adb shell setprop debug.rp.framelog 1`; framelog is read once per process,
+//! the others each time the decoder opens):
 //! `debug.rp.framelog=1` writes a logcat line (tag `rp-media`) when each frame is decoded and
 //! when it is queued for the screen, which `tools/android-glass` joins with SurfaceFlinger's
-//! present times; `debug.rp.upscale=sgsr` forces the pass on and `off` forces it off.
+//! present times; `debug.rp.upscale=sgsr` forces the pass on and `off` forces it off; `debug.rp.framegen` takes
+//! `1`, `always` or `off` ([`framegen::mode`]).
 
 mod framegen;
 mod gl;

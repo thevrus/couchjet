@@ -44,8 +44,9 @@ def adb(serial, *args):
 
 def find_layer(serial):
     names = [n.strip() for n in adb(serial, "shell", "dumpsys", "SurfaceFlinger", "--list").splitlines()]
-    views = [n for n in names if "SurfaceView" in n and "couchjet" in n]
-    # The buffer queue's own layer, where the app's frames land.
+    views = [n for n in names if "couchjet" in n and (n.startswith("SurfaceView") or "SurfaceView[" in n)]
+    # The buffer queue's own layer, where the app's frames land: "(BLAST)" from Android 12,
+    # the plain "SurfaceView - ..." layer before (not its "Background for" sibling).
     blast = [n for n in views if "BLAST" in n]
     found = (blast or views)
     if not found:
@@ -63,6 +64,16 @@ def read_latency(serial, layer, rows):
         if desired <= 0 or actual <= 0 or actual == PENDING:
             continue
         rows[desired] = actual
+
+
+def cadence(times_ns, frame_ns):
+    """How many steps between consecutive times were one frame, two, or more."""
+    steps = [b - a for a, b in zip(times_ns, times_ns[1:])]
+    counts = {}
+    for step in steps:
+        n = max(1, round(step / frame_ns))
+        counts[n] = counts.get(n, 0) + 1
+    return ", ".join(f"{counts[n]} x {n}" for n in sorted(counts)) or "none"
 
 
 def percentile(values, p):
@@ -117,6 +128,12 @@ def main():
         d = min(near, key=lambda d: abs(d - q))
         glass_ms.append((rows[d] - decoded[pts]) / 1e6)
 
+    # Cadence: steps between frames queued (what the app asked for) and between frames shown
+    # (what reached the glass), in frames of the display's own period.
+    period = int(adb(a.serial, "shell", "dumpsys", "SurfaceFlinger", "--latency", f"'{layer}'").splitlines()[0])
+    print(f"display period {period / 1e6:.2f} ms")
+    print(f"queued cadence: {cadence(sorted(q for _, q in queued), period)}")
+    print(f"shown cadence:  {cadence(sorted(rows.values()), period)}")
     total = len(queued)
     print(f"frames queued: {total}, matched: {len(glass_ms)} ({100 * len(glass_ms) / total:.0f}%)")
     if len(glass_ms) < total * 0.9:
