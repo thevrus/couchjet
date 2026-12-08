@@ -1154,7 +1154,8 @@ class StreamActivity : ComponentActivity() {
                 BasicText(
                     consoleName,
                     style = Type.screen.copy(color = Tone.primary, textAlign = TextAlign.Center),
-                    maxLines = 2,
+                    // A name with no space shrinks to one line rather than breaking at a hyphen or mid-word.
+                    maxLines = if (consoleName.any { it.isWhitespace() }) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                     autoSize = TextAutoSize.StepBased(minFontSize = 19.sp, maxFontSize = 32.sp),
                     modifier = Modifier.graphicsLayer {
