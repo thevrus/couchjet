@@ -36,7 +36,7 @@ const small = [
   },
   {
     title: "Play with whatever you have",
-    body: "DualSense with rumble and adaptive triggers, Xbox controllers, keyboard and mouse on Mac, or touch on iPad and Android. Remap any button.",
+    body: "DualSense with rumble and adaptive triggers, Xbox controllers, keyboard and mouse on Mac, or touch on iPad and Android.",
     icon: Gamepad2,
     anim: "pad",
   },
@@ -196,7 +196,7 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
               <article class="feat py-6 pr-8" data-anim={f.anim}>
                 <f.icon size={32} stroke-width={1.75} class="text-ink" aria-hidden="true" />
                 <h3 class="mt-5 font-display text-title font-semibold text-ink">{f.title}</h3>
-                <p class="mt-2 max-w-[22rem] text-ui text-ink/88">{f.body}</p>
+                <p class="mt-2 max-w-[22rem] text-ui text-pretty text-ink/88">{f.body}</p>
               </article>
             ))
           }
@@ -436,14 +436,14 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
   }
   /* Icon strokes that travel past the 24-unit viewBox on hover must not be clipped by the svg box. */
   .feat svg { overflow: visible; transition: color 0.45s ease; }
-  /* Each icon takes its own colour on hover: nine hues at one lightness and strength, so none shouts over the others. */
+  /* Each icon takes its own colour on hover: six hues at one lightness and strength, so none shouts over the others. */
   .feat:hover svg { color: oklch(0.82 0.14 var(--hue)); transition-duration: 0.25s; }
   .feat[data-anim="layers"] { --hue: 250; }
-  .feat[data-anim="zap"] { --hue: 95; }
-  .feat[data-anim="code"] { --hue: 150; }
+  .feat[data-anim="zap"] { --hue: 205; }
+  .feat[data-anim="code"] { --hue: 345; }
   .feat[data-anim="pad"] { --hue: 300; }
-  .feat[data-anim="play"] { --hue: 30; }
-  .feat[data-anim="alert"] { --hue: 70; }
+  .feat[data-anim="play"] { --hue: 150; }
+  .feat[data-anim="alert"] { --hue: 80; }
   /* Hover motion on the icons runs in Motion; fill-box makes each part turn about its own centre. */
   .feat svg, .feat svg * { transform-box: fill-box; transform-origin: center; }
 </style>
