@@ -517,15 +517,11 @@ private fun InfoRow(icon: @Composable () -> Unit, headline: String, detail: Stri
 @Composable
 private fun ConnectionRow(console: Console) {
     val context = LocalContext.current
-    // The last game on this console, summed up (SessionSummary.kt), under what the row says.
-    val games by LastGames.games.collectAsState()
-    val lastGame = games[console.id]?.let { g -> listOfNotNull("Last game: ${g.line}", g.cause).joinToString("\n") }
-    fun withLastGame(detail: String?) = listOfNotNull(detail, lastGame).joinToString("\n").ifEmpty { null }
     if (console.playsOverInternet) {
         InfoRow(
             icon = { GlobeGlyph(Tone.primary) },
             headline = if (console.remotePlayIsOff) "Remote Play is off" else "Over the internet",
-            detail = withLastGame(if (console.remotePlayIsOff) null else "Through PlayStation Network. Expect a little more delay than at home."),
+            detail = if (console.remotePlayIsOff) null else "Through PlayStation Network. Expect a little more delay than at home.",
             dim = false,
         )
         return
@@ -546,13 +542,11 @@ private fun ConnectionRow(console: Console) {
             l == null -> "Not on Wi-Fi"
             else -> l.headline
         },
-        detail = withLastGame(
-            when {
-                unreachable -> null
-                l == null -> "Join the same Wi-Fi as your PlayStation."
-                else -> l.detail
-            },
-        ),
+        detail = when {
+            unreachable -> null
+            l == null -> "Join the same Wi-Fi as your PlayStation."
+            else -> l.detail
+        },
         dim = unreachable,
     )
 }

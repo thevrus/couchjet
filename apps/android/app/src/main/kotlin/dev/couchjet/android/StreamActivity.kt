@@ -188,7 +188,7 @@ class StreamActivity : ComponentActivity() {
 
     /** The engine's connection verdict for this stream; null until it lands, and again from a reconnect on. */
     private var netCheck by mutableStateOf<NetVerdict?>(null)
-    /** This game so far, summed up for the end screen and Home (SessionSummary.kt). */
+    /** This game so far, summed up for the end screen (SessionSummary.kt). */
     private var game = SessionSummary()
     private var route by mutableStateOf<PlayRoute?>(null)
     /** What the console sends, as words; null until it has said. */
@@ -796,7 +796,6 @@ class StreamActivity : ComponentActivity() {
         val s = stream ?: return
         stream = null
         Live.ended(liveOwner)
-        LastGames.remember(consoleId, game)
         pad.reset()
         rumble(0f, 0f)
         s.stop()

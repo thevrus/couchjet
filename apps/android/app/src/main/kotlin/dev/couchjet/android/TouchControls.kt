@@ -137,10 +137,8 @@ fun TouchControls(pad: PadState, visible: Boolean, onVisibleChange: (Boolean) ->
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }
 
-    val prefs = remember { context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE) }
-    var glyphs by remember {
-        mutableStateOf(if (prefs.getString(GLYPHS_KEY, null) == Glyphs.Xbox.name) Glyphs.Xbox else Glyphs.PlayStation)
-    }
+    // Picked in Settings (Controller, Button symbols).
+    val glyphs = remember { AppSettings.of(context).glyphs }
     LaunchedEffect(visible) { if (!visible) pad.releaseTouches() }
     val focused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(focused) { if (!focused) pad.reset() }
@@ -160,10 +158,6 @@ fun TouchControls(pad: PadState, visible: Boolean, onVisibleChange: (Boolean) ->
             if (visible || shownUp) {
                 Pad(
                     pad, live = visible && focused, still = still, shown = shown, glyphs = glyphs,
-                    onGlyphs = {
-                        glyphs = it
-                        prefs.edit().putString(GLYPHS_KEY, it.name).apply()
-                    },
                     onHide = { onVisibleChange(false) },
                     onEnd = onEnd,
                     onStats = onStats,
@@ -192,7 +186,6 @@ private fun Pad(
     still: Boolean,
     shown: State<Float>,
     glyphs: Glyphs,
-    onGlyphs: (Glyphs) -> Unit,
     onHide: () -> Unit,
     onEnd: () -> Unit,
     onStats: () -> Unit,
@@ -312,17 +305,11 @@ private fun Pad(
                 .absoluteOffset { IntOffset(0, -(step * slot * tray.value).roundToInt()) }
                 .graphicsLayer { alpha = tray.value }
             // Back to the console list; the same word as the stream bar's End on iPad and Mac.
-            PadButton(trayFeel, Modifier.trayItem(5), Mark.Text, "End stream", text = "End", onTap = onEnd)
-            PadButton(trayFeel, Modifier.trayItem(4), Mark.Stats, "Quick menu", onTap = { trayOpen = false; onStats() })
-            PadButton(trayFeel, Modifier.trayItem(3), Mark.Hide, "Hide the controls", onTap = onHide)
-            // Shows the other style's face symbol: tap it to switch.
-            PadButton(
-                trayFeel, Modifier.trayItem(2), if (xbox) Mark.Cross else Mark.Text,
-                if (xbox) "Show PlayStation symbols" else "Show Xbox symbols",
-                text = if (xbox) null else "A",
-                onTap = { onGlyphs(if (xbox) Glyphs.PlayStation else Glyphs.Xbox) },
-            )
-            PadButton(trayFeel, Modifier.trayItem(1), if (xbox) Mark.Xbox else Mark.Text, if (xbox) "Xbox button" else "PS", Btn.PS)
+            PadButton(trayFeel, Modifier.trayItem(4), Mark.Text, "End stream", text = "End", onTap = onEnd)
+            PadButton(trayFeel, Modifier.trayItem(3), Mark.Stats, "Quick menu", onTap = { trayOpen = false; onStats() })
+            PadButton(trayFeel, Modifier.trayItem(2), Mark.Hide, "Hide the controls", onTap = onHide)
+            // The console's own button, named as on it whichever symbols the others wear.
+            PadButton(trayFeel, Modifier.trayItem(1), Mark.Text, "PS", Btn.PS)
         }
         PadButton(feel, Modifier.centred(innerLeft, bottomY, small), Mark.More, "More buttons", onTap = { trayOpen = !trayOpen })
     }
@@ -670,7 +657,7 @@ private fun Stick(feel: Feel, right: Boolean, modifier: Modifier, homeX: Dp, hom
 }
 
 /** The symbols, drawn by hand. [Text] draws the control's label instead. */
-private enum class Mark { Triangle, Circle, Cross, Square, Options, Create, View, Xbox, Touchpad, More, Hide, Stats, Text }
+private enum class Mark { Triangle, Circle, Cross, Square, Options, Create, View, Touchpad, More, Hide, Stats, Text }
 
 /** Draws [mark] centred on [c]. [u] is one scaled dp in px. */
 private fun DrawScope.mark(mark: Mark, c: Offset, u: Float, color: Color, measurer: TextMeasurer, label: String, textSize: Float = 15f) {
@@ -711,11 +698,6 @@ private fun DrawScope.mark(mark: Mark, c: Offset, u: Float, color: Color, measur
             // Two overlapping windows, the Xbox View button.
             drawRoundRect(color, c + Offset(-8f, -6.5f) * u, Size(12f * u, 9.5f * u), CornerRadius(2f * u), pen)
             drawRoundRect(color, c + Offset(-4f, -2.5f) * u, Size(12f * u, 9.5f * u), CornerRadius(2f * u), pen)
-        }
-        Mark.Xbox -> {
-            drawCircle(color, 10f * u, c, style = pen)
-            line(-5f, -5f, 5f, 5f)
-            line(-5f, 5f, 5f, -5f)
         }
         Mark.Touchpad -> drawRoundRect(color, c - Offset(9.5f, 6f) * u, Size(19f * u, 12f * u), CornerRadius(3.5f * u), pen)
         Mark.More -> for (x in -1..1) drawCircle(color, 1.7f * u, c + Offset(x * 6.5f * u, 0f))

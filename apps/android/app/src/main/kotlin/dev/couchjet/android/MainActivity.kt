@@ -10,10 +10,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
@@ -48,13 +51,27 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             CouchjetTheme {
-                val drawer = rememberDrawerState(DrawerValue.Closed)
-                val scope = rememberCoroutineScope()
-                drawerOpen = { drawer.targetValue == DrawerValue.Open }
-                SettingsDrawer(drawer, byController) {
-                    // The gear and Options open Settings; Options again closes it. Home takes focus
-                    // back once the drawer has finished closing (isClosed), not when closing starts.
-                    Home(library, pad, settingsShown = !drawer.isClosed, onSettings = { scope.launch { if (drawer.isClosed) drawer.open() else drawer.close() } })
+                if (isTv) {
+                    val drawer = rememberDrawerState(DrawerValue.Closed)
+                    val scope = rememberCoroutineScope()
+                    drawerOpen = { drawer.targetValue == DrawerValue.Open }
+                    SettingsDrawer(drawer, byController) {
+                        // The gear and Options open Settings; Options again closes it. Home takes focus
+                        // back once the drawer has finished closing (isClosed), not when closing starts.
+                        Home(library, pad, settingsShown = !drawer.isClosed, onSettings = { scope.launch { if (drawer.isClosed) drawer.open() else drawer.close() } })
+                    }
+                } else {
+                    // A phone's Settings fills the screen. Home takes focus back once it has left.
+                    val settings = remember { MutableTransitionState(false) }
+                    drawerOpen = { settings.targetState }
+                    Box {
+                        Home(
+                            library, pad,
+                            settingsShown = settings.currentState || settings.targetState,
+                            onSettings = { settings.targetState = !settings.targetState },
+                        )
+                        SettingsScreen(settings, byController) { settings.targetState = false }
+                    }
                 }
                 UpdatePrompt()
             }

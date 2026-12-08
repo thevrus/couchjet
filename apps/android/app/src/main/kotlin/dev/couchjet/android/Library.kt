@@ -349,7 +349,6 @@ class Library(private val context: Context) {
     fun remove(id: String) {
         if (id.startsWith(Console.INTERNET_PREFIX)) hiddenInternet.add(id) else setRemoved(id, true)
         consoles.removeAll { it.id == id }
-        LastGames.forget(id)
         if (selected == id) consoles.firstOrNull()?.let { select(it.id) } ?: run { selected = null }
         save()
     }

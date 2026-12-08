@@ -1,9 +1,5 @@
 package dev.couchjet.android
 
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import uniffi.rp_ffi.EngineEvent
 import uniffi.rp_ffi.EngineFix
 import uniffi.rp_ffi.EngineGrade
@@ -131,22 +127,5 @@ class SessionSummary {
             if (minutes < 60) return "$minutes min"
             return if (minutes % 60 == 0) "${minutes / 60} h" else "${minutes / 60} h ${minutes % 60} min"
         }
-    }
-}
-
-/**
- * Each console's last game in this run of the app, for its page on Home. Not kept between
- * launches, as on the Mac. Main thread only.
- */
-object LastGames {
-    private val state = MutableStateFlow<Map<String, SessionSummary>>(emptyMap())
-    val games: StateFlow<Map<String, SessionSummary>> = state.asStateFlow()
-
-    fun remember(consoleId: String, game: SessionSummary) {
-        if (game.isWorthShowing) state.update { it + (consoleId to game) }
-    }
-
-    fun forget(consoleId: String) {
-        state.update { it - consoleId }
     }
 }

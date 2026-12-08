@@ -2,9 +2,14 @@ package dev.couchjet.android
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,11 +29,13 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -74,6 +81,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInputModeManager
@@ -110,15 +118,7 @@ internal val RowPad = 16.dp
 @Composable
 fun SettingsDrawer(state: DrawerState, byController: Boolean, content: @Composable () -> Unit) {
     val open = state.targetValue == DrawerValue.Open || !state.isClosed
-    // PlayStation blue for the switches and the slider; everything else is the app theme.
-    val colors = MaterialTheme.colorScheme.copy(
-        primary = Tone.blue,
-        onPrimary = Color.White,
-        secondaryContainer = Tone.blue.copy(alpha = 0.32f),
-        onSecondaryContainer = Tone.primary,
-        outline = Color.White.copy(alpha = 0.24f),
-        outlineVariant = Color.White.copy(alpha = 0.08f),
-    )
+    val colors = settingsColors()
     ModalNavigationDrawer(
         drawerContent = {
             MaterialTheme(colorScheme = colors) {
@@ -140,6 +140,49 @@ fun SettingsDrawer(state: DrawerState, byController: Boolean, content: @Composab
         Box(Modifier.fillMaxSize().focusProperties { onEnter = { if (open) cancelFocusChange() } }.focusGroup()) {
             content()
         }
+    }
+}
+
+/**
+ * Settings over the whole screen, a phone's take on the drawer: it rises over Home while
+ * [visible] says so, and Back, the gesture or the chevron on the list close it ([onClose]).
+ * [visible]'s current state stays true until it has finished leaving.
+ */
+@Composable
+fun SettingsScreen(visible: MutableTransitionState<Boolean>, byController: Boolean, onClose: () -> Unit) {
+    val rise = risePx()
+    AnimatedVisibility(
+        visibleState = visible,
+        enter = fadeIn(Motion.swap(), initialAlpha = 0.2f) + slideInVertically(Motion.swap()) { rise },
+        exit = fadeOut(Motion.leave()),
+    ) {
+        MaterialTheme(colorScheme = settingsColors()) {
+            Box(
+                Modifier.fillMaxSize().background(Tone.raised)
+                    .windowInsetsPadding(Layout.safe)
+                    // Touches stay on Settings, not on Home under it.
+                    .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
+                    .focusGroup(),
+            ) {
+                SettingsContent(byController, onClose)
+            }
+        }
+    }
+}
+
+/** PlayStation blue for the switches and the slider; everything else is the app theme. */
+@Composable
+private fun settingsColors(): ColorScheme {
+    val base = MaterialTheme.colorScheme
+    return remember(base) {
+        base.copy(
+            primary = Tone.blue,
+            onPrimary = Color.White,
+            secondaryContainer = Tone.blue.copy(alpha = 0.32f),
+            onSecondaryContainer = Tone.primary,
+            outline = Color.White.copy(alpha = 0.24f),
+            outlineVariant = Color.White.copy(alpha = 0.08f),
+        )
     }
 }
 
@@ -181,8 +224,10 @@ internal fun signInAgainNote(onlineId: String?, kept: Boolean, device: String): 
 
 /** The list of pages, or the page picked from it. Each change is saved at once. */
 @Composable
-private fun SettingsContent(byController: Boolean) {
+private fun SettingsContent(byController: Boolean, onClose: (() -> Unit)? = null) {
     var page by remember { mutableStateOf<Page?>(null) }
+    // Full screen, Back on the list closes Settings (a page's own Back returns to the list).
+    if (onClose != null) BackHandler(enabled = page == null, onBack = onClose)
     // The page last open: the ring goes back to its row.
     var recent by remember { mutableStateOf<Page?>(null) }
     val back = { page = null }
@@ -193,7 +238,7 @@ private fun SettingsContent(byController: Boolean) {
         label = "settings page",
     ) { shown ->
         when (shown) {
-            null -> PageList(byController, recent) {
+            null -> PageList(byController, recent, onClose) {
                 recent = it
                 page = it
             }
@@ -211,7 +256,7 @@ private fun SettingsContent(byController: Boolean) {
 
 /** The account on top, the categories, then the pages about the app itself: Apple's sidebar. */
 @Composable
-private fun PageList(byController: Boolean, recent: Page?, open: (Page) -> Unit) {
+private fun PageList(byController: Boolean, recent: Page?, onClose: (() -> Unit)?, open: (Page) -> Unit) {
     val context = LocalContext.current
     val accountVersion = Pairing.accountVersion
     val signedIn = remember(accountVersion) { !Pairing.accountId(context).isNullOrBlank() }
@@ -224,11 +269,15 @@ private fun PageList(byController: Boolean, recent: Page?, open: (Page) -> Unit)
     fun at(item: Page) = if (item == (recent ?: Page.Account)) Modifier.focusRequester(start) else Modifier
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-        Text(
-            "Settings",
-            style = Type.screen,
-            modifier = Modifier.padding(start = GroupInset + 4.dp, end = GroupInset, top = 24.dp).semantics { heading() },
-        )
+        if (onClose != null) {
+            SubpageHeader("Settings", remember { FocusRequester() }, onClose, backLabel = "Close Settings")
+        } else {
+            Text(
+                "Settings",
+                style = Type.screen,
+                modifier = Modifier.padding(start = GroupInset + 4.dp, end = GroupInset, top = 24.dp).semantics { heading() },
+            )
+        }
         FormSection {
             FormRow(
                 if (signedIn) onlineId ?: "PlayStation Network" else "Sign In",
