@@ -239,6 +239,9 @@ private struct SettingsSidebar: View {
     /// drawn in the accent color, as for the arrow keys (the library's sidebar does the same).
     /// Not on iPad, where a focused list also moves its selection on pad presses.
     @FocusState private var listFocused: Bool
+    @State private var isSendingFeedback = false
+
+    private func sendFeedback() { isSendingFeedback = true }
 
     /// On iPad the pad also moves UIKit's own focus in the list, and the list's selection
     /// follows that focus, a row behind or ahead of the pad's. While the pad is in use (the ring
@@ -282,7 +285,22 @@ private struct SettingsSidebar: View {
                     .tag(item)
                 }
             }
+            Section {
+                // An action, not a page: opens a sheet and leaves the selection alone.
+                Button(action: sendFeedback) {
+                    // A bare glyph, not a tile: an action, set apart from the pages.
+                    Label("Send Feedback", systemImage: "bubble.left")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                // The sidebar tints its icons with the accent color and ignores
+                // `foregroundStyle`. Grey, as the tiles of the rows above.
+                .listItemTint(.monochrome)
+                .modifier(FeedbackTarget(reachable: showsBoth || page == nil, action: sendFeedback))
+            }
         }
+        .sheet(isPresented: $isSendingFeedback) { FeedbackSheet() }
         #if os(macOS)
         .focused($listFocused)
         // Only for pad moves: a click on a row moves the focus too, and keeps the list's focus.
@@ -326,6 +344,20 @@ private struct PageTarget: ViewModifier {
             content.padTarget(
                 "page.\(item)", shape: followsFocus ? .selection : .rect, isDefault: isDefault,
                 group: "pages", isSelected: isSelected, onFocus: followsFocus ? open : nil, action: open)
+        } else {
+            content
+        }
+    }
+}
+
+/// The Send Feedback row for the pad, reachable only while the list is on screen, as `PageTarget`.
+private struct FeedbackTarget: ViewModifier {
+    let reachable: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        if reachable {
+            content.padTarget("sendFeedback", shape: .rect, group: "pages", action: action)
         } else {
             content
         }

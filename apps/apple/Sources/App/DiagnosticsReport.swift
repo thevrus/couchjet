@@ -198,10 +198,16 @@ enum DiagnosticsReport {
         return String(decoding: bytes.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
+    /// The report as of now, secrets removed.
+    @MainActor
+    static func current() -> String {
+        text(log.withLock { $0 }, device: device(), crash: LastCrash.section(), known: Library.savedSecrets())
+    }
+
     /// Writes the report to the clipboard.
     @MainActor
     static func copy() {
-        let report = text(log.withLock { $0 }, device: device(), crash: LastCrash.section(), known: Library.savedSecrets())
+        let report = current()
         #if os(macOS)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(report, forType: .string)

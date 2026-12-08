@@ -38,13 +38,13 @@ struct InstallCountTests {
     }
 
     @Test func onlyPostHogProjectKeysCount() {
-        #expect(InstallCount.projectKey(nil) == nil)
-        #expect(InstallCount.projectKey("") == nil)
-        #expect(InstallCount.projectKey("  ") == nil)
-        #expect(InstallCount.projectKey("phc_") == nil)
-        #expect(InstallCount.projectKey("sk_abc") == nil)
-        #expect(InstallCount.projectKey("phc_a\"b") == nil)
-        #expect(InstallCount.projectKey(" phc_Ab12 ") == "phc_Ab12")
+        #expect(PostHog.projectKey(nil) == nil)
+        #expect(PostHog.projectKey("") == nil)
+        #expect(PostHog.projectKey("  ") == nil)
+        #expect(PostHog.projectKey("phc_") == nil)
+        #expect(PostHog.projectKey("sk_abc") == nil)
+        #expect(PostHog.projectKey("phc_a\"b") == nil)
+        #expect(PostHog.projectKey(" phc_Ab12 ") == "phc_Ab12")
     }
 
     @Test func bodyCarriesOnlyEventPlatformAndVersion() throws {

@@ -314,6 +314,98 @@ struct AddConsoleSheet: View {
     }
 }
 
+/// Settings › Send Feedback. Sends the text, and the diagnostics report when ticked, to PostHog.
+struct FeedbackSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var message = ""
+    @State private var includesReport = false
+    @State private var phase = Phase.editing
+    @State private var sending: Task<Void, Never>?
+    @State private var error: String?
+    @FocusState private var focused: Bool
+
+    private enum Phase { case editing, sending, sent }
+
+    /// Scans to the first visible character instead of trimming a copy on every keystroke.
+    private var hasText: Bool { message.contains { !$0.isWhitespace } }
+
+    var body: some View {
+        FormSheet(
+            title: "Send Feedback",
+            instructions: "Bugs, ideas, anything. It’s anonymous, so add your email if you’d like a reply.",
+            message: error ?? (phase == .sent ? "Sent. Thank you." : nil), isError: error != nil,
+            primaryTitle: "Send", isBusy: phase == .sending, canSubmit: hasText && phase == .editing,
+            submit: send
+        ) {
+            VStack(alignment: .leading, spacing: 12) {
+                TextEditor(text: $message)
+                    .font(.body)
+                    .scrollContentBackground(.hidden)
+                    .focused($focused)
+                    .padding(8)
+                    .frame(height: 160)
+                    .background(.background, in: .rect(cornerRadius: 8))
+                    .overlay(alignment: .topLeading) {
+                        if message.isEmpty {
+                            Text("Describe your feedback…")
+                                .foregroundStyle(.tertiary)
+                                .padding(.horizontal, 13)
+                                // iOS's TextEditor adds its own 8 pt above the first line.
+                                #if os(iOS)
+                                .padding(.vertical, 16)
+                                #else
+                                .padding(.vertical, 8)
+                                #endif
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+                    .disabled(phase != .editing)
+                    .onChange(of: message) { error = nil }
+                Toggle(isOn: $includesReport) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Include a diagnostics report")
+                        Text("App and system versions, your settings and the last minute of your last game. Your console’s name, addresses and keys are left out.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padToggle("includeReport", $includesReport)
+                .disabled(phase != .editing)
+            }
+        }
+        .onAppear { focused = true }
+        // A sheet closed mid-send or before its own delayed close must not close the next one.
+        .onDisappear { sending?.cancel() }
+    }
+
+    private func send() {
+        guard hasText, phase == .editing else { return }
+        // Checked before the report is built, so a build that can't send doesn't build it.
+        guard let config = PostHog.config() else {
+            error = "This build can’t send feedback."
+            return
+        }
+        let request = Feedback.request(
+            message: message.trimmingCharacters(in: .whitespacesAndNewlines),
+            report: includesReport ? DiagnosticsReport.current() : nil, config: config)
+        phase = .sending
+        error = nil
+        sending = Task {
+            guard await PostHog.post(request) else {
+                phase = .editing
+                error = "Couldn’t send. Check your connection and try again."
+                return
+            }
+            phase = .sent
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            dismiss()
+        }
+    }
+}
+
 /// Title, instructions, one field, a status line and Cancel plus the primary action.
 /// The status line keeps its height when empty so the buttons don't jump.
 private struct FormSheet<Field: View>: View {
