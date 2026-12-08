@@ -217,6 +217,8 @@ final class TouchPadModel {
     @ObservationIgnored private var grips: [ObjectIdentifier: Grip] = [:]
     private(set) var pressed: Set<TouchControl> = []
     private(set) var dpad: UInt32 = 0
+    /// The fingers on the touchpad as the console reads them (0...1 across the pill), by slot.
+    private(set) var touchpadFingers: [EngineTouch] = []
     private(set) var left: Stick?
     private(set) var right: Stick?
     /// Nobody has touched the controls for a while: they fade back. Never while anything is held.
@@ -393,6 +395,7 @@ final class TouchPadModel {
         if pressed != held { pressed = held }
         if self.dpad != dpad { self.dpad = dpad }
         touches.sort { $0.slot < $1.slot }
+        if touchpadFingers != touches { touchpadFingers = touches }
 
         var (lx, ly) = axes(left), (rx, ry) = axes(right)
         // A small radial dead zone, the rest stretched so full tilt is still full.
@@ -536,7 +539,7 @@ struct TouchDrawing: View {
                 ZStack(alignment: .topLeading) {
                     ForEach(Self.order, id: \.self) { control in
                         if let frame = layout.frames[control] {
-                            ButtonView(control: control, glyphs: glyphs, pressed: pad.pressed.contains(control),
+                            ButtonView(pad: pad, control: control, glyphs: glyphs, pressed: pad.pressed.contains(control),
                                        frame: frame, k: layout.k, reduceMotion: reduceMotion)
                         }
                     }
@@ -580,6 +583,7 @@ struct EndButton: View {
 }
 
 private struct ButtonView: View {
+    let pad: TouchPadModel
     let control: TouchControl
     let glyphs: TouchGlyphs
     let pressed: Bool
@@ -587,15 +591,21 @@ private struct ButtonView: View {
     let k: CGFloat
     let reduceMotion: Bool
 
+    private var size: CGSize {
+        let s: CGFloat = pressed && !reduceMotion ? 0.93 : 1
+        return CGSize(width: frame.width * s, height: frame.height * s)
+    }
+
     var body: some View {
         let shape = frame.width == frame.height ? AnyShape(Circle()) : AnyShape(Capsule())
         glyph
             .font(.system(size: (frame.height >= 60 * k ? 26 : 17) * k, weight: .semibold))
             .foregroundStyle(pressed ? inkPressed : ink)
             .legible(!pressed)
-            .frame(width: frame.width, height: frame.height)
+            // Pressed, the frame shrinks rather than taking a scaleEffect: the glass container
+            // draws the glass itself, so a scale left it off-centre from the symbol on it.
+            .frame(width: size.width, height: size.height)
             .glassEffect(pressed ? litGlass : smokedGlass, in: shape)
-            .scaleEffect(pressed && !reduceMotion ? 0.93 : 1)
             .animation(.spring(duration: pressed ? 0.1 : 0.16, bounce: 0), value: pressed)
             .position(x: frame.midX, y: frame.midY)
             .accessibilityLabel(glyphs.name(control))
@@ -605,7 +615,8 @@ private struct ButtonView: View {
         if let symbol = glyphs.symbol(control) {
             Image(systemName: symbol)
         } else if control == .touchpad {
-            Color.clear   // the glass pill is the touchpad; it needs no mark
+            // The glass pill is the touchpad: its only marks are the fingers on it.
+            TouchpadFingers(pad: pad, size: size, k: k)
         } else {
             Text(glyphs.name(control))
         }
@@ -683,6 +694,39 @@ private struct DPadView: View {
     ]
 }
 
+/// A dark mark under each finger on the lit touchpad pill, so a thumb covering it still shows
+/// where the console reads the finger. Reads only the fingers, so a sliding finger redraws only this.
+private struct TouchpadFingers: View {
+    let pad: TouchPadModel
+    let size: CGSize
+    let k: CGFloat
+
+    var body: some View {
+        let r = 8 * k
+        ZStack(alignment: .topLeading) {
+            ForEach(pad.touchpadFingers, id: \.slot) { t in
+                Circle()
+                    .fill(inkPressed)
+                    .frame(width: r * 2, height: r * 2)
+                    .position(inside(CGPoint(x: CGFloat(t.x) * size.width, y: CGFloat(t.y) * size.height),
+                                     keeping: r + 3 * k))
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .accessibilityHidden(true)
+    }
+
+    /// `p` moved just enough that a mark `r` from it stays whole inside the capsule, rounded ends too.
+    private func inside(_ p: CGPoint, keeping r: CGFloat) -> CGPoint {
+        let cap = size.height / 2
+        let spine = CGPoint(x: min(max(p.x, cap), size.width - cap), y: cap)
+        let dx = p.x - spine.x, dy = p.y - spine.y
+        let reach = cap - r, d = hypot(dx, dy)
+        guard d > reach else { return p }
+        return CGPoint(x: spine.x + dx / d * reach, y: spine.y + dy / d * reach)
+    }
+}
+
 /// At rest, a faint ring shows where the thumb usually lands. Under the thumb, a glass base and
 /// a lit knob that is the thumb itself. Reads its own stick, so a moving thumb redraws only this.
 private struct StickView: View {
@@ -728,9 +772,11 @@ private struct StickView: View {
 
 #if DEBUG
 extension TouchPadModel {
-    /// For `TouchDemo`: Cross and R2 held, the D-pad up and right, the left stick pushed up-left.
+    /// For `TouchDemo`: Cross, R2 and the touchpad (left half) held, the D-pad up and right, the
+    /// left stick pushed up-left.
     func demo() {
-        pressed = [.cross, .r2]
+        pressed = [.cross, .r2, .touchpad]
+        touchpadFingers = [EngineTouch(slot: 0, x: 0.3, y: 0.5)]
         dpad = Controllers.upBit | Controllers.rightBit
         left = Stick(base: CGPoint(x: layout.leftHome.x + 10, y: layout.leftHome.y - 6),
                      knob: CGVector(dx: -28 * layout.k, dy: -34 * layout.k))
