@@ -198,6 +198,9 @@ Min size: `datagram-1 >= 0x12+1` (v9) or `0x13+1` (v12).
 - `unit_size = word >> 8` (bytes per unit)
 - `fec_units = (word >> 4) & 0xf`
 - `source_units = word & 0xf`
+
+Measured on a PS5 (fw 14.40, 2026-12-14): audio is always stereo, 48 kHz, 10 ms frames (header `02 10 0000bb80 000001e0 00000001`), 80-byte units (64 kbit/s), 1 source and 2 redundant units per packet. `audioEncoderProfile`, `audioChannels` and the video bitrate in the launch spec do not change it.
+
 Checks: `fec + source == units_in_frame_total` and `data_size == unit_size * units_in_frame_total`.
 
 ### 2.4 Dispatch

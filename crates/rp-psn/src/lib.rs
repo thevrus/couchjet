@@ -15,7 +15,7 @@ mod remote;
 mod store;
 
 pub use account::{Account, SignedIn};
-pub use devices::PsnConsole;
+pub use devices::{Platform, PsnConsole};
 pub use nat::{NatCheck, NatMapping, nat_check, nat_check_default};
 pub use remote::{Punched, RegistSecret, Remote};
 pub use store::TokenStore;

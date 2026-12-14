@@ -220,6 +220,25 @@ impl Account {
         self.session(SessionCall::Start(&body)).map(drop).map_err(|e| e.at("start"))
     }
 
+    /// Wakes the account's primary PS4 into the session: asks where the user profile service
+    /// is, then posts the wake command there. `online_id` is the account's PSN name.
+    pub(crate) fn wake_ps4(
+        &self,
+        session: &psn_api::Created,
+        online_id: &str,
+        data1: &[u8; 16],
+        data2: &[u8; 16],
+    ) -> Result<(), Error> {
+        let reply = self.session(SessionCall::UserProfile).map_err(|e| e.at("user profile"))?;
+        let base = psn_api::parse_user_profile_url(&reply).ok_or(Error::BadResponse("no user profile url").at("user profile"))?;
+        let url = psn_api::ps4_wake_url(&base, online_id).ok_or(Error::BadResponse("not a PSN online id").at("wake PS4"))?;
+        let body = psn_api::ps4_wake_body(session, data1, data2);
+        self.session(SessionCall::WakePs4 { url: &url, body: &body }).map(drop).map_err(|e| match e {
+            Error::Status(404) => Error::Remote("PSN found no PS4 to wake: it must be the account's primary PS4, on or in rest mode"),
+            e => e.at("wake PS4"),
+        })
+    }
+
     /// Sends `message` to `console` through the session.
     pub(crate) fn send_session_message(
         &self,
@@ -228,7 +247,7 @@ impl Account {
         message: &holepunch::Message,
     ) -> Result<(), Error> {
         let url = psn_api::session_message_url(&session.session_id);
-        let body = message.envelope(session.account_id, &console.duid);
+        let body = message.envelope(session.account_id, &console.duid, console.platform);
         self.session(SessionCall::Message { url: &url, body: &body }).map(drop).map_err(|e| e.at("message"))
     }
 
@@ -300,6 +319,10 @@ impl Signal for Account {
         self.start_session(session, console, data1, data2)
     }
 
+    fn wake_ps4(&self, session: &psn_api::Created, online_id: &str, data1: &[u8; 16], data2: &[u8; 16]) -> Result<(), Error> {
+        Account::wake_ps4(self, session, online_id, data1, data2)
+    }
+
     fn message(&self, session: &psn_api::Created, console: &PsnConsole, message: &holepunch::Message) -> Result<(), Error> {
         self.send_session_message(session, console, message)
     }
@@ -358,6 +381,8 @@ mod tests {
                     SessionCall::PushHost => format!("push-host {access}"),
                     SessionCall::Create(body) => format!("create {access} {body}"),
                     SessionCall::Start(body) => format!("start {access} {body}"),
+                    SessionCall::UserProfile => format!("user-profile {access}"),
+                    SessionCall::WakePs4 { url, body } => format!("wake-ps4 {access} {url} {body}"),
                     SessionCall::Message { url, body } => format!("message {access} {url} {body}"),
                     SessionCall::Leave { url } => format!("leave {access} {url}"),
                 },
@@ -481,7 +506,7 @@ mod tests {
         r#"{"remotePlaySessions":[{"sessionId":"01234567-89ab-cdef-0123-456789abcdef","members":[{"accountId":"42"}]}]}"#;
 
     fn console() -> PsnConsole {
-        PsnConsole { name: "PS5-Fixture".into(), duid: "00aa".repeat(16), remote_play: true }
+        PsnConsole { name: "PS5-Fixture".into(), duid: "00aa".repeat(16), remote_play: true, platform: crate::Platform::Ps5 }
     }
 
     #[test]
@@ -504,13 +529,43 @@ mod tests {
             seen[3],
             format!(
                 "message FIXTURE-ACCESS-1 https://web.np.playstation.com/api/sessionManager/v1/remotePlaySessions/{SESSION_ID}/sessionMessage {}",
-                holepunch::Message::result(3).envelope(42, &console().duid)
+                holepunch::Message::result(3).envelope(42, &console().duid, crate::Platform::Ps5)
             )
         );
         assert_eq!(
             seen[4],
             format!("leave FIXTURE-ACCESS-1 https://web.np.playstation.com/api/sessionManager/v1/remotePlaySessions/{SESSION_ID}/members/me")
         );
+    }
+
+    #[test]
+    fn a_ps4_is_woken_through_the_user_profile_service() {
+        let store = signed_in_store();
+        let profile = r#"{"url":"https://us-prof.np.community.playstation.net/userProfile"}"#;
+        let http = FakeHttp::new([Ok(profile), Ok("{}")]);
+        let session = psn_api::Created { session_id: SESSION_ID.into(), account_id: 42 };
+        account(&http, &store, at_now).wake_ps4(&session, "some_one", &[1; 16], &[2; 16]).unwrap();
+        let seen = http.seen();
+        assert_eq!(seen[0], "user-profile FIXTURE-ACCESS-1");
+        assert_eq!(
+            seen[1],
+            format!(
+                "wake-ps4 FIXTURE-ACCESS-1 https://us-prof.np.community.playstation.net/userProfile/v1/users/some_one/remoteConsole/wakeUp?platform=PS4 {}",
+                psn_api::ps4_wake_body(&session, &[1; 16], &[2; 16])
+            )
+        );
+    }
+
+    #[test]
+    fn a_ps4_wake_never_sends_the_token_off_playstation_hosts() {
+        let store = signed_in_store();
+        let session = psn_api::Created { session_id: SESSION_ID.into(), account_id: 42 };
+        let http = FakeHttp::new([Ok(r#"{"url":"https://evil.example.com/userProfile"}"#)]);
+        assert!(account(&http, &store, at_now).wake_ps4(&session, "someone", &[1; 16], &[2; 16]).is_err());
+        assert_eq!(http.seen().len(), 1);
+        let http = FakeHttp::new([Ok(r#"{"url":"https://us-prof.np.community.playstation.net"}"#), Err(Error::Status(404))]);
+        let e = account(&http, &store, at_now).wake_ps4(&session, "someone", &[1; 16], &[2; 16]).unwrap_err();
+        assert!(matches!(e, Error::Remote(_)), "{e}");
     }
 
     #[test]

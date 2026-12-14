@@ -40,7 +40,8 @@ pub fn ws_url(fqdn: &str) -> String {
 /// What PSN pushed over the WebSocket.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Notification {
-    SessionCreated,
+    /// Our session exists. `online_id` is the account's PSN name, which a PS4 wake needs.
+    SessionCreated { online_id: Option<String> },
     /// A member joined; `duid` is its device id when the notice names one. The console's
     /// join carries the console's id.
     MemberCreated { duid: Option<String> },
@@ -59,7 +60,7 @@ impl std::fmt::Debug for Notification {
     /// carry must never reach a log.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Notification::SessionCreated => "SessionCreated",
+            Notification::SessionCreated { .. } => "SessionCreated",
             Notification::MemberCreated { .. } => "MemberCreated",
             Notification::MemberDeleted => "MemberDeleted",
             Notification::CustomData1(Some(_)) => "CustomData1",
@@ -78,7 +79,9 @@ impl Notification {
         let v: Value = serde_json::from_str(text).ok()?;
         let text_at = |pointer: &str| v.pointer(pointer).and_then(Value::as_str);
         Some(match v.get("dataType")?.as_str()? {
-            "psn:sessionManager:sys:remotePlaySession:created" => Notification::SessionCreated,
+            "psn:sessionManager:sys:remotePlaySession:created" => {
+                Notification::SessionCreated { online_id: text_at("/to/onlineId").map(str::to_owned) }
+            }
             "psn:sessionManager:sys:rps:members:created" => {
                 Notification::MemberCreated { duid: text_at("/body/data/members/0/deviceUniqueId").map(str::to_owned) }
             }
@@ -253,7 +256,10 @@ mod tests {
     #[test]
     fn notifications_are_told_apart() {
         let parse = |t: &str, d: &str| Notification::parse(&notice(t, d)).unwrap();
-        assert_eq!(parse("psn:sessionManager:sys:remotePlaySession:created", "{}"), Notification::SessionCreated);
+        assert_eq!(
+            parse("psn:sessionManager:sys:remotePlaySession:created", "{}"),
+            Notification::SessionCreated { online_id: Some("someone".into()) }
+        );
         assert_eq!(
             parse("psn:sessionManager:sys:rps:members:created", &format!(r#"{{"members":[{{"deviceUniqueId":"{DUID}"}}]}}"#)),
             Notification::MemberCreated { duid: Some(DUID.into()) }
@@ -369,8 +375,9 @@ mod tests {
             thread::sleep(Duration::from_millis(300));
         });
         let mut push = Push::over(stream, "push.playstation.net", "ACCESS").unwrap();
-        assert_eq!(push.next(Duration::from_secs(5)).unwrap(), Some(Notification::SessionCreated));
-        assert_eq!(push.next(Duration::from_secs(5)).unwrap(), Some(Notification::SessionCreated));
+        let created = Some(Notification::SessionCreated { online_id: None });
+        assert_eq!(push.next(Duration::from_secs(5)).unwrap(), created);
+        assert_eq!(push.next(Duration::from_secs(5)).unwrap(), created);
         assert_eq!(push.next(Duration::from_millis(50)).unwrap(), None, "nothing more within the wait");
     }
 

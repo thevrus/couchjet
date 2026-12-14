@@ -2,7 +2,26 @@
 
 use crate::Error;
 
-/// A PS5 linked to the signed-in account.
+/// Which kind of console PSN is asked to reach. PSN routes the two differently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    Ps5,
+    /// Not yet checked against PSN or a PS4.
+    Ps4,
+}
+
+impl Platform {
+    /// The `platform` value of the session start and session messages.
+    pub(crate) fn wire_name(self) -> &'static str {
+        match self {
+            Platform::Ps5 => "PS5",
+            Platform::Ps4 => "PS4",
+        }
+    }
+}
+
+/// A console linked to the signed-in account: a PS5 from the console list, or the account's
+/// main PS4 ([`PsnConsole::main_ps4`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PsnConsole {
     /// The console's name as set on the console.
@@ -12,6 +31,16 @@ pub struct PsnConsole {
     pub duid: String,
     /// Whether Remote Play is turned on in the console's settings.
     pub remote_play: bool,
+    pub platform: Platform,
+}
+
+impl PsnConsole {
+    /// The PS4 set as the account's primary console. PSN lists no PS4s and gives one no device
+    /// ID before it joins a session, so `duid` stays empty until then: PSN wakes whichever PS4
+    /// is primary for the account.
+    pub fn main_ps4() -> PsnConsole {
+        PsnConsole { name: "PS4".into(), duid: String::new(), remote_play: true, platform: Platform::Ps4 }
+    }
 }
 
 /// Parses the `clients` list. Entries without a hex `duid`, a `device.name` or a
@@ -32,6 +61,7 @@ fn console(client: &serde_json::Value) -> Option<PsnConsole> {
         name: device["name"].as_str()?.to_owned(),
         duid: duid.to_ascii_lowercase(),
         remote_play: device["enabledFeatures"].as_array()?.iter().any(|f| f == "remotePlay"),
+        platform: Platform::Ps5,
     })
 }
 

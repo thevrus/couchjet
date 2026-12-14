@@ -10,11 +10,14 @@
 //! others the punch is still tried, and only gets through if the console finds us from a
 //! port we did not announce (no port guessing, no UPnP, no IPv6). Nothing here logs. Not
 //! yet checked against PSN or a console.
+//!
+//! A PS4 ([`crate::Platform::Ps4`]) is woken instead of started, and its device id is learned
+//! from its join. Not yet checked against a PS4.
 
 use crate::holepunch::{self, Action, Candidate, Check, Message, Probe, Selected, stun};
 use crate::psn_api::{self, Created};
 use crate::push::{Notification, Push};
-use crate::{Error, PsnConsole};
+use crate::{Error, Platform, PsnConsole};
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +28,8 @@ use std::time::{Duration, Instant};
 pub(crate) trait Signal: Send {
     fn create(&self) -> Result<Created, Error>;
     fn start(&self, session: &Created, console: &PsnConsole, data1: &[u8; 16], data2: &[u8; 16]) -> Result<(), Error>;
+    /// Wakes the account's primary PS4 into the session; `online_id` is the account's PSN name.
+    fn wake_ps4(&self, session: &Created, online_id: &str, data1: &[u8; 16], data2: &[u8; 16]) -> Result<(), Error>;
     fn message(&self, session: &Created, console: &PsnConsole, message: &Message) -> Result<(), Error>;
     fn leave(&self, session: &Created) -> Result<(), Error>;
 }
@@ -186,18 +191,27 @@ impl Remote {
                 .unwrap_or_else(|| stun::SERVERS.iter().map(|(host, port)| ((*host).to_owned(), *port)).collect()),
         };
 
-        let (mut session, mut member) = (false, false);
+        let (mut session, mut member, mut online_id) = (false, false, None);
         // An error from here on drops `remote`, which leaves the session.
         remote.wait(psn_api::SESSION_CREATION_TIMEOUT, "PSN did not open a session", give_up, |_, n| {
             match n {
-                Notification::SessionCreated => session = true,
+                Notification::SessionCreated { online_id: id } => {
+                    session = true;
+                    online_id = id;
+                }
                 Notification::MemberCreated { .. } => member = true,
                 _ => {}
             }
             Ok((session && member).then_some(()))
         })?;
 
-        remote.signal.start(&remote.created, &remote.console, &data1, &data2)?;
+        match remote.console.platform {
+            Platform::Ps5 => remote.signal.start(&remote.created, &remote.console, &data1, &data2)?,
+            Platform::Ps4 => {
+                let online_id = online_id.ok_or(Error::Remote("PSN did not name the account that opened the session"))?;
+                remote.signal.wake_ps4(&remote.created, &online_id, &data1, &data2)?;
+            }
+        }
         let (mut joined, mut secret) = (false, None);
         let custom_data1 = remote.wait(
             psn_api::SESSION_START_TIMEOUT,
@@ -206,6 +220,17 @@ impl Remote {
             |me, n| {
                 match n {
                     Notification::MemberCreated { duid: Some(duid) } if duid.eq_ignore_ascii_case(&me.console.duid) => joined = true,
+                    // PSN gives a PS4 no device id before it joins: the first member that
+                    // brings a well-formed one is the console.
+                    Notification::MemberCreated { duid: Some(duid) }
+                        if me.console.platform == Platform::Ps4
+                            && me.console.duid.is_empty()
+                            && duid.len() == 64
+                            && duid.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                    {
+                        me.console.duid = duid.to_ascii_lowercase();
+                        joined = true;
+                    }
                     Notification::CustomData1(Some(s)) => secret = Some(s),
                     Notification::SessionMessage(Some(m)) if m.action == Action::Offer => me.keep_offer(m),
                     _ => {}
@@ -535,7 +560,7 @@ mod tests {
     impl Signal for Psn {
         fn create(&self) -> Result<Created, Error> {
             self.note("create".into());
-            let _ = self.push.send(Notification::SessionCreated);
+            let _ = self.push.send(Notification::SessionCreated { online_id: Some("someone".into()) });
             let _ = self.push.send(Notification::MemberCreated { duid: None });
             Ok(Created { session_id: SESSION.into(), account_id: 42 })
         }
@@ -545,6 +570,16 @@ mod tests {
             if self.console.is_some() {
                 let _ = self.push.send(Notification::Other);
                 let _ = self.push.send(Notification::MemberCreated { duid: Some(console.duid.to_ascii_uppercase()) });
+                let _ = self.push.send(Notification::CustomData1(Some(SECRET)));
+                self.console_offer();
+            }
+            Ok(())
+        }
+
+        fn wake_ps4(&self, _: &Created, online_id: &str, _: &[u8; 16], _: &[u8; 16]) -> Result<(), Error> {
+            self.note(format!("wake {online_id}"));
+            if self.console.is_some() {
+                let _ = self.push.send(Notification::MemberCreated { duid: Some(DUID.to_ascii_uppercase()) });
                 let _ = self.push.send(Notification::CustomData1(Some(SECRET)));
                 self.console_offer();
             }
@@ -613,7 +648,7 @@ mod tests {
     }
 
     fn console() -> PsnConsole {
-        PsnConsole { name: "PS5-Fixture".into(), duid: DUID.into(), remote_play: true }
+        PsnConsole { name: "PS5-Fixture".into(), duid: DUID.into(), remote_play: true, platform: crate::Platform::Ps5 }
     }
 
     fn psn(console: Option<SocketAddrV4>) -> (Psn, Box<Channel>) {
@@ -684,6 +719,19 @@ mod tests {
                 "leave",
             ]
         );
+    }
+
+    #[test]
+    fn a_ps4_is_woken_and_known_by_the_device_id_it_joins_with() {
+        let console_at = console_udp();
+        let (psn, channel) = psn(Some(console_at));
+        let mut remote =
+            Remote::open(Box::new(psn.clone()), channel, &PsnConsole::main_ps4(), Some(vec![stun_server(), stun_server()])).unwrap();
+        assert_eq!(remote.console.duid, DUID.to_ascii_lowercase());
+        assert_eq!(remote.regist_secret().custom_data1, SECRET);
+        assert_eq!(remote.punch(&AtomicBool::new(false)).unwrap().peer, console_at);
+        drop(remote);
+        assert_eq!(psn.sent.lock().unwrap()[..2], ["create", "wake someone"]);
     }
 
     #[test]

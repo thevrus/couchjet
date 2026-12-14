@@ -376,7 +376,7 @@ mod tests {
     }
 
     fn console(duid: &str, remote_play: bool) -> PsnConsole {
-        PsnConsole { name: "PS5".into(), duid: duid.into(), remote_play }
+        PsnConsole { name: "PS5".into(), duid: duid.into(), remote_play, platform: rp_psn::Platform::Ps5 }
     }
 
     #[test]

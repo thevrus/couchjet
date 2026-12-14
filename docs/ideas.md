@@ -93,13 +93,21 @@ Added 2026-12-07 from the PS Portal update posts on the PlayStation Blog (June 2
 | 31 | Touchpad touch feedback | Low | Low | Built in the iPad and iPhone app, not yet tried by hand: a dark mark under each finger on the lit touchpad pill, where the console reads it (`TouchpadFingers` in `TouchPad.swift`). The PS Portal added touchpad feedback in June 2024. Android still to do |
 | 32 | PS button opens the quick menu | Low | Low | The PS Portal opens its quick menu with the PS button (December 2026). Ours must still send PS to the console, so a long press could split the two |
 
+Added 2026-12-11 from the newer paid client's 2.2 release notes. Its cloud streaming broke when Sony's Windows PS Plus app went down, which backs the Skip reason for cloud play.
+
+| # | Idea | Value | Effort | Notes |
+|---|---|---|---|---|
+| 33 | Internet play for PS4 | Medium | Medium | `rp-psn` can reach a PS4 since 2026-12-14 (`PsnConsole::main_ps4`): PSN lists no PS4s, so it wakes the account's primary PS4 through the user profile service and learns its device id from the join, as the open-source reference client does. Untested: no PS4 here. Still to do: a way to pick it in `rp play --psn` and the apps, and PS4 registration over PSN. The newer paid client added this in 2.2, and users thanked it for that more than anything else |
+| 34 | Higher-quality audio | Low | Unknown | Tested 2026-12-14 on a PS5 (fw 14.40): the console ignores `audioEncoderProfile` (audio0 to audio3, a bogus value) and `audioChannels` (1, 2, 5.1, 7.1) in the launch spec, and video bitrate (5 to 80 Mbit/s). It always sends stereo 48 kHz Opus, 10 ms frames of 80 bytes (64 kbit/s), each packet carrying 2 earlier frames as redundancy. So the newer paid client's "High Quality audio mode" can only be client-side (output path, buffering, no resampling). Nothing to ask the console for |
+| 35 | Dual-screen iPhone layout | Low | Medium | The newer paid client added a lens mode and a switch that puts controls on the main screen. Waits for the iPhone app (#12) |
+
 ## Skip
 | Idea | Why |
 |---|---|
 | In-app WireGuard | macOS and iOS have system VPNs |
 | deko3d renderer and FSR 1.0 | Switch-only GPU API. FSR is already specced in `feature-specs.md` |
-| Trophies | A product extra, not protocol |
-| PS Plus cloud streaming | A different protocol with more legal exposure, and very high effort |
+| Trophies, game hints | Product extras that need PSN APIs, not protocol |
+| PS Plus cloud streaming | A different protocol with more legal exposure, and very high effort. It also breaks whenever Sony changes its own cloud app, as the newer paid client found in December 2026 |
 | Friends, invites and party chat | Needs PSN's social APIs. High effort for a client whose job is the stream |
 | Save the last 30 s as a clip, screenshot button | The console's Create button already saves screenshots and recent gameplay at full quality, and the OS can capture the window |
 | Brightness, contrast and saturation sliders | The game, the console and the screen each have these already. A filter pass also risks the direct-to-display path. HDR highlight peak is a separate tone-mapping choice, kept as #25 |

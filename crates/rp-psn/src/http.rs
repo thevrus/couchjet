@@ -5,7 +5,7 @@
 //! This module defines the port (`Transport`, `Request`) that `account` talks to, and `Ureq`, the
 //! adapter that sends the requests.
 
-use crate::psn_api::{COMMAND_URL, COMMAND_USER_AGENT, JSON_CONTENT_TYPE, SESSION_URL, WS_FQDN_URL};
+use crate::psn_api::{COMMAND_URL, COMMAND_USER_AGENT, JSON_CONTENT_TYPE, SESSION_URL, USER_PROFILE_URL, WS_FQDN_URL};
 use crate::{CLIENT_ID, CLIENT_SECRET, Error, TOKEN_URL};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
@@ -30,6 +30,10 @@ pub(crate) enum SessionCall<'a> {
     Create(&'a str),
     /// `http_start_session`.
     Start(&'a str),
+    /// Where the user profile service is, which wakes a PS4.
+    UserProfile,
+    /// `http_ps4_session_wakeup`: POST the body to the wake URL.
+    WakePs4 { url: &'a str, body: &'a str },
     /// `http_send_session_message`.
     Message { url: &'a str, body: &'a str },
     /// `deleteSession`.
@@ -86,6 +90,10 @@ impl Transport for Ureq {
                     SessionCall::PushHost => self.agent.get(WS_FQDN_URL).header("Authorization", &bearer).call(),
                     SessionCall::Create(body) => post(SESSION_URL).send(body),
                     SessionCall::Start(body) => post(COMMAND_URL).header("User-Agent", COMMAND_USER_AGENT).send(body),
+                    SessionCall::UserProfile => {
+                        self.agent.get(USER_PROFILE_URL).header("Authorization", &bearer).header("User-Agent", COMMAND_USER_AGENT).call()
+                    }
+                    SessionCall::WakePs4 { url, body } => post(url).header("User-Agent", COMMAND_USER_AGENT).send(body),
                     SessionCall::Message { url, body } => post(url).send(body),
                     SessionCall::Leave { url } => {
                         self.agent.delete(url).header("Authorization", &bearer).header("Content-Type", JSON_CONTENT_TYPE).call()

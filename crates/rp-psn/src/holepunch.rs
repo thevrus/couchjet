@@ -10,6 +10,7 @@
 //! Only what a PS5 behind a NAT with stable port mapping needs is here. Not yet checked
 //! against PSN or a console. Nothing in this module logs; `Debug` output leaves out addresses.
 
+use crate::Platform;
 use crate::psn_api::escape;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
@@ -194,11 +195,12 @@ impl Message {
 
     /// The request body that sends this message to the console, for
     /// `psn_api::session_message_url`.
-    pub fn envelope(&self, account_id: i64, console_duid: &str) -> String {
+    pub fn envelope(&self, account_id: i64, console_duid: &str, platform: Platform) -> String {
         format!(
             "{{\"channel\":\"remote_play:1\",\"payload\":\"ver=1.0, type=text, body={}\",\
-             \"to\":[{{\"accountId\":\"{account_id}\",\"deviceUniqueId\":\"{console_duid}\",\"platform\":\"PS5\"}}]}}",
-            escape(&self.body(account_id))
+             \"to\":[{{\"accountId\":\"{account_id}\",\"deviceUniqueId\":\"{console_duid}\",\"platform\":\"{}\"}}]}}",
+            escape(&self.body(account_id)),
+            platform.wire_name()
         )
     }
 
@@ -532,7 +534,8 @@ mod tests {
         hashed[19] = 1;
         let lan = Candidate::new(CandidateKind::Local, Ipv4Addr::new(192, 168, 1, 20), 50000);
         let msg = Message::offer(1, 0x1234, 0, hashed, vec![lan]);
-        let envelope = msg.envelope(77, DUID);
+        let envelope = msg.envelope(77, DUID, Platform::Ps5);
+        assert!(msg.envelope(77, DUID, Platform::Ps4).ends_with(&format!("\"deviceUniqueId\":\"{DUID}\",\"platform\":\"PS4\"}}]}}")));
         let expected_body = "{\"action\":\"OFFER\",\"reqId\":1,\"error\":0,\"connRequest\":{\"sid\":4660,\"peerSid\":0,\
             \"skey\":\"AAAAAAAAAAAAAAAAAAAAAA==\",\"natType\":2,\"candidate\":[{\"type\":\"LOCAL\",\"addr\":\"192.168.1.20\",\
             \"mappedAddr\":\"0.0.0.0\",\"port\":50000,\"mappedPort\":0}],\"defaultRouteMacAddr\":\"\",\
