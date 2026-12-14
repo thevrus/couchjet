@@ -170,7 +170,7 @@ your password; it keeps only the pairing key your console gives it, on your devi
 once, then one count a day you open it (platform and version only, sent to PostHog with a fresh
 random ID each time). If you turned the count off in an earlier version, it stays off.
 
-**Is it faster than Sony's app?** We haven't measured them side by side yet, so we won't say.
+**How much delay is there?** We haven't measured it with a camera yet, so we won't say.
 Results and method will be posted here once we have them.
 
 ## Help build Couchjet
@@ -179,8 +179,8 @@ Couchjet is made by one person with one PS5. You can help, even without writing 
 
 - **Try it and report back.** Especially on a PS4, an Android phone or TV, or an iPad. Open an
   issue with what worked and what didn't.
-- **Run the lag test.** Have a phone or camera that films at 240 fps? Help us measure Couchjet
-  against Sony's app, fairly and in public.
+- **Run the lag test.** Have a phone or camera that films at 240 fps? Help us measure Couchjet's
+  delay from button press to picture, in public.
 - **Build Windows or Linux.** The engine is cross-platform Rust and the Windows video code is
   already written, but nobody here has a Windows PC on a PS5's network.
 - **Pick something from the [roadmap](docs/roadmap.md).** Couch co-op, an Apple TV app and more
