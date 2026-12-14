@@ -15,6 +15,7 @@
 		1394EBD574818056D0886C9E /* WidgetLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9A15E178BF0A1F83FA08597 /* WidgetLinkTests.swift */; };
 		14DBDACF9594BE4B50D88FA6 /* ButtonMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0D4FB2920FF8BEA81746EE8 /* ButtonMap.swift */; };
 		18F27ACAA57A4330D045AAD6 /* LastCrashTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65EE38CDDD6A0948A82E7D7C /* LastCrashTests.swift */; };
+		195205367755E46C0DCAE367 /* Handheld.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3EA211D60AA5A6F643CA1B97 /* Handheld.xcassets */; };
 		1FBA12141F7483A0A7583897 /* LANEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D07B83B78EBD1FD490F0E303 /* LANEngine.swift */; };
 		216159039AD3333242E745AC /* InstallCount.swift in Sources */ = {isa = PBXBuildFile; fileRef = C74E510CFCE2EC8E5F60368D /* InstallCount.swift */; };
 		219FD4C46DE74C16B672CD49 /* PictureFitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0618E061F53DD9E33833923A /* PictureFitTests.swift */; };
@@ -36,6 +37,7 @@
 		43281FED7B9822A2B3B6C53E /* ButtonMapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE3F1757E2A6660162EF9CC0 /* ButtonMapTests.swift */; };
 		463FD6456A8D9332520AE0FF /* DiagnosticsReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 565FDEC6B6717608DA2ADEF5 /* DiagnosticsReport.swift */; };
 		468223951010CAE861ADD272 /* Controllers.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9CCF04B79513F835534038A /* Controllers.swift */; };
+		482BEAA3D525C6B669574115 /* Handheld.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3EA211D60AA5A6F643CA1B97 /* Handheld.xcassets */; };
 		4B79D45D37979957F0862446 /* Pairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34FCA1F0D87F0A250556B4D6 /* Pairing.swift */; };
 		530F67FEC55D65CE7B5A9EFF /* OrientationLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80E0F3CF2BBB460AF138B9B6 /* OrientationLock.swift */; };
 		53E571CB18F4F78DC86B81F5 /* Gloss.swift in Sources */ = {isa = PBXBuildFile; fileRef = B856E5048F27D8F1ECD745E8 /* Gloss.swift */; };
@@ -196,6 +198,7 @@
 		3669081AD825F83AC2748E7A /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		39E408D39381EC685825AD30 /* Sheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sheets.swift; sourceTree = "<group>"; };
 		3D1BD5496372615F0361E56B /* CouchjetiOSWidget.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = CouchjetiOSWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		3EA211D60AA5A6F643CA1B97 /* Handheld.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Handheld.xcassets; sourceTree = "<group>"; };
 		4362AD6DD0E2B7CD95B0B3B6 /* MiniWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniWindow.swift; sourceTree = "<group>"; };
 		46B21977A535AEC462FA7A3F /* Couchjet.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Couchjet.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		54058F3BCB8342902A21B6D7 /* licenses.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = licenses.json; sourceTree = "<group>"; };
@@ -332,6 +335,7 @@
 			children = (
 				1968C31CF0AC278CF6DAF895 /* App */,
 				A81A0E76B0A8FBE48C07943F /* Engine */,
+				A028CC55419D77D343E8EA1B /* Resources */,
 				AFE9D744A6ECCCDCA73ABD9F /* Views */,
 			);
 			path = Sources;
@@ -350,6 +354,14 @@
 				54723425F3CAC5CFEABD3A9D /* Widget */,
 				F2FF14D3CFFD9E65358C00F9 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		A028CC55419D77D343E8EA1B /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				3EA211D60AA5A6F643CA1B97 /* Handheld.xcassets */,
+			);
+			path = Resources;
 			sourceTree = "<group>";
 		};
 		A81A0E76B0A8FBE48C07943F /* Engine */ = {
@@ -583,6 +595,7 @@
 			files = (
 				835B734A69E955E7DEDF71CA /* AppIcon-Dev.icon in Resources */,
 				F33554CD40C851EB2150BFE8 /* AppIcon.icon in Resources */,
+				195205367755E46C0DCAE367 /* Handheld.xcassets in Resources */,
 				B13A6D726F33CD5929F936BC /* licenses.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -593,6 +606,7 @@
 			files = (
 				C81ED2514D60D4F3BF70F00B /* AppIcon-Dev.icon in Resources */,
 				C1E39AC2C7F8A4D28E920212 /* AppIcon.icon in Resources */,
+				482BEAA3D525C6B669574115 /* Handheld.xcassets in Resources */,
 				83ACB37B837F8D92C8E19713 /* InfoPlist.strings in Resources */,
 				5B7E92F1A59CC3ACBE6C84BC /* licenses.json in Resources */,
 			);

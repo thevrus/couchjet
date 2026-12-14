@@ -165,7 +165,22 @@ struct StreamView: View {
     /// would steer a stick or press a button, and a drag to move about would be a stick too.
     private var zoomAllowed: Bool {
         session.phase == .streaming && !arrivalPending && !touchControlsActive && !quickMenuOpen
-            && switchingTo == nil
+            && switchingTo == nil && handheld == nil
+    }
+    /// Screen, safe area, camera clearance and the laptop-pose fold, for the handheld layout.
+    @State private var handheldReading = HandheldReading()
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    /// Held upright with no controller, and with regular width and height (an iPad, or iPhone
+    /// Duo's inner display), the picture runs edge to edge and the controls sit on the body
+    /// below it. Nil on an ordinary iPhone and on the Duo's outer display: those are compact
+    /// width, and the controls stay over the game. Landscape, Split View, Slide Over and a small
+    /// window do too.
+    private var handheld: HandheldReading.Placed? {
+        guard touchControls, controllers.pads.isEmpty, !inPiP,
+              session.phase == .streaming || session.phase == .reconnecting else { return nil }
+        return handheldReading.placed(regularWidth: horizontalSizeClass == .regular,
+                                      regularHeight: verticalSizeClass == .regular)
     }
     #endif
     /// A pinch on top of the fit (iPad and iPhone). Always none on the Mac.
@@ -180,12 +195,29 @@ struct StreamView: View {
     var body: some View {
         let console = library.console(consoleID)
         ZStack {
-            Color.black.ignoresSafeArea()
+            Color.black
+                .ignoresSafeArea()
+            #if os(iOS)
+            // Under the picture.
+            if let handheld {
+                HandheldBody(frame: handheld.frame)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+            #endif
             // Always present, so the engine's layer is sized before the first frame.
             // Picture in Picture shows the whole picture: the Mac's small window is 16:9 anyway,
             // and the iPad's has a layer of its own (`PictureInPicture`).
             VideoLayerView(video: video, sharpen: sharpen, upscale: upscale, generatedFrames: generatedFrames,
                            deband: deband, chroma: chroma, fit: inPiP ? .fit : pictureFit, zoom: zoom)
+            #if os(iOS)
+                // Upright on an iPad with no controller: edge to edge at the top.
+                .frame(width: handheld?.frame.picture.width, height: handheld?.frame.picture.height)
+                .padding(.leading, handheld?.frame.picture.minX ?? 0)
+                .padding(.top, handheld?.frame.picture.minY ?? 0)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            #endif
                 .ignoresSafeArea()
                 // A new fit starts unzoomed.
                 .onChange(of: pictureFit) { zoom = .none }
@@ -269,7 +301,9 @@ struct StreamView: View {
         }
         #if os(iOS)
         // No controller: the game gets on-screen controls, under the bar and the notices.
-        .overlay { TouchControls(active: touchControlsActive, end: { dismiss() }) }
+        .overlay {
+            TouchControls(active: touchControlsActive, handheld: handheld, end: { dismiss() })
+        }
         #endif
         // Long enough to read the Wi-Fi advice, which used to hold the bar up for 6 s.
         // The quick menu's controls own the bottom edge.
@@ -331,6 +365,8 @@ struct StreamView: View {
         .onTapGesture { if session.phase == .streaming { revealChrome() } }
         .statusBarHidden(session.phase == .streaming)
         .persistentSystemOverlays(session.phase == .streaming ? .hidden : .automatic)
+        // Read on the safe-area box, not on a view that ignores it, or the insets come back zero.
+        .background(HandheldProbe(reading: $handheldReading, active: horizontalSizeClass == .regular))
         #endif
         .background(WindowReader(window: $window))
         .onChange(of: window) { _, window in
@@ -1441,6 +1477,23 @@ private struct StartKey: Hashable {
     var attempt: Int
     var hasWindow: Bool
 }
+
+#if os(iOS)
+/// The handheld reading, from a view that does not ignore the safe area.
+private struct HandheldProbe: View {
+    @Binding var reading: HandheldReading
+    /// Only a regular width can take the panel: an ordinary iPhone needs no reading.
+    let active: Bool
+
+    var body: some View {
+        if active {
+            GeometryReader { geo in
+                Color.clear.onChange(of: HandheldReading(geo), initial: true) { _, next in reading = next }
+            }
+        }
+    }
+}
+#endif
 
 /// Hands the hosting window to SwiftUI: here for full screen and screen size, in Settings to
 /// close its own window.
