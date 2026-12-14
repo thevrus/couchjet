@@ -69,9 +69,10 @@ struct LANEngine: RemotePlayEngine {
     }
 
     /// PIN pairing through Rust (`Pairing.pair`), which saves the keys `connect` reads.
-    func pair(_ id: Console.ID, pin: String) async throws {
+    /// `accountID` is typed for this setup only; nil uses the signed-in account.
+    func pair(_ id: Console.ID, pin: String, accountID: String?) async throws {
         guard let address = await known.address(for: id) else { throw PairingProblem.unreachable }
-        try await Pairing.pair(address: address, pin: pin)
+        try await Pairing.pair(address: address, pin: pin, localAccountID: accountID)
     }
 
     /// Setup through the account (`Pairing.pairThroughAccount`), saved where `connect` reads.

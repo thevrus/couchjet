@@ -411,8 +411,8 @@ final class Library {
         pairingTarget = added
     }
 
-    func pair(_ id: Console.ID, pin: String) async throws {
-        try await engine.pair(id, pin: pin)
+    func pair(_ id: Console.ID, pin: String, accountID: String? = nil) async throws {
+        try await engine.pair(id, pin: pin, accountID: accountID)
         update(id) { $0.isPaired = true }
     }
 

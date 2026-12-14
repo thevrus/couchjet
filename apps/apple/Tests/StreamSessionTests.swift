@@ -34,7 +34,7 @@ private final class ScriptedEngine: RemotePlayEngine {
 
     func discover() async throws -> [Console] { [] }
     func probe(address: String) async throws -> Console { throw EngineError.noAnswer(address) }
-    func pair(_ id: Console.ID, pin: String) async throws {}
+    func pair(_ id: Console.ID, pin: String, accountID: String?) async throws {}
     func measure(_ id: Console.ID) async throws -> LinkInfo { throw EngineError.noAnswer(id) }
     func rest(_ id: Console.ID) async throws {}
     func lastFrame(_ id: Console.ID, final: Bool) async -> Data? { nil }
@@ -226,7 +226,7 @@ private struct AccountEngine: RemotePlayEngine {
         return linked
     }
     func probe(address: String) async throws -> Console { throw EngineError.noAnswer(address) }
-    func pair(_ id: Console.ID, pin: String) async throws {}
+    func pair(_ id: Console.ID, pin: String, accountID: String?) async throws {}
     func measure(_ id: Console.ID) async throws -> LinkInfo { throw EngineError.noAnswer(id) }
     func connect(_ console: Console, options: StreamOptions) -> AsyncThrowingStream<SessionEvent, Error> {
         AsyncThrowingStream { $0.finish() }

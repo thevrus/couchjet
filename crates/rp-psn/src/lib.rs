@@ -20,7 +20,7 @@ pub use nat::{NatCheck, NatMapping, nat_check, nat_check_default};
 pub use remote::{Punched, RegistSecret, Remote};
 pub use store::TokenStore;
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use base64::{Engine as _, engine::general_purpose::{STANDARD, STANDARD_NO_PAD}};
 
 const CLIENT_ID: &str = "ba495a24-818c-472b-b12d-ff231c1b5745";
 const CLIENT_SECRET: &str = "mvaiZkRsAsI1IBkY";
@@ -112,17 +112,58 @@ fn client_duid() -> String {
 }
 
 /// Accepts either the full redirect URL or the bare code.
+///
+/// A URL counts only when it is exactly [`REDIRECT_URL`] with one `code` parameter. A code
+/// pasted from any other page, a second `code`, or Sony's `error=` beside a code is refused.
+/// `error_code=` is a different parameter and does not count as that error.
 pub fn extract_code(input: &str) -> Result<String, Error> {
     let s = input.trim();
     let code = if s.contains(['/', '?', '=', ' ']) {
+        let (base, query) = s.split_once('?').ok_or(Error::NoCode)?;
+        if base != REDIRECT_URL {
+            return Err(Error::NoCode);
+        }
         // Only the exact `code` query parameter; `error_code=` and friends don't count.
-        let query = s.split_once('?').map_or(s, |(_, q)| q);
         let query = query.split('#').next().unwrap_or("");
-        query.split('&').find_map(|kv| kv.strip_prefix("code=")).unwrap_or("")
+        let mut codes = query.split('&').filter_map(|kv| kv.strip_prefix("code="));
+        let code = codes.next().ok_or(Error::NoCode)?;
+        if codes.next().is_some() || query.split('&').any(|kv| kv.starts_with("error=")) {
+            return Err(Error::NoCode);
+        }
+        code
     } else {
         s
     };
-    if code.is_empty() { Err(Error::NoCode) } else { Ok(code.to_owned()) }
+    if code.is_empty() || code.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        Err(Error::NoCode)
+    } else {
+        Ok(code.to_owned())
+    }
+}
+
+/// The account ID pairing wants, from the Base64 form or the decimal PSN user ID.
+///
+/// The user ID is the same 8 bytes, little-endian, that [`account_id_from_user_id`] encodes.
+/// Zero, a blank, and anything that is not those 8 bytes is `None`. Nothing is stored: a
+/// typed ID sets up a console on the local network, and play over the internet still needs
+/// a sign-in.
+pub fn normalize_account_id(input: &str) -> Option<String> {
+    let value = input.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if value.bytes().all(|b| b.is_ascii_digit()) {
+        let number: u64 = value.parse().ok()?;
+        if number == 0 {
+            return None;
+        }
+        return Some(account_id_from_user_id(number));
+    }
+    let bytes = STANDARD.decode(value).or_else(|_| STANDARD_NO_PAD.decode(value)).ok()?;
+    if bytes.len() != 8 || bytes.iter().all(|b| *b == 0) {
+        return None;
+    }
+    Some(STANDARD.encode(bytes))
 }
 
 /// Remote Play's account ID: the numeric PSN user_id as 8 bytes little-endian, base64.
@@ -185,6 +226,32 @@ mod tests {
         assert!(extract_code("").is_err());
         assert!(extract_code(&format!("{REDIRECT_URL}?error_code=4165&error=access_denied")).is_err());
         assert_eq!(extract_code(&format!("{REDIRECT_URL}?error_code=1&code=Real#frag")).unwrap(), "Real");
+        // A code from any other page, a repeated code, or Sony's error beside a code.
+        assert!(extract_code("https://example.invalid/?code=AbC123").is_err());
+        assert!(extract_code(&format!("{REDIRECT_URL}/unexpected?code=AbC123")).is_err());
+        assert!(extract_code(&format!("{REDIRECT_URL}?code=one&code=two")).is_err());
+        assert!(extract_code(&format!("{REDIRECT_URL}?code=one&error=access_denied")).is_err());
+        assert!(extract_code("code=AbC123").is_err());
+        assert!(extract_code("v3_AbC\u{0001}").is_err());
+    }
+
+    #[test]
+    fn normalize_account_id_accepts_the_decimal_and_the_base64() {
+        let id = account_id_from_user_id(42);
+        assert_eq!(normalize_account_id("42").as_deref(), Some(id.as_str()));
+        assert_eq!(normalize_account_id(" 42 ").as_deref(), Some(id.as_str()));
+        assert_eq!(normalize_account_id(&id).as_deref(), Some(id.as_str()));
+        let unpadded = id.trim_end_matches('=');
+        assert_ne!(unpadded, id.as_str());
+        assert_eq!(normalize_account_id(unpadded).as_deref(), Some(id.as_str()));
+        assert_eq!(
+            normalize_account_id(&account_id_from_user_id(0x0102030405060708)).as_deref(),
+            Some("CAcGBQQDAgE=")
+        );
+        let zeros = STANDARD.encode([0u8; 8]);
+        for bad in ["", "  ", "0", "00", "myname", "AQIDBA==", zeros.as_str(), "99999999999999999999"] {
+            assert_eq!(normalize_account_id(bad), None, "{bad}");
+        }
     }
 
     /// Network test: `cargo test -p rp-psn -- --ignored`.

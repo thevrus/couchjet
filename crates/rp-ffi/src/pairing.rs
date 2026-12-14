@@ -28,6 +28,13 @@ pub fn psn_redirect_url() -> String {
     rp_psn::REDIRECT_URL.to_owned()
 }
 
+/// The account ID `pair_console` wants, from a Base64 account ID or a decimal PSN user ID.
+/// `None` when it isn't one. Nothing is stored; play over the internet still needs a sign-in.
+#[uniffi::export]
+pub fn normalize_account_id(input: String) -> Option<String> {
+    rp_psn::normalize_account_id(&input)
+}
+
 /// Who signed in to PSN: the base64 account ID pairing needs, and the online ID to show.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PsnAccount {

@@ -13,7 +13,11 @@ struct PairingSheet: View {
     @State private var isSigningIn = false
     /// The person chose the code from the TV over setup through the account.
     @State private var usesCode = false
+    /// A typed account ID for this setup only. It is not kept as a sign-in.
+    @State private var manualMode = false
+    @State private var manualId = ""
     @FocusState private var focused: Bool
+    @FocusState private var accountFocused: Bool
 
     /// Setup through the account is the default where it can work (see
     /// `Console.canPairThroughAccount`); the code from the TV stays one click away.
@@ -29,14 +33,59 @@ struct PairingSheet: View {
 
     var body: some View {
         Group {
-            if needsSignIn {
+            if needsSignIn && manualMode {
+                FormSheet(
+                    title: "Set Up \(console.name)",
+                    instructions: "This only sets \(console.name) up on this \(ThisDevice.name). Type your PSN account ID, the Base64 value or the numeric user ID, not your online name or password. Play over the internet still needs a sign-in. \(instructions)",
+                    message: manualMessage, isError: manualMessage != nil,
+                    primaryTitle: "Set Up", isBusy: isPairing,
+                    canSubmit: code.count == 8 && localAccountID != nil,
+                    submit: { Task { await pair() } }
+                ) {
+                    VStack(spacing: 10) {
+                        TextField("Account ID", text: $manualId)
+                            .textFieldStyle(.plain)
+                            .font(.body.monospaced())
+                            .multilineTextAlignment(.center)
+                            .autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.asciiCapable)
+                            #endif
+                            .focused($accountFocused)
+                            .disabled(isPairing)
+                            .onChange(of: manualId) { error = nil }
+                        CodeField(code: $code, isDisabled: isPairing)
+                            .onChange(of: code) { error = nil }
+                        Button("Use PlayStation Network sign-in instead", action: useSignIn)
+                            .padTarget("useSignIn", shape: .rect, action: useSignIn)
+                            #if os(macOS)
+                            .buttonStyle(.link)
+                            #else
+                            .buttonStyle(.borderless)
+                            #endif
+                            .font(.callout)
+                            .disabled(isPairing)
+                    }
+                }
+                .onAppear { accountFocused = true }
+            } else if needsSignIn {
                 FormSheet(
                     title: "Set Up \(console.name)",
                     instructions: "Step 1 of 2. Sign in to PlayStation Network so your PlayStation knows this \(ThisDevice.name) is yours. Your password goes to Sony, not to Couchjet. Then you’ll type a code from your TV, so stay near the console.",
                     message: nil,
                     primaryTitle: "Sign In", isBusy: false, canSubmit: true,
                     submit: { isSigningIn = true }
-                ) { EmptyView() }
+                ) {
+                    Button("Enter a PSN account ID", action: enterAccountId)
+                        .padTarget("accountId", shape: .rect, action: enterAccountId)
+                        #if os(macOS)
+                        .buttonStyle(.link)
+                        #else
+                        .buttonStyle(.borderless)
+                        #endif
+                        .font(.callout)
+                }
             } else if usesAccount {
                 FormSheet(
                     title: "Set Up \(console.name)",
@@ -94,6 +143,30 @@ struct PairingSheet: View {
         error = nil
     }
 
+    private func enterAccountId() {
+        manualMode = true
+        error = nil
+    }
+
+    private func useSignIn() {
+        manualMode = false
+        manualId = ""
+        code = ""
+        error = nil
+    }
+
+    /// The typed ID, once it is the 8-byte account ID pairing wants. Not kept.
+    private var localAccountID: String? { normalizeAccountId(input: manualId) }
+
+    private var manualMessage: String? {
+        if let error { return error }
+        let typed = manualId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !typed.isEmpty && localAccountID == nil {
+            return "That isn’t a PSN account ID. Use the Base64 value or the numeric user ID."
+        }
+        return nil
+    }
+
     /// One try per press: a failure is shown, never retried on its own (each registration may
     /// add this device on the console again).
     private func pairThroughAccount() async {
@@ -128,7 +201,7 @@ struct PairingSheet: View {
         isPairing = true
         defer { isPairing = false }
         do {
-            try await library.pair(console.id, pin: code)
+            try await library.pair(console.id, pin: code, accountID: needsSignIn && manualMode ? localAccountID : nil)
             dismiss()
         } catch {
             self.error = error.localizedDescription

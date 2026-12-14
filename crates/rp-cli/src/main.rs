@@ -70,8 +70,9 @@ Pair and sign in
                                      console or name unless --replace (the old file is kept as
                                      .bak). If a clash shows up only after the console answered,
                                      the new keys go to <mac>.regist.new instead
-  rp regist <ip> <pin> <psn-account-id-base64>
-                                     pair with a console. Keep its Link Device screen with
+  rp regist <ip> <pin> <psn-account-id>
+                                     pair with a console. The account ID is the Base64 value
+                                     or the numeric user ID. Keep its Link Device screen with
                                      the PIN open
 
 Developer tools
@@ -219,7 +220,10 @@ fn wake(ip: &str, key: &str, console: Console) -> Result<(), String> {
 fn regist(ip: &str, pin: &str, account_id: &str) -> Result<(), String> {
     let ip: IpAddr = ip.parse().map_err(|e| format!("bad ip: {e}"))?;
     let pin: u32 = pin.parse().map_err(|e| format!("bad pin (8 decimal digits): {e}"))?;
-    let p = rp_core::pair(ip, pin, account_id).map_err(|e| e.to_string())?;
+    // The same ID the apps accept when someone types it instead of signing in.
+    let account_id = rp_psn::normalize_account_id(account_id)
+        .ok_or("PSN account id must be the Base64 value or the numeric user id")?;
+    let p = rp_core::pair(ip, pin, &account_id).map_err(|e| e.to_string())?;
     println!("target          {:?}", p.target);
     println!("nickname        {}", p.nickname);
     println!("mac             {}", rp_core::hex(&p.mac));

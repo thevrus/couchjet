@@ -6,7 +6,9 @@ import SwiftUI
 protocol RemotePlayEngine: Sendable {
     func discover() async throws -> [Console]
     func probe(address: String) async throws -> Console
-    func pair(_ id: Console.ID, pin: String) async throws
+    /// `accountID` is a PSN account ID typed for this setup only. Nil uses the signed-in account.
+    /// A typed ID is not kept, and play over the internet still needs a sign-in.
+    func pair(_ id: Console.ID, pin: String, accountID: String?) async throws
     /// Setup through the signed-in PlayStation account, no code from the TV. `internetID` is
     /// the account's id for the console (`Console.internetID`). Never replaces a setup already
     /// saved, and is never retried on its own.
@@ -118,7 +120,7 @@ struct MockEngine: RemotePlayEngine {
             firmware: "25.04-10.00", state: .ready, runningApp: nil, isPaired: false, link: nil)
     }
 
-    func pair(_ id: Console.ID, pin: String) async throws {
+    func pair(_ id: Console.ID, pin: String, accountID: String?) async throws {
         try await Task.sleep(for: .seconds(1.4))
         if pin == "00000000" { throw EngineError.wrongCode }
     }

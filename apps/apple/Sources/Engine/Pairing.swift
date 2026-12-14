@@ -80,8 +80,10 @@ enum Pairing {
     }
 
     /// Registers with the console and saves its keys. Blocks for up to ~10 s; runs off the main thread.
-    static func pair(address: String, pin: String) async throws {
-        guard let accountID else { throw PairingProblem.notSignedIn }
+    /// `localAccountID` is an ID typed for this setup only: it is not kept, and play over the
+    /// internet still needs a sign-in. Nil uses the signed-in account.
+    static func pair(address: String, pin: String, localAccountID: String? = nil) async throws {
+        guard let accountID = localAccountID ?? Pairing.accountID else { throw PairingProblem.notSignedIn }
         let dir = preparedKeysDirectory().path(percentEncoded: false)
         do {
             _ = try await Task.detached {

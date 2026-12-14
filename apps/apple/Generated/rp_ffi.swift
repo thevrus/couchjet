@@ -4389,6 +4389,18 @@ public func consoleKeys(keysDir: String, hostId: String?, name: String) -> Conso
 })
 }
 /**
+ * The account ID `pair_console` wants, from a Base64 account ID or a decimal PSN user ID.
+ * `None` when it isn't one. Nothing is stored; play over the internet still needs a sign-in.
+ */
+public func normalizeAccountId(input: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_normalize_account_id(
+        FfiConverterString.lower(input),uniffiCallStatus
+    )
+})
+}
+/**
  * Pairs with the console at `host` using the 8-digit code on its screen, then saves the keys
  * as `<keys_dir>/<mac>.regist` (mode 0600 on Unix). An existing file for the same console is
  * renamed to `.regist.bak`, never overwritten.
@@ -4530,6 +4542,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_console_keys() != 20779) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_normalize_account_id() != 50852) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_pair_console() != 57717) {

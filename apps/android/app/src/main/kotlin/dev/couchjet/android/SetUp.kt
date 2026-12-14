@@ -77,6 +77,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.rp_ffi.PairingException
 import uniffi.rp_ffi.PsnPairingException
+import uniffi.rp_ffi.normalizeAccountId
 import uniffi.rp_ffi.pairConsole
 import uniffi.rp_ffi.pairConsolePsn
 import uniffi.rp_ffi.psnLoginUrl
@@ -130,9 +131,13 @@ object Pairing {
     /** Where pairing keys live, created if missing; the stream screen reads the same place. */
     private fun keysDir(context: Context): String = File(context.filesDir, "keys").apply { mkdirs() }.absolutePath
 
-    /** Registers with the console and saves its keys. Takes up to about 10 s. */
-    suspend fun pair(context: Context, address: String, pin: String) {
-        val account = accountId(context) ?: throw NotSignedIn()
+    /**
+     * Registers with the console and saves its keys. Takes up to about 10 s.
+     * [localAccountId] is an ID typed for this setup only: it is not kept, and play over the
+     * internet still needs a sign-in. Null uses the signed-in account.
+     */
+    suspend fun pair(context: Context, address: String, pin: String, localAccountId: String? = null) {
+        val account = localAccountId ?: accountId(context) ?: throw NotSignedIn()
         val dir = keysDir(context)
         withContext(Dispatchers.IO) { pairConsole(address, pin, account, dir) }
     }
@@ -218,12 +223,17 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     // The person chose the code from the TV over setup through the account.
     var usesCode by remember { mutableStateOf(false) }
+    // A typed account ID for this setup only. It is not kept as a sign-in.
+    var manualMode by remember { mutableStateOf(false) }
+    val manualState = rememberTextFieldState()
+    val manualId = manualState.text.toString()
+    val localAccountId = if (manualMode) normalizeAccountId(manualId) else null
     // The sheet can't be closed while pairing; hiding it would leave the pair running unseen.
     Sheet(onDismissRequest = close, dismissible = !busy) {
         // Apple's form sheet: title, instructions, one field, a status line, then Cancel and the action.
         Column(Modifier.padding(horizontal = Layout.sheet).padding(bottom = Layout.sheet).imePadding()) {
             Text("Set Up ${console.name}", style = Type.title2)
-            if (account == null) {
+            if (account == null && !manualMode) {
                 Text(
                     "Step 1 of 2. Sign in to PlayStation Network so your PlayStation knows ${context.thisDevice} is yours. " +
                         "Your password goes to Sony, not to Couchjet. Then you’ll type a code from " +
@@ -234,12 +244,17 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                 val primary = remember { FocusRequester() }
                 val keys = LocalInputModeManager.current.inputMode == InputMode.Keyboard
                 LaunchedEffect(Unit) { if (keys) runCatching { primary.requestFocus() } }
-                // No field on this step: its room and the status line stay, so both steps are one shape.
-                FormStatus(null, top = 20.dp)
+                QuietButton(
+                    "Enter a PSN account ID",
+                    { manualMode = true },
+                    modifier = Modifier.padding(top = 14.dp).offset(x = (-12).dp),
+                    prominent = true,
+                )
+                FormStatus(null, top = 0.dp)
                 FormActions(onCancel = close) {
                     PrimaryButton("Sign In", { signingIn = true }, modifier = Modifier.focusRequester(primary), size = ControlSize.Large)
                 }
-            } else if (console.canPairThroughAccount && !usesCode) {
+            } else if (account != null && console.canPairThroughAccount && !usesCode) {
                 // The default where it can work: no code from the TV. One try per press, never
                 // retried on its own (each registration may add this device on the console again).
                 val internetId = console.internet?.id
@@ -291,16 +306,17 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                     )
                 }
             } else {
+                val idError = manualMode && manualId.isNotBlank() && localAccountId == null
                 val submit = {
-                    if (code.length == 8 && !busy) {
+                    if (code.length == 8 && !busy && (!manualMode || localAccountId != null)) {
                         busy = true
                         error = null
                         scope.launch {
                             try {
                                 // Rust finishes and saves the keys even if the sheet goes away, so
-                                // the app records it either way.
+                                // the app records it either way. A typed ID is for this setup only.
                                 withContext(NonCancellable) {
-                                    Pairing.pair(context, console.address, code)
+                                    Pairing.pair(context, console.address, code, localAccountId)
                                     onPaired()
                                 }
                                 close()
@@ -317,31 +333,49 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                 }
                 Text(
                     // The code screen is in the console's own menus: a console at rest has to be woken first.
-                    (if (console.state == ConsoleState.Resting) "Turn on ${console.name} first. " else "") +
+                    (if (manualMode) "This only sets ${console.name} up on ${context.thisDevice}. Type your PSN account ID, the Base64 value or the numeric user ID, not your online name or password. Play over the internet still needs a sign-in. " else "") +
+                        (if (console.state == ConsoleState.Resting) "Turn on ${console.name} first. " else "") +
                         if (console.isPs5) "On your PlayStation 5, go to Settings ›\u00A0System ›\u00A0Remote Play ›\u00A0Pair Device (Link Device on older system software). Type the 8-digit code you see on your TV."
                         else "On your PlayStation 4, go to Settings ›\u00A0Remote Play Connection Settings ›\u00A0Add Device. Type the 8-digit code you see on your TV.",
                     style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 6.dp),
                 )
                 LaunchedEffect(codeState) { snapshotFlow { codeState.text.toString() }.collect { if (it.isNotEmpty()) error = null } }
-                CodeField(codeState, busy = busy, onDone = { submit() })
+                if (manualMode) AccountIdField(manualState, busy)
+                CodeField(codeState, busy = busy, takeFocus = !manualMode, onDone = { submit() })
                 // Under the field it belongs to, pulled left so its first word lines up with the text above.
                 // Disabled while pairing, it keeps the remote's focus if it had it.
                 QuietButton(
-                    "Use a different PlayStation Network account",
+                    if (manualMode) "Use PlayStation Network sign-in instead" else "Use a different PlayStation Network account",
                     {
-                        Pairing.signOut(context)
-                        account = null
-                        error = null
+                        if (!busy) {
+                            if (manualMode) {
+                                manualMode = false
+                                manualState.clearText()
+                            } else {
+                                Pairing.signOut(context)
+                                account = null
+                            }
+                            codeState.clearText()
+                            error = null
+                        }
                     },
                     modifier = Modifier.offset(x = (-12).dp),
                     prominent = true,
                     enabled = !busy,
                 )
                 // The quiet button above carries its own padding, which is the gap here.
-                FormStatus(error, top = 0.dp)
+                FormStatus(
+                    error ?: if (idError) "That isn’t a PSN account ID. Use the Base64 value or the numeric user ID." else null,
+                    error = error != null || idError,
+                    top = 0.dp,
+                )
                 FormActions(onCancel = { if (!busy) close() }) {
                     // A spinner in place of the label while it works, as on the Mac.
-                    PrimaryButton("Set Up", { submit() }, enabled = code.length == 8, size = ControlSize.Large, busy = busy)
+                    PrimaryButton(
+                        "Set Up", { submit() },
+                        enabled = code.length == 8 && (!manualMode || localAccountId != null),
+                        size = ControlSize.Large, busy = busy,
+                    )
                 }
             }
         }
@@ -361,10 +395,48 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
  * Eight digits, shown as two groups of four, the way the console shows them, on the app's plain
  * field. While pairing ([busy]) it can't be typed in, and still holds the remote's focus if it had it.
  */
+/** The Base64 account ID or the numeric user ID. While pairing it stays, but can't be typed in. */
 @Composable
-private fun CodeField(state: TextFieldState, busy: Boolean, onDone: () -> Unit) {
+private fun AccountIdField(state: TextFieldState, busy: Boolean) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    val style = Type.body.copy(color = if (busy) Tone.secondary else Tone.primary, textAlign = TextAlign.Center)
+    BasicTextField(
+        state = state,
+        readOnly = busy,
+        lineLimits = TextFieldLineLimits.SingleLine,
+        inputTransformation = {
+            val kept = asCharSequence().filter { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '=' }
+            if (kept.length != length) replace(0, length, kept)
+        },
+        textStyle = style,
+        cursorBrush = SolidColor(Tone.primary),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Next),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 20.dp)
+            .focusRequester(focus)
+            .field()
+            .padding(vertical = 12.dp)
+            .semantics { contentDescription = "PSN account ID" },
+        decorator = { inner ->
+            Box(contentAlignment = Alignment.Center) {
+                if (state.text.isEmpty()) Text("Account ID", style = style, color = Tone.faint)
+                inner()
+            }
+        },
+    )
+}
+
+/**
+ * Eight digits, shown as two groups of four, the way the console shows them, on the app's plain
+ * field. While pairing ([busy]) it can't be typed in, and still holds the remote's focus if it had it.
+ * [takeFocus] is false when the account-ID field above should start with the remote.
+ */
+@Composable
+private fun CodeField(state: TextFieldState, busy: Boolean, takeFocus: Boolean = true, onDone: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { if (takeFocus) runCatching { focus.requestFocus() } }
     val style = Type.code.copy(color = if (busy) Tone.secondary else Tone.primary, textAlign = TextAlign.Center)
     BasicTextField(
         state = state,
@@ -379,7 +451,7 @@ private fun CodeField(state: TextFieldState, busy: Boolean, onDone: () -> Unit) 
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 20.dp)
-            .focusRequester(focus)
+            .then(if (takeFocus) Modifier.focusRequester(focus) else Modifier)
             .field()
             .padding(vertical = 12.dp)
             .semantics { contentDescription = "8-digit code" },
