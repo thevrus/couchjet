@@ -16,6 +16,6 @@ Note: main checkout has uncommitted edits in apps/apple (Controllers, Library, Q
 ## Wave 1 (step 4), reason/opus medium, each in own worktree
 | id | worktree/branch | agent | status |
 |---|---|---|---|
-| W1a rp-proto R1/R2/R3/R14/R16 | couchjet-w1a untangle/w1a | a441f6a6caaa7dd50 | capped once, resumed (0 commits at cap) |
+| W1a rp-proto R1/R2/R3/R14/R16 | couchjet-w1a untangle/w1a | a441f6a6caaa7dd50 | DONE, merged |
 | W1b rp-media R8 | couchjet-w1b untangle/w1b | ac21ce1d8c9158b24 | capped once, resumed (1 commit) |
 | W1c rp-cli/psn R12/R4psn/R11 | couchjet-w1c untangle/w1c | a531f29d5f64c4d8f | DONE, merged |

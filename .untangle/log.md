@@ -54,3 +54,8 @@ Each root fix below solves the per-area fixes nested beneath it.
   Carried to rp-media: window::run_app gets a done/quit poll, then delete rp-cli session/app_window.rs (p4.F8).
   Product decision: PsnConsole::main_ps4 has no caller outside tests (PS4 internet play unreachable) — ask user.
   Ruling: `rp rest` exit code kept at 1 (help says 3): behaviour preserved, flag to user.
+- W1a merged (rp-proto). Bugs fixed: RP-Application-Reason took last duplicate header (others first); reason code truncated in regist vs saturated in session; mic header ignored AV version; invalid Takion version failed only at runtime.
+  Behaviour changes: parsers accept bare CR/LF; non-UTF8 header value = missing; `Key: \r` now an error; pair.rs sends regist request in one TCP write (unchecked on a console — LIVE CHECK NEEDED).
+  Carried: rp-media drop own Codec (rp-core to_media goes); rp-core Inner::ps4 -> Console; rp-cli press_cmd BUTTONS table -> rp_proto Button::from_name/bit; named_cmd ps4:bool -> Console; rp-ffi/apps export Button + Console::touchpad_max (W3).
+  Deferred: rp-proto wide-directory regroup (after W2); DropStrategy::Begin (tests wave); init_rpcrypt wrapper, dead Takion::send_feedback_*, enable_keyboard (cleanup pass).
+  Merged tree: 900 passed, 0 failed, 12 ignored; clippy clean.
