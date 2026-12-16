@@ -809,10 +809,10 @@ final class StreamSession {
                     passcode = .asking(wrong: wrong)
                 case .stats(let s):
                     stats = s
-                    if phase == .streaming { summary.add(s) }
+                    if phase == .streaming { summary.addStats(stats: s.engineStats) }
                 case .netCheck(let c):
                     netCheck = c
-                    summary.measured(c)
+                    summary.measured(check: c.engineNetCheck)
                     library.remember(c, for: console.id)
                 case .format(let f): format = f
                 case .rumble, .triggers: onFeedback?(event)
@@ -831,7 +831,7 @@ final class StreamSession {
                 phase = .failed(title: wasPlaying ? "Connection lost" : "Couldn’t connect", message: error.localizedDescription)
             }
         }
-        if summary.isWorthShowing { library.remember(summary, for: console.id) }
+        if summary.isWorthShowing() { library.remember(summary, for: console.id) }
         // However it ended (Stop, Turn Off, the console, the link): the engine keeps the last
         // picture past the end of the stream.
         if let frameSaver {

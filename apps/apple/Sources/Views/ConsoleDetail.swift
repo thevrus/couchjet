@@ -354,11 +354,11 @@ private struct ConnectionSection: View {
                     Text(explanation).foregroundStyle(.secondary)
                 }
                 if let game = library.lastGames[console.id] {
-                    Text("Last game: \(game.line)")
+                    Text("Last game: \(game.line())")
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                     // The verdict's fix is already the line above.
-                    if let cause = game.cause, cause != fix {
+                    if let cause = game.cause(), cause != fix {
                         Text(cause).foregroundStyle(.secondary)
                     }
                 }

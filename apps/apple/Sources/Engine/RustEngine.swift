@@ -75,8 +75,8 @@ final class EngineSessionRunner: Sendable {
         start(console, options: options, overInternet: false) { relay, microphone in
             let config = EngineConfig(
                 host: console.address, registKey: keys.registKey, rpKey: keys.rpKey,
-                height: UInt32(options.resolution), fps: UInt32(options.fps), hdr: options.hdr,
-                microphone: microphone, highQuality: options.highQuality, bitrateKbps: options.bitrateKbps)
+                picture: options.enginePicture, microphone: microphone,
+                smootherMotion: false, sharperPicture: false)
             return try EngineStream.start(config: config, events: relay, videoLayer: options.videoLayer)
         }
     }
@@ -88,9 +88,8 @@ final class EngineSessionRunner: Sendable {
     ) -> (EngineSessionRunner?, AsyncThrowingStream<SessionEvent, Error>) {
         start(console, options: options, overInternet: true) { relay, microphone in
             let config = EngineRemoteConfig(
-                consoleId: internetID, height: UInt32(options.resolution), fps: UInt32(options.fps),
-                hdr: options.hdr, microphone: microphone, highQuality: options.highQuality,
-                bitrateKbps: options.bitrateKbps)
+                consoleId: internetID, picture: options.enginePicture, microphone: microphone,
+                smootherMotion: false, sharperPicture: false)
             return try EngineStream.startRemote(config: config, events: relay, videoLayer: options.videoLayer)
         }
     }
@@ -161,7 +160,7 @@ final class EngineSessionRunner: Sendable {
     func changePicture(_ options: StreamOptions) -> Bool {
         streamLog.info("picture change to \(options.resolution, privacy: .public)p hq=\(options.highQuality, privacy: .public) hdr=\(options.hdr, privacy: .public)")
         do {
-            try stream.changePicture(height: UInt32(options.resolution), highQuality: options.highQuality, hdr: options.hdr)
+            try stream.changePicture(picture: options.enginePicture)
             return true
         } catch {
             streamLog.error("picture change refused: \(error.localizedDescription, privacy: .public)")
@@ -223,6 +222,7 @@ final class EngineSessionRunner: Sendable {
     static func message(_ error: FfiError) -> String {
         switch error {
         case let .InvalidConfig(message), let .Refused(message): message
+        case .BadHeight, .BadPasscode, .PasscodeNotAsked: error.localizedDescription
         }
     }
 
@@ -490,17 +490,12 @@ private final class EventRelay: EngineEvents, Sendable {
         case .busy: EngineError.busy(c.name)
         case .remotePlayOff: EngineError.remotePlayOff(c.name, c.model)
         case .connectionLost: EngineError.connectionLost(c.name)
-        // A few of the engine's messages are written for the person and say what to do next
-        // (rp-core engine/remote.rs and policy.rs, rp-ffi remote.rs): those show as they are.
-        case let .other(message) where personFacing.contains(where: message.hasPrefix): EngineMessage(message: message)
+        // The passcode and no-longer-linked failures are typed now; their words live in Rust.
+        case .passcodeNotEntered, .notLinked:
+            EngineMessage(message: failureText(failure: f, consoleName: c.name, isPs5: c.model == .ps5, overInternet: overInternet))
         case let .other(message): logged("Engine failure", message, EngineError.startFailed(c.name))
         }
     }
-
-    private static let personFacing = [
-        "The console asked for its login passcode",
-        "This PlayStation is no longer linked",
-    ]
 }
 
 struct EngineMessage: LocalizedError {

@@ -509,6 +509,22 @@ fileprivate struct FfiConverterUInt8: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt16: FfiConverterPrimitive {
+    typealias FfiType = UInt16
+    typealias SwiftType = UInt16
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt16 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterInt16: FfiConverterPrimitive {
     typealias FfiType = Int16
     typealias SwiftType = Int16
@@ -873,12 +889,13 @@ public func FfiConverterTypeEngineEvents_lift(_ handle: UInt64) throws -> Engine
 public protocol EngineStreamProtocol: AnyObject, Sendable {
     
     /**
-     * Restarts the stream at a new size, quality or HDR inside this session: `Reconnecting`,
+     * Restarts the stream at a new size, quality or codec inside this session: `Reconnecting`,
      * then (after the console's refusal window, 10-14 s) `Streaming` at what the console gave.
      * Audio, mic and events carry on; a passcode request is asked. `Refused` once the session
-     * has ended or for a height not in `rp_core::Height`. Never blocks.
+     * has ended; `BadHeight` for a height not in `picture_heights()`. The picture's fps and
+     * bitrate ask do not apply mid-session. Never blocks.
      */
-    func changePicture(height: UInt32, highQuality: Bool, hdr: Bool) throws 
+    func changePicture(picture: EnginePicture) throws 
     
     /**
      * The newest decoded picture as an SDR sRGB JPEG (longest side at most 1920 px, HDR
@@ -940,8 +957,9 @@ public protocol EngineStreamProtocol: AnyObject, Sendable {
     func stop() 
     
     /**
-     * Answers `PasscodeNeeded`: exactly 4 digits 0-9. `Refused` when the console is not
-     * asking or the input is not 4 digits; the message never contains the input. Never blocks.
+     * Answers `PasscodeNeeded`: exactly 4 digits 0-9. `BadPasscode` when the input is not
+     * 4 digits, `PasscodeNotAsked` when the console is not asking; the input is never in the
+     * error. Never blocks.
      */
     func submitPasscode(passcode: String) throws 
     
@@ -1043,18 +1061,17 @@ public static func startRemote(config: EngineRemoteConfig, events: EngineEvents,
 
     
     /**
-     * Restarts the stream at a new size, quality or HDR inside this session: `Reconnecting`,
+     * Restarts the stream at a new size, quality or codec inside this session: `Reconnecting`,
      * then (after the console's refusal window, 10-14 s) `Streaming` at what the console gave.
      * Audio, mic and events carry on; a passcode request is asked. `Refused` once the session
-     * has ended or for a height not in `rp_core::Height`. Never blocks.
+     * has ended; `BadHeight` for a height not in `picture_heights()`. The picture's fps and
+     * bitrate ask do not apply mid-session. Never blocks.
      */
-open func changePicture(height: UInt32, highQuality: Bool, hdr: Bool)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+open func changePicture(picture: EnginePicture)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
     uniffi_rp_ffi_fn_method_enginestream_change_picture(
             self.uniffiCloneHandle(),
-        FfiConverterUInt32.lower(height),
-        FfiConverterBool.lower(highQuality),
-        FfiConverterBool.lower(hdr),uniffiCallStatus
+        FfiConverterTypeEnginePicture_lower(picture),uniffiCallStatus
     )
 }
 }
@@ -1201,8 +1218,9 @@ open func stop()  {try! rustCall() {
 }
     
     /**
-     * Answers `PasscodeNeeded`: exactly 4 digits 0-9. `Refused` when the console is not
-     * asking or the input is not 4 digits; the message never contains the input. Never blocks.
+     * Answers `PasscodeNeeded`: exactly 4 digits 0-9. `BadPasscode` when the input is not
+     * 4 digits, `PasscodeNotAsked` when the console is not asking; the input is never in the
+     * error. Never blocks.
      */
 open func submitPasscode(passcode: String)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
@@ -1547,6 +1565,228 @@ public func FfiConverterTypePsnTokenStore_lift(_ handle: UInt64) throws -> PsnTo
 
 
 
+
+
+/**
+ * The summary of one stream, fed from the engine's events as they arrive.
+ */
+public protocol SessionSummaryProtocol: AnyObject, Sendable {
+    
+    /**
+     * One 1 Hz stats report. Reports with no frame on screen are not added up.
+     */
+    func addStats(stats: EngineStats) 
+    
+    /**
+     * The likely cause of a rough game in one sentence, `None` when it went well.
+     */
+    func cause()  -> String?
+    
+    /**
+     * Whether the game ran long enough to be worth summing up.
+     */
+    func isWorthShowing()  -> Bool
+    
+    /**
+     * "42 min · 31 ms average delay · 12 frames dropped"
+     */
+    func line()  -> String
+    
+    /**
+     * The engine's connection verdict. Only the worst one is kept.
+     */
+    func measured(check: EngineNetCheck) 
+    
+    /**
+     * The engine reported a reconnect. A Picture change passes `link_dropped: false`.
+     */
+    func restarted(linkDropped: Bool) 
+    
+}
+/**
+ * The summary of one stream, fed from the engine's events as they arrive.
+ */
+open class SessionSummary: SessionSummaryProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_rp_ffi_fn_clone_sessionsummary(self.handle, $0) }
+    }
+public convenience init() {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_constructor_sessionsummary_new(uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_rp_ffi_fn_free_sessionsummary(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * One 1 Hz stats report. Reports with no frame on screen are not added up.
+     */
+open func addStats(stats: EngineStats)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_method_sessionsummary_add_stats(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeEngineStats_lower(stats),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The likely cause of a rough game in one sentence, `None` when it went well.
+     */
+open func cause() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_method_sessionsummary_cause(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether the game ran long enough to be worth summing up.
+     */
+open func isWorthShowing() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_method_sessionsummary_is_worth_showing(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * "42 min · 31 ms average delay · 12 frames dropped"
+     */
+open func line() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_method_sessionsummary_line(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The engine's connection verdict. Only the worst one is kept.
+     */
+open func measured(check: EngineNetCheck)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_method_sessionsummary_measured(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeEngineNetCheck_lower(check),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The engine reported a reconnect. A Picture change passes `link_dropped: false`.
+     */
+open func restarted(linkDropped: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_method_sessionsummary_restarted(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(linkDropped),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSessionSummary: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = SessionSummary
+
+    public static func lift(_ handle: UInt64) throws -> SessionSummary {
+        return SessionSummary(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: SessionSummary) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SessionSummary {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: SessionSummary, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSessionSummary_lift(_ handle: UInt64) throws -> SessionSummary {
+    return try FfiConverterTypeSessionSummary.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSessionSummary_lower(_ value: SessionSummary) -> UInt64 {
+    return FfiConverterTypeSessionSummary.lower(value)
+}
+
+
+
+
 /**
  * A paired console's keys, for `EngineConfig`. `Debug` never shows them.
  */
@@ -1611,47 +1851,37 @@ public struct EngineConfig: Equatable, Hashable {
     public var host: String
     public var registKey: Data
     public var rpKey: Data
-    /**
-     * 360 | 540 | 720 | 1080 | 1440 | 2160 (`rp_core::Height`; above 1080 falls back to
-     * 1080 if refused).
-     */
-    public var height: UInt32
-    public var fps: UInt32
-    public var hdr: Bool
+    public var picture: EnginePicture
     public var microphone: Bool
     /**
-     * More bitrate at 1080p (50 Mbps asked over 15; a PS5 sends about half of what is asked).
+     * Android only: show a generated frame between real ones while the game runs at 30 fps.
+     * On Apple the app sets the equivalent on its video layer, and this is ignored.
      */
-    public var highQuality: Bool
+    public var smootherMotion: Bool
     /**
-     * Asked bitrate in kbps, over the preset for the size and `high_quality`. `None`: the preset.
-     * Loss step-downs still happen and scale it down with the size.
+     * Android only: enlarge the picture with the SGSR pass. On Apple this is ignored (the
+     * app's own layer flags do the equivalent).
      */
-    public var bitrateKbps: UInt32?
+    public var sharperPicture: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(host: String, registKey: Data, rpKey: Data, 
+    public init(host: String, registKey: Data, rpKey: Data, picture: EnginePicture, microphone: Bool, 
         /**
-         * 360 | 540 | 720 | 1080 | 1440 | 2160 (`rp_core::Height`; above 1080 falls back to
-         * 1080 if refused).
-         */height: UInt32, fps: UInt32, hdr: Bool, microphone: Bool, 
+         * Android only: show a generated frame between real ones while the game runs at 30 fps.
+         * On Apple the app sets the equivalent on its video layer, and this is ignored.
+         */smootherMotion: Bool = false, 
         /**
-         * More bitrate at 1080p (50 Mbps asked over 15; a PS5 sends about half of what is asked).
-         */highQuality: Bool, 
-        /**
-         * Asked bitrate in kbps, over the preset for the size and `high_quality`. `None`: the preset.
-         * Loss step-downs still happen and scale it down with the size.
-         */bitrateKbps: UInt32? = nil) {
+         * Android only: enlarge the picture with the SGSR pass. On Apple this is ignored (the
+         * app's own layer flags do the equivalent).
+         */sharperPicture: Bool = false) {
         self.host = host
         self.registKey = registKey
         self.rpKey = rpKey
-        self.height = height
-        self.fps = fps
-        self.hdr = hdr
+        self.picture = picture
         self.microphone = microphone
-        self.highQuality = highQuality
-        self.bitrateKbps = bitrateKbps
+        self.smootherMotion = smootherMotion
+        self.sharperPicture = sharperPicture
     }
 
     
@@ -1673,12 +1903,10 @@ public struct FfiConverterTypeEngineConfig: FfiConverterRustBuffer {
                 host: FfiConverterString.read(from: &buf), 
                 registKey: FfiConverterData.read(from: &buf), 
                 rpKey: FfiConverterData.read(from: &buf), 
-                height: FfiConverterUInt32.read(from: &buf), 
-                fps: FfiConverterUInt32.read(from: &buf), 
-                hdr: FfiConverterBool.read(from: &buf), 
+                picture: FfiConverterTypeEnginePicture.read(from: &buf), 
                 microphone: FfiConverterBool.read(from: &buf), 
-                highQuality: FfiConverterBool.read(from: &buf), 
-                bitrateKbps: FfiConverterOptionUInt32.read(from: &buf)
+                smootherMotion: FfiConverterBool.read(from: &buf), 
+                sharperPicture: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -1686,12 +1914,10 @@ public struct FfiConverterTypeEngineConfig: FfiConverterRustBuffer {
         FfiConverterString.write(value.host, into: &buf)
         FfiConverterData.write(value.registKey, into: &buf)
         FfiConverterData.write(value.rpKey, into: &buf)
-        FfiConverterUInt32.write(value.height, into: &buf)
-        FfiConverterUInt32.write(value.fps, into: &buf)
-        FfiConverterBool.write(value.hdr, into: &buf)
+        FfiConverterTypeEnginePicture.write(value.picture, into: &buf)
         FfiConverterBool.write(value.microphone, into: &buf)
-        FfiConverterBool.write(value.highQuality, into: &buf)
-        FfiConverterOptionUInt32.write(value.bitrateKbps, into: &buf)
+        FfiConverterBool.write(value.smootherMotion, into: &buf)
+        FfiConverterBool.write(value.sharperPicture, into: &buf)
     }
 }
 
@@ -1892,6 +2118,90 @@ public func FfiConverterTypeEngineNetCheck_lift(_ buf: RustBuffer) throws -> Eng
 
 
 /**
+ * The picture a stream is asked for, and its bitrate ask. `height` is rows in
+ * `picture_heights()`; a height above 1080 falls back to 1080 if the console refuses it.
+ */
+public struct EnginePicture: Equatable, Hashable {
+    public var height: UInt32
+    public var fps: UInt32
+    public var codec: EngineCodec
+    /**
+     * More bitrate at 1080p (50 Mbps asked over 15; a PS5 sends about half of what is asked).
+     */
+    public var highQuality: Bool
+    /**
+     * Asked bitrate in kbps, over the preset for the size and `high_quality`. `None`: the preset.
+     * Loss step-downs still happen and scale it down with the size.
+     */
+    public var bitrateKbps: UInt32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(height: UInt32, fps: UInt32, codec: EngineCodec, 
+        /**
+         * More bitrate at 1080p (50 Mbps asked over 15; a PS5 sends about half of what is asked).
+         */highQuality: Bool, 
+        /**
+         * Asked bitrate in kbps, over the preset for the size and `high_quality`. `None`: the preset.
+         * Loss step-downs still happen and scale it down with the size.
+         */bitrateKbps: UInt32? = nil) {
+        self.height = height
+        self.fps = fps
+        self.codec = codec
+        self.highQuality = highQuality
+        self.bitrateKbps = bitrateKbps
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EnginePicture: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEnginePicture: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EnginePicture {
+        return
+            try EnginePicture(
+                height: FfiConverterUInt32.read(from: &buf), 
+                fps: FfiConverterUInt32.read(from: &buf), 
+                codec: FfiConverterTypeEngineCodec.read(from: &buf), 
+                highQuality: FfiConverterBool.read(from: &buf), 
+                bitrateKbps: FfiConverterOptionUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EnginePicture, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.height, into: &buf)
+        FfiConverterUInt32.write(value.fps, into: &buf)
+        FfiConverterTypeEngineCodec.write(value.codec, into: &buf)
+        FfiConverterBool.write(value.highQuality, into: &buf)
+        FfiConverterOptionUInt32.write(value.bitrateKbps, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEnginePicture_lift(_ buf: RustBuffer) throws -> EnginePicture {
+    return try FfiConverterTypeEnginePicture.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeEnginePicture_lower(_ value: EnginePicture) -> RustBuffer {
+    return FfiConverterTypeEnginePicture.lower(value)
+}
+
+
+/**
  * What the app asks for when the console is reached over the internet, through PSN. No
  * address and no keys: PSN finds the console, and the console hands out keys for the session.
  */
@@ -1900,38 +2210,34 @@ public struct EngineRemoteConfig: Equatable, Hashable {
      * `PsnLinkedConsole::id`, from `psn_consoles`.
      */
     public var consoleId: String
-    /**
-     * As in `EngineConfig`.
-     */
-    public var height: UInt32
-    public var fps: UInt32
-    public var hdr: Bool
+    public var picture: EnginePicture
     public var microphone: Bool
-    public var highQuality: Bool
     /**
      * As in `EngineConfig`.
      */
-    public var bitrateKbps: UInt32?
+    public var smootherMotion: Bool
+    /**
+     * As in `EngineConfig`.
+     */
+    public var sharperPicture: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(
         /**
          * `PsnLinkedConsole::id`, from `psn_consoles`.
-         */consoleId: String, 
+         */consoleId: String, picture: EnginePicture, microphone: Bool, 
         /**
          * As in `EngineConfig`.
-         */height: UInt32, fps: UInt32, hdr: Bool, microphone: Bool, highQuality: Bool, 
+         */smootherMotion: Bool = false, 
         /**
          * As in `EngineConfig`.
-         */bitrateKbps: UInt32? = nil) {
+         */sharperPicture: Bool = false) {
         self.consoleId = consoleId
-        self.height = height
-        self.fps = fps
-        self.hdr = hdr
+        self.picture = picture
         self.microphone = microphone
-        self.highQuality = highQuality
-        self.bitrateKbps = bitrateKbps
+        self.smootherMotion = smootherMotion
+        self.sharperPicture = sharperPicture
     }
 
     
@@ -1951,23 +2257,19 @@ public struct FfiConverterTypeEngineRemoteConfig: FfiConverterRustBuffer {
         return
             try EngineRemoteConfig(
                 consoleId: FfiConverterString.read(from: &buf), 
-                height: FfiConverterUInt32.read(from: &buf), 
-                fps: FfiConverterUInt32.read(from: &buf), 
-                hdr: FfiConverterBool.read(from: &buf), 
+                picture: FfiConverterTypeEnginePicture.read(from: &buf), 
                 microphone: FfiConverterBool.read(from: &buf), 
-                highQuality: FfiConverterBool.read(from: &buf), 
-                bitrateKbps: FfiConverterOptionUInt32.read(from: &buf)
+                smootherMotion: FfiConverterBool.read(from: &buf), 
+                sharperPicture: FfiConverterBool.read(from: &buf)
         )
     }
 
     public static func write(_ value: EngineRemoteConfig, into buf: inout [UInt8]) {
         FfiConverterString.write(value.consoleId, into: &buf)
-        FfiConverterUInt32.write(value.height, into: &buf)
-        FfiConverterUInt32.write(value.fps, into: &buf)
-        FfiConverterBool.write(value.hdr, into: &buf)
+        FfiConverterTypeEnginePicture.write(value.picture, into: &buf)
         FfiConverterBool.write(value.microphone, into: &buf)
-        FfiConverterBool.write(value.highQuality, into: &buf)
-        FfiConverterOptionUInt32.write(value.bitrateKbps, into: &buf)
+        FfiConverterBool.write(value.smootherMotion, into: &buf)
+        FfiConverterBool.write(value.sharperPicture, into: &buf)
     }
 }
 
@@ -2023,6 +2325,10 @@ public struct EngineStats: Equatable, Hashable {
      * Of `frames_dropped`: dropped on this device (buffers, decoder, display pacing).
      */
     public var framesDroppedDisplay: UInt64
+    /**
+     * Android only: how the upscale pass is doing on this stream. `None` off Android.
+     */
+    public var upscale: EngineUpscale?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -2047,7 +2353,10 @@ public struct EngineStats: Equatable, Hashable {
          */framesLate: UInt64 = UInt64(0), 
         /**
          * Of `frames_dropped`: dropped on this device (buffers, decoder, display pacing).
-         */framesDroppedDisplay: UInt64 = UInt64(0)) {
+         */framesDroppedDisplay: UInt64 = UInt64(0), 
+        /**
+         * Android only: how the upscale pass is doing on this stream. `None` off Android.
+         */upscale: EngineUpscale? = nil) {
         self.rttMs = rttMs
         self.fpsNet = fpsNet
         self.fpsPresented = fpsPresented
@@ -2062,6 +2371,7 @@ public struct EngineStats: Equatable, Hashable {
         self.framesLostNetwork = framesLostNetwork
         self.framesLate = framesLate
         self.framesDroppedDisplay = framesDroppedDisplay
+        self.upscale = upscale
     }
 
     
@@ -2093,7 +2403,8 @@ public struct FfiConverterTypeEngineStats: FfiConverterRustBuffer {
                 framegenBehind: FfiConverterBool.read(from: &buf), 
                 framesLostNetwork: FfiConverterUInt64.read(from: &buf), 
                 framesLate: FfiConverterUInt64.read(from: &buf), 
-                framesDroppedDisplay: FfiConverterUInt64.read(from: &buf)
+                framesDroppedDisplay: FfiConverterUInt64.read(from: &buf), 
+                upscale: FfiConverterOptionTypeEngineUpscale.read(from: &buf)
         )
     }
 
@@ -2112,6 +2423,7 @@ public struct FfiConverterTypeEngineStats: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.framesLostNetwork, into: &buf)
         FfiConverterUInt64.write(value.framesLate, into: &buf)
         FfiConverterUInt64.write(value.framesDroppedDisplay, into: &buf)
+        FfiConverterOptionTypeEngineUpscale.write(value.upscale, into: &buf)
     }
 }
 
@@ -2190,6 +2502,95 @@ public func FfiConverterTypeEngineTouch_lift(_ buf: RustBuffer) throws -> Engine
 #endif
 @Sendable public func FfiConverterTypeEngineTouch_lower(_ value: EngineTouch) -> RustBuffer {
     return FfiConverterTypeEngineTouch.lower(value)
+}
+
+
+/**
+ * How the Android upscale (SGSR) pass is doing on the playing stream.
+ */
+public struct EngineUpscale: Equatable, Hashable {
+    /**
+     * The pass is running.
+     */
+    public var on: Bool
+    /**
+     * It stopped, or could not start, for the rest of this stream.
+     */
+    public var failed: Bool
+    /**
+     * Of those, because this device can't run it, or not fast enough: remembered until an update.
+     */
+    public var unfit: Bool
+    /**
+     * GPU time per picture at the 95th percentile over the last few seconds, in µs; `None` until known.
+     */
+    public var gpuUs: UInt32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The pass is running.
+         */on: Bool, 
+        /**
+         * It stopped, or could not start, for the rest of this stream.
+         */failed: Bool, 
+        /**
+         * Of those, because this device can't run it, or not fast enough: remembered until an update.
+         */unfit: Bool, 
+        /**
+         * GPU time per picture at the 95th percentile over the last few seconds, in µs; `None` until known.
+         */gpuUs: UInt32?) {
+        self.on = on
+        self.failed = failed
+        self.unfit = unfit
+        self.gpuUs = gpuUs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EngineUpscale: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineUpscale: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineUpscale {
+        return
+            try EngineUpscale(
+                on: FfiConverterBool.read(from: &buf), 
+                failed: FfiConverterBool.read(from: &buf), 
+                unfit: FfiConverterBool.read(from: &buf), 
+                gpuUs: FfiConverterOptionUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EngineUpscale, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.on, into: &buf)
+        FfiConverterBool.write(value.failed, into: &buf)
+        FfiConverterBool.write(value.unfit, into: &buf)
+        FfiConverterOptionUInt32.write(value.gpuUs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineUpscale_lift(_ buf: RustBuffer) throws -> EngineUpscale {
+    return try FfiConverterTypeEngineUpscale.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeEngineUpscale_lower(_ value: EngineUpscale) -> RustBuffer {
+    return FfiConverterTypeEngineUpscale.lower(value)
 }
 
 
@@ -2393,6 +2794,77 @@ public func FfiConverterTypePairedConsole_lift(_ buf: RustBuffer) throws -> Pair
 
 
 /**
+ * One recorded panic, as [`keep_panics`] wrote it.
+ */
+public struct PanicRecord: Equatable, Hashable {
+    /**
+     * Unix seconds.
+     */
+    public var at: UInt64
+    public var thread: String
+    public var location: String
+    public var message: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Unix seconds.
+         */at: UInt64, thread: String, location: String, message: String) {
+        self.at = at
+        self.thread = thread
+        self.location = location
+        self.message = message
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PanicRecord: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePanicRecord: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PanicRecord {
+        return
+            try PanicRecord(
+                at: FfiConverterUInt64.read(from: &buf), 
+                thread: FfiConverterString.read(from: &buf), 
+                location: FfiConverterString.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PanicRecord, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.at, into: &buf)
+        FfiConverterString.write(value.thread, into: &buf)
+        FfiConverterString.write(value.location, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePanicRecord_lift(_ buf: RustBuffer) throws -> PanicRecord {
+    return try FfiConverterTypePanicRecord.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePanicRecord_lower(_ value: PanicRecord) -> RustBuffer {
+    return FfiConverterTypePanicRecord.lower(value)
+}
+
+
+/**
  * Who signed in to PSN: the base64 account ID pairing needs, and the online ID to show.
  */
 public struct PsnAccount: Equatable, Hashable {
@@ -2468,43 +2940,55 @@ public func FfiConverterTypePsnAccount_lift(_ buf: RustBuffer) throws -> PsnAcco
 
 
 /**
- * A PS5 linked to the signed-in account. It need not be on, or anywhere near.
+ * A console linked to the signed-in account. It need not be on, or anywhere near.
  */
 public struct PsnLinkedConsole: Equatable, Hashable {
     /**
      * Names the console to `EngineStream::start_remote`. Not a credential, but it is the
-     * console's own id: keep it in memory only, out of logs and saved settings.
+     * console's own id: keep it in memory only, out of logs and saved settings. For the
+     * account's main PS4 it is [`MAIN_PS4_ID`]: PSN lists no PS4s and gives one no id.
      */
     public var id: String
     /**
      * The console's name as set on the console; the same name discovery reports on the LAN.
      * The name is all that ties the two together, and names are not unique: a friend's
-     * console of the same name that this device paired looks the same as this one.
+     * console of the same name that this device paired looks the same as this one. The main
+     * PS4 has no name PSN knows, so it reads simply "PS4".
      */
     public var name: String
     /**
      * Remote Play is turned on in the console's settings.
      */
     public var remotePlay: Bool
+    /**
+     * The console is a PS5 (not a PS4): gates HDR asks and the failure wording.
+     */
+    public var isPs5: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(
         /**
          * Names the console to `EngineStream::start_remote`. Not a credential, but it is the
-         * console's own id: keep it in memory only, out of logs and saved settings.
+         * console's own id: keep it in memory only, out of logs and saved settings. For the
+         * account's main PS4 it is [`MAIN_PS4_ID`]: PSN lists no PS4s and gives one no id.
          */id: String, 
         /**
          * The console's name as set on the console; the same name discovery reports on the LAN.
          * The name is all that ties the two together, and names are not unique: a friend's
-         * console of the same name that this device paired looks the same as this one.
+         * console of the same name that this device paired looks the same as this one. The main
+         * PS4 has no name PSN knows, so it reads simply "PS4".
          */name: String, 
         /**
          * Remote Play is turned on in the console's settings.
-         */remotePlay: Bool) {
+         */remotePlay: Bool, 
+        /**
+         * The console is a PS5 (not a PS4): gates HDR asks and the failure wording.
+         */isPs5: Bool) {
         self.id = id
         self.name = name
         self.remotePlay = remotePlay
+        self.isPs5 = isPs5
     }
 
     
@@ -2525,7 +3009,8 @@ public struct FfiConverterTypePsnLinkedConsole: FfiConverterRustBuffer {
             try PsnLinkedConsole(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                remotePlay: FfiConverterBool.read(from: &buf)
+                remotePlay: FfiConverterBool.read(from: &buf), 
+                isPs5: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -2533,6 +3018,7 @@ public struct FfiConverterTypePsnLinkedConsole: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterBool.write(value.remotePlay, into: &buf)
+        FfiConverterBool.write(value.isPs5, into: &buf)
     }
 }
 
@@ -2638,6 +3124,267 @@ public func FfiConverterTypeDiscoveryError_lift(_ buf: RustBuffer) throws -> Dis
 @Sendable public func FfiConverterTypeDiscoveryError_lower(_ value: DiscoveryError) -> RustBuffer {
     return FfiConverterTypeDiscoveryError.lower(value)
 }
+
+
+/**
+ * One pad button. OR the `button_bit` values together for `EngineController.buttons`.
+ */
+
+public enum EngineButton: Equatable, Hashable {
+    
+    case cross
+    case circle
+    case square
+    case triangle
+    case left
+    case right
+    case up
+    case down
+    case l1
+    case r1
+    case l3
+    case r3
+    case options
+    case create
+    case touchpad
+    case ps
+    case l2
+    case r2
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EngineButton: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineButton: FfiConverterRustBuffer {
+    typealias SwiftType = EngineButton
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineButton {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .cross
+        
+        case 2: return .circle
+        
+        case 3: return .square
+        
+        case 4: return .triangle
+        
+        case 5: return .left
+        
+        case 6: return .right
+        
+        case 7: return .up
+        
+        case 8: return .down
+        
+        case 9: return .l1
+        
+        case 10: return .r1
+        
+        case 11: return .l3
+        
+        case 12: return .r3
+        
+        case 13: return .options
+        
+        case 14: return .create
+        
+        case 15: return .touchpad
+        
+        case 16: return .ps
+        
+        case 17: return .l2
+        
+        case 18: return .r2
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EngineButton, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .cross:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .circle:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .square:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .triangle:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .left:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .right:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .up:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .down:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .l1:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .r1:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .l3:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .r3:
+            writeInt(&buf, Int32(12))
+        
+        
+        case .options:
+            writeInt(&buf, Int32(13))
+        
+        
+        case .create:
+            writeInt(&buf, Int32(14))
+        
+        
+        case .touchpad:
+            writeInt(&buf, Int32(15))
+        
+        
+        case .ps:
+            writeInt(&buf, Int32(16))
+        
+        
+        case .l2:
+            writeInt(&buf, Int32(17))
+        
+        
+        case .r2:
+            writeInt(&buf, Int32(18))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineButton_lift(_ buf: RustBuffer) throws -> EngineButton {
+    return try FfiConverterTypeEngineButton.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeEngineButton_lower(_ value: EngineButton) -> RustBuffer {
+    return FfiConverterTypeEngineButton.lower(value)
+}
+
+
+
+/**
+ * The stream codecs a console offers. H.265 looks better than H.264 at the same bitrate;
+ * the engine uses H.264 on a PS4 and falls back to it if a PS5 refuses.
+ */
+
+public enum EngineCodec: Equatable, Hashable {
+    
+    case h264
+    case h265
+    /**
+     * HEVC Main 10 with BT.2020 primaries and the PQ transfer function (HDR10).
+     */
+    case h265Hdr
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EngineCodec: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEngineCodec: FfiConverterRustBuffer {
+    typealias SwiftType = EngineCodec
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EngineCodec {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .h264
+        
+        case 2: return .h265
+        
+        case 3: return .h265Hdr
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EngineCodec, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .h264:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .h265:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .h265Hdr:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEngineCodec_lift(_ buf: RustBuffer) throws -> EngineCodec {
+    return try FfiConverterTypeEngineCodec.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeEngineCodec_lower(_ value: EngineCodec) -> RustBuffer {
+    return FfiConverterTypeEngineCodec.lower(value)
+}
+
 
 
 
@@ -2863,6 +3610,14 @@ public enum EngineFailure: Equatable, Hashable {
     case remotePlayOff
     case connectionLost
     /**
+     * The console asked for its login passcode and nobody entered it in time.
+     */
+    case passcodeNotEntered
+    /**
+     * Over the internet: the console is not, or no longer, linked to the signed-in account.
+     */
+    case notLinked
+    /**
      * Over the internet: no PSN sign-in is kept, or Sony ended it. The person signs in again.
      */
     case signInNeeded
@@ -2910,14 +3665,18 @@ public struct FfiConverterTypeEngineFailure: FfiConverterRustBuffer {
         
         case 5: return .connectionLost
         
-        case 6: return .signInNeeded
+        case 6: return .passcodeNotEntered
         
-        case 7: return .psnUnavailable(detail: try FfiConverterString.read(from: &buf)
+        case 7: return .notLinked
+        
+        case 8: return .signInNeeded
+        
+        case 9: return .psnUnavailable(detail: try FfiConverterString.read(from: &buf)
         )
         
-        case 8: return .noPath
+        case 10: return .noPath
         
-        case 9: return .other(message: try FfiConverterString.read(from: &buf)
+        case 11: return .other(message: try FfiConverterString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -2948,21 +3707,29 @@ public struct FfiConverterTypeEngineFailure: FfiConverterRustBuffer {
             writeInt(&buf, Int32(5))
         
         
-        case .signInNeeded:
+        case .passcodeNotEntered:
             writeInt(&buf, Int32(6))
         
         
-        case let .psnUnavailable(detail):
+        case .notLinked:
             writeInt(&buf, Int32(7))
+        
+        
+        case .signInNeeded:
+            writeInt(&buf, Int32(8))
+        
+        
+        case let .psnUnavailable(detail):
+            writeInt(&buf, Int32(9))
             FfiConverterString.write(detail, into: &buf)
             
         
         case .noPath:
-            writeInt(&buf, Int32(8))
+            writeInt(&buf, Int32(10))
         
         
         case let .other(message):
-            writeInt(&buf, Int32(9))
+            writeInt(&buf, Int32(11))
             FfiConverterString.write(message, into: &buf)
             
         }
@@ -3382,6 +4149,19 @@ enum FfiError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
     )
     case Refused(message: String
     )
+    /**
+     * A picture height that is not one of `picture_heights()`.
+     */
+    case BadHeight(height: UInt32
+    )
+    /**
+     * The passcode handed to `submit_passcode` was not exactly 4 digits.
+     */
+    case BadPasscode
+    /**
+     * `submit_passcode` while the console is not asking (any more), or the session ended.
+     */
+    case PasscodeNotAsked
 
     
 
@@ -3417,6 +4197,11 @@ public struct FfiConverterTypeFfiError: FfiConverterRustBuffer {
         case 2: return .Refused(
             message: try FfiConverterString.read(from: &buf)
             )
+        case 3: return .BadHeight(
+            height: try FfiConverterUInt32.read(from: &buf)
+            )
+        case 4: return .BadPasscode
+        case 5: return .PasscodeNotAsked
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -3438,6 +4223,19 @@ public struct FfiConverterTypeFfiError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(2))
             FfiConverterString.write(message, into: &buf)
             
+        
+        case let .BadHeight(height):
+            writeInt(&buf, Int32(3))
+            FfiConverterUInt32.write(height, into: &buf)
+            
+        
+        case .BadPasscode:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .PasscodeNotAsked:
+            writeInt(&buf, Int32(5))
+        
         }
     }
 }
@@ -4128,6 +4926,54 @@ fileprivate struct FfiConverterOptionTypeConsoleKeys: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeEngineNetCheck: FfiConverterRustBuffer {
+    typealias SwiftType = EngineNetCheck?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeEngineNetCheck.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeEngineNetCheck.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeEngineUpscale: FfiConverterRustBuffer {
+    typealias SwiftType = EngineUpscale?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeEngineUpscale.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeEngineUpscale.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeFoundConsole: FfiConverterRustBuffer {
     typealias SwiftType = FoundConsole?
 
@@ -4144,6 +4990,54 @@ fileprivate struct FfiConverterOptionTypeFoundConsole: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeFoundConsole.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypePanicRecord: FfiConverterRustBuffer {
+    typealias SwiftType = PanicRecord?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypePanicRecord.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypePanicRecord.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypePsnAccount: FfiConverterRustBuffer {
+    typealias SwiftType = PsnAccount?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypePsnAccount.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypePsnAccount.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -4170,6 +5064,56 @@ fileprivate struct FfiConverterOptionTypeEngineFailure: FfiConverterRustBuffer {
         case 1: return try FfiConverterTypeEngineFailure.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceUInt16: FfiConverterRustBuffer {
+    typealias SwiftType = [UInt16]
+
+    public static func write(_ value: [UInt16], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterUInt16.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [UInt16] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [UInt16]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterUInt16.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceUInt32: FfiConverterRustBuffer {
+    typealias SwiftType = [UInt32]
+
+    public static func write(_ value: [UInt32], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterUInt32.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [UInt32] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [UInt32]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterUInt32.read(from: &buf))
+        }
+        return seq
     }
 }
 
@@ -4298,6 +5242,162 @@ fileprivate struct FfiConverterSequenceTypePsnLinkedConsole: FfiConverterRustBuf
     }
 }
 /**
+ * The wire bit for a button: the one place the bit order is written down for the apps.
+ */
+public func buttonBit(button: EngineButton) -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_button_bit(
+        FfiConverterTypeEngineButton_lower(button),uniffiCallStatus
+    )
+})
+}
+/**
+ * Where pairing files live (`$XDG_CONFIG_HOME/rp` or `~/.config/rp`), or `None` when neither
+ * variable names a home. The apps build their keys directory from this, never a literal path.
+ */
+public func configDir() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_config_dir(uniffiCallStatus
+    )
+})
+}
+/**
+ * The connection in one line: the verdict's advice once it has something to say (a grade below
+ * great, a VPN in the way, or a round trip good enough that the advice names fewer ms), else
+ * the live round trip's label.
+ */
+public func connectionStatus(check: EngineNetCheck?, rttMs: Float) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_connection_status(
+        FfiConverterOptionTypeEngineNetCheck.lower(check),
+        FfiConverterFloat.lower(rttMs),uniffiCallStatus
+    )
+})
+}
+/**
+ * The far corner of the console's touchpad grid, `[x, y]`, which normalized touch positions
+ * are scaled to: DualShock 4 on a PS4, DualSense on a PS5.
+ */
+public func consoleTouchpadMax(isPs5: Bool) -> [UInt16]  {
+    return try!  FfiConverterSequenceUInt16.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_console_touchpad_max(
+        FfiConverterBool.lower(isPs5),uniffiCallStatus
+    )
+})
+}
+/**
+ * What to tell the person a failure means, in one place for every app: plain words, with the
+ * console's name and model where they change the instructions. `over_internet` selects the
+ * dropped-connection wording (an internet session cannot pick up where it left off).
+ */
+public func failureText(failure: EngineFailure, consoleName: String, isPs5: Bool, overInternet: Bool) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_failure_text(
+        FfiConverterTypeEngineFailure_lower(failure),
+        FfiConverterString.lower(consoleName),
+        FfiConverterBool.lower(isPs5),
+        FfiConverterBool.lower(overInternet),uniffiCallStatus
+    )
+})
+}
+/**
+ * The list id of a console known only from the PSN account: a digest of its account id (which
+ * stays out of saved settings and logs), never that id itself.
+ */
+public func internetOnlyId(internetId: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_internet_only_id(
+        FfiConverterString.lower(internetId),uniffiCallStatus
+    )
+})
+}
+/**
+ * The round trip in plain words: under 10 ms excellent, under 25 good, otherwise fair.
+ */
+public func linkLabel(rttMs: Float) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_link_label(
+        FfiConverterFloat.lower(rttMs),uniffiCallStatus
+    )
+})
+}
+/**
+ * The list id of a console added by address, until discovery tells its own.
+ */
+public func manualConsoleId(address: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_manual_console_id(
+        FfiConverterString.lower(address),uniffiCallStatus
+    )
+})
+}
+/**
+ * The notice a verdict earns during play, or `None`: a poor grade, or a VPN in the way.
+ * Fewer pixels help with busy or lossy data, not with a slow answer, so only those fixes
+ * suggest the Light picture (unless the stream already asks for it).
+ */
+public func netNotice(check: EngineNetCheck, runningLight: Bool) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_net_notice(
+        FfiConverterTypeEngineNetCheck_lower(check),
+        FfiConverterBool.lower(runningLight),uniffiCallStatus
+    )
+})
+}
+/**
+ * The picture to ask for to cover `target_rows` of screen: the smallest size that covers it
+ * (downscaling looks better than upscaling), capped at 1080 — the most a console streams; a
+ * PS5 Pro refuses 1440p, and asking costs a failed attempt first. HDR (H.265 HDR) is asked
+ * only when the person wants it, the screen can show it, and the console is a PS5, so `codec`
+ * is `H265Hdr` only then (`H265` otherwise; the engine still falls back to H.264 on a PS4).
+ * `sharpest` asks the higher 1080p bitrate.
+ */
+public func pictureFor(targetRows: UInt32, fps: UInt32, wantHdr: Bool, screenHdr: Bool, isPs5: Bool, sharpest: Bool) -> EnginePicture  {
+    return try!  FfiConverterTypeEnginePicture_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_picture_for(
+        FfiConverterUInt32.lower(targetRows),
+        FfiConverterUInt32.lower(fps),
+        FfiConverterBool.lower(wantHdr),
+        FfiConverterBool.lower(screenHdr),
+        FfiConverterBool.lower(isPs5),
+        FfiConverterBool.lower(sharpest),uniffiCallStatus
+    )
+})
+}
+/**
+ * Every stream height the engine accepts, smallest first: the ladder a picture picker offers.
+ */
+public func pictureHeights() -> [UInt32]  {
+    return try!  FfiConverterSequenceUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_picture_heights(uniffiCallStatus
+    )
+})
+}
+/**
+ * Whether two console names are one name: case, accents and the curly apostrophe are ignored,
+ * so the console's "Ann’s PS5" is the "ann's ps5" someone typed.
+ */
+public func sameConsoleName(a: String, b: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_same_console_name(
+        FfiConverterString.lower(a),
+        FfiConverterString.lower(b),uniffiCallStatus
+    )
+})
+}
+/**
  * Picture in Picture on iPad: from now on every stream also hands its frames to the
  * `AVSampleBufferVideoRenderer` at `renderer` (an `AVSampleBufferDisplayLayer`'s
  * `sampleBufferRenderer`, read on the main thread), which the system keeps drawing while the app
@@ -4313,9 +5413,23 @@ public func setPictureInPictureRenderer(renderer: UInt64)  {try! rustCall() {
 }
 }
 /**
+ * What the console actually sends, in one line: "1920 × 1080 · H.265 · HDR".
+ */
+public func videoFormatSummary(width: UInt32, height: UInt32, hevc: Bool, hdr: Bool) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_video_format_summary(
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),
+        FfiConverterBool.lower(hevc),
+        FfiConverterBool.lower(hdr),uniffiCallStatus
+    )
+})
+}
+/**
  * From now on a panic in the engine overwrites `path` with a few `key=value` lines (`at`, Unix
- * seconds; `thread`; `location`; `message`) before the process ends. The app reads the file
- * itself, and the next panic replaces it. A build that unwinds (tests, a debug build) records
+ * seconds; `thread`; `location`; `message`) before the process ends. [`last_panic`] reads it
+ * back, and the next panic replaces it. A build that unwinds (tests, a debug build) records
  * a panic the app survived too. Only the first call counts.
  */
 public func keepPanics(path: String)  {try! rustCall() {
@@ -4324,6 +5438,18 @@ public func keepPanics(path: String)  {try! rustCall() {
         FfiConverterString.lower(path),uniffiCallStatus
     )
 }
+}
+/**
+ * The last panic `keep_panics` recorded, read back from its file, or `None` when no panic was
+ * recorded (or `keep_panics` was never called). The format is Rust's to keep: the app never
+ * parses the file itself.
+ */
+public func lastPanic() -> PanicRecord?  {
+    return try!  FfiConverterOptionTypePanicRecord.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_last_panic(uniffiCallStatus
+    )
+})
 }
 /**
  * SRCH to every console on the LAN (broadcast), or to `target` only, collecting replies for
@@ -4420,7 +5546,8 @@ public func pairConsole(host: String, pin: String, accountId: String, keysDir: S
 })
 }
 /**
- * Pairs with the PS5 `console_id` names (a `PsnLinkedConsole` id) through the signed-in PSN
+ * Pairs with the console `console_id` names (a `PsnLinkedConsole` id, the main PS4 included)
+ * through the signed-in PSN
  * account, without a PIN: a PSN session and a hole punch, then the same registration a PIN
  * pairing does, keyed by the session instead of the PIN. The keys are saved as PIN pairing
  * saves them (`<keys_dir>/<mac>.regist`), so play on the home network reads them unchanged.
@@ -4477,7 +5604,22 @@ public func psnSignIn(redirect: String)throws  -> PsnAccount  {
 })
 }
 /**
- * The PS5s linked to the signed-in account, as PSN lists them.
+ * Who signed in, from the kept sign-in alone (no request): the account to pair with and the
+ * PSN name to show. `None` when no sign-in is kept. The sign-in's one owner is the token
+ * store, so the app keeps no copy of its own.
+ */
+public func psnAccount() -> PsnAccount?  {
+    return try!  FfiConverterOptionTypePsnAccount.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_psn_account(uniffiCallStatus
+    )
+})
+}
+/**
+ * The consoles linked to the signed-in account, as PSN lists them, plus the account's main
+ * PS4 last: PSN lists no PS4s, so it comes from rp-psn's `PsnConsole::main_ps4` under
+ * [`MAIN_PS4_ID`]. Playing it wakes it (rp-psn asks PSN to); it is not checked against a live
+ * PS4 yet.
  */
 public func psnConsoles()throws  -> [PsnLinkedConsole]  {
     return try  FfiConverterSequenceTypePsnLinkedConsole.lift(try rustCallWithError(FfiConverterTypePsnError_lift) {
@@ -4485,6 +5627,16 @@ public func psnConsoles()throws  -> [PsnLinkedConsole]  {
     uniffi_rp_ffi_fn_func_psn_consoles(uniffiCallStatus
     )
 })
+}
+/**
+ * Forgets the kept sign-in in the token store, so play over the internet asks to sign in
+ * again. A token refresh still answering for an earlier call is not saved back (rp-psn).
+ */
+public func psnSignOut()throws   {try rustCallWithError(FfiConverterTypePsnError_lift) {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_psn_sign_out(uniffiCallStatus
+    )
+}
 }
 /**
  * Gives the sign-in a home where there is no Keychain. Call once at app start, before
@@ -4526,10 +5678,52 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
+    if (uniffi_rp_ffi_checksum_func_button_bit() != 44247) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_config_dir() != 24144) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_connection_status() != 26706) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_console_touchpad_max() != 41342) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_failure_text() != 32280) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_internet_only_id() != 4321) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_link_label() != 47343) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_manual_console_id() != 37890) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_net_notice() != 10080) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_picture_for() != 59353) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_picture_heights() != 25166) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_same_console_name() != 17178) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_rp_ffi_checksum_func_set_picture_in_picture_renderer() != 29120) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rp_ffi_checksum_func_keep_panics() != 43851) {
+    if (uniffi_rp_ffi_checksum_func_video_format_summary() != 62765) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_keep_panics() != 1852) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_last_panic() != 35083) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_discover_consoles() != 64248) {
@@ -4553,7 +5747,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_rp_ffi_checksum_func_pair_console() != 31547) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rp_ffi_checksum_func_pair_console_psn() != 60793) {
+    if (uniffi_rp_ffi_checksum_func_pair_console_psn() != 19292) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_psn_login_url() != 31316) {
@@ -4565,7 +5759,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_rp_ffi_checksum_func_psn_sign_in() != 38092) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rp_ffi_checksum_func_psn_consoles() != 11435) {
+    if (uniffi_rp_ffi_checksum_func_psn_account() != 53668) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_psn_consoles() != 5731) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_psn_sign_out() != 56911) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_psn_use_token_store() != 47812) {
@@ -4577,7 +5777,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_rp_ffi_checksum_method_engineevents_on_event() != 10139) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rp_ffi_checksum_method_enginestream_change_picture() != 22140) {
+    if (uniffi_rp_ffi_checksum_method_enginestream_change_picture() != 55766) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_method_enginestream_last_frame_jpeg() != 57582) {
@@ -4616,7 +5816,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_rp_ffi_checksum_method_enginestream_stop() != 43452) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rp_ffi_checksum_method_enginestream_submit_passcode() != 65161) {
+    if (uniffi_rp_ffi_checksum_method_enginestream_submit_passcode() != 19242) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_method_psntokenstore_load() != 26820) {
@@ -4628,10 +5828,31 @@ private let initializationResult: InitializationResult = {
     if (uniffi_rp_ffi_checksum_method_psntokenstore_clear() != 21506) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_rp_ffi_checksum_method_sessionsummary_add_stats() != 43978) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_method_sessionsummary_cause() != 1638) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_method_sessionsummary_is_worth_showing() != 35642) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_method_sessionsummary_line() != 54819) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_method_sessionsummary_measured() != 64132) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_method_sessionsummary_restarted() != 63015) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_rp_ffi_checksum_constructor_enginestream_start() != 52213) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_constructor_enginestream_start_remote() != 14933) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_constructor_sessionsummary_new() != 37034) {
         return InitializationResult.apiChecksumMismatch
     }
 

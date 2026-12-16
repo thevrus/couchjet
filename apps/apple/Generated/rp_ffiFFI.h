@@ -333,7 +333,7 @@ uint64_t uniffi_rp_ffi_fn_constructor_enginestream_start_remote(RustBuffer confi
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_ENGINESTREAM_CHANGE_PICTURE
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_ENGINESTREAM_CHANGE_PICTURE
-void uniffi_rp_ffi_fn_method_enginestream_change_picture(uint64_t ptr, uint32_t height, int8_t high_quality, int8_t hdr, RustCallStatus *_Nonnull out_status
+void uniffi_rp_ffi_fn_method_enginestream_change_picture(uint64_t ptr, RustBuffer picture, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_ENGINESTREAM_LAST_FRAME_JPEG
@@ -431,14 +431,133 @@ void uniffi_rp_ffi_fn_method_psntokenstore_save(uint64_t ptr, RustBuffer blob, R
 void uniffi_rp_ffi_fn_method_psntokenstore_clear(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_CLONE_SESSIONSUMMARY
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_CLONE_SESSIONSUMMARY
+uint64_t uniffi_rp_ffi_fn_clone_sessionsummary(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FREE_SESSIONSUMMARY
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FREE_SESSIONSUMMARY
+void uniffi_rp_ffi_fn_free_sessionsummary(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_CONSTRUCTOR_SESSIONSUMMARY_NEW
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_CONSTRUCTOR_SESSIONSUMMARY_NEW
+uint64_t uniffi_rp_ffi_fn_constructor_sessionsummary_new(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_SESSIONSUMMARY_ADD_STATS
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_SESSIONSUMMARY_ADD_STATS
+void uniffi_rp_ffi_fn_method_sessionsummary_add_stats(uint64_t ptr, RustBuffer stats, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_SESSIONSUMMARY_CAUSE
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_SESSIONSUMMARY_CAUSE
+RustBuffer uniffi_rp_ffi_fn_method_sessionsummary_cause(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_SESSIONSUMMARY_IS_WORTH_SHOWING
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_SESSIONSUMMARY_IS_WORTH_SHOWING
+int8_t uniffi_rp_ffi_fn_method_sessionsummary_is_worth_showing(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_SESSIONSUMMARY_LINE
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_SESSIONSUMMARY_LINE
+RustBuffer uniffi_rp_ffi_fn_method_sessionsummary_line(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_SESSIONSUMMARY_MEASURED
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_SESSIONSUMMARY_MEASURED
+void uniffi_rp_ffi_fn_method_sessionsummary_measured(uint64_t ptr, RustBuffer check, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_SESSIONSUMMARY_RESTARTED
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_METHOD_SESSIONSUMMARY_RESTARTED
+void uniffi_rp_ffi_fn_method_sessionsummary_restarted(uint64_t ptr, int8_t link_dropped, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_BUTTON_BIT
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_BUTTON_BIT
+uint32_t uniffi_rp_ffi_fn_func_button_bit(RustBuffer button, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_CONFIG_DIR
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_CONFIG_DIR
+RustBuffer uniffi_rp_ffi_fn_func_config_dir(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_CONNECTION_STATUS
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_CONNECTION_STATUS
+RustBuffer uniffi_rp_ffi_fn_func_connection_status(RustBuffer check, float rtt_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_CONSOLE_TOUCHPAD_MAX
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_CONSOLE_TOUCHPAD_MAX
+RustBuffer uniffi_rp_ffi_fn_func_console_touchpad_max(int8_t is_ps5, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_FAILURE_TEXT
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_FAILURE_TEXT
+RustBuffer uniffi_rp_ffi_fn_func_failure_text(RustBuffer failure, RustBuffer console_name, int8_t is_ps5, int8_t over_internet, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_INTERNET_ONLY_ID
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_INTERNET_ONLY_ID
+RustBuffer uniffi_rp_ffi_fn_func_internet_only_id(RustBuffer internet_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_LINK_LABEL
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_LINK_LABEL
+RustBuffer uniffi_rp_ffi_fn_func_link_label(float rtt_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_MANUAL_CONSOLE_ID
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_MANUAL_CONSOLE_ID
+RustBuffer uniffi_rp_ffi_fn_func_manual_console_id(RustBuffer address, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_NET_NOTICE
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_NET_NOTICE
+RustBuffer uniffi_rp_ffi_fn_func_net_notice(RustBuffer check, int8_t running_light, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PICTURE_FOR
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PICTURE_FOR
+RustBuffer uniffi_rp_ffi_fn_func_picture_for(uint32_t target_rows, uint32_t fps, int8_t want_hdr, int8_t screen_hdr, int8_t is_ps5, int8_t sharpest, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PICTURE_HEIGHTS
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PICTURE_HEIGHTS
+RustBuffer uniffi_rp_ffi_fn_func_picture_heights(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_SAME_CONSOLE_NAME
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_SAME_CONSOLE_NAME
+int8_t uniffi_rp_ffi_fn_func_same_console_name(RustBuffer a, RustBuffer b, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_SET_PICTURE_IN_PICTURE_RENDERER
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_SET_PICTURE_IN_PICTURE_RENDERER
 void uniffi_rp_ffi_fn_func_set_picture_in_picture_renderer(uint64_t renderer, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_VIDEO_FORMAT_SUMMARY
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_VIDEO_FORMAT_SUMMARY
+RustBuffer uniffi_rp_ffi_fn_func_video_format_summary(uint32_t width, uint32_t height, int8_t hevc, int8_t hdr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_KEEP_PANICS
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_KEEP_PANICS
 void uniffi_rp_ffi_fn_func_keep_panics(RustBuffer path, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_LAST_PANIC
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_LAST_PANIC
+RustBuffer uniffi_rp_ffi_fn_func_last_panic(RustCallStatus *_Nonnull out_status
+    
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_DISCOVER_CONSOLES
@@ -499,9 +618,21 @@ RustBuffer uniffi_rp_ffi_fn_func_psn_redirect_url(RustCallStatus *_Nonnull out_s
 RustBuffer uniffi_rp_ffi_fn_func_psn_sign_in(RustBuffer redirect, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PSN_ACCOUNT
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PSN_ACCOUNT
+RustBuffer uniffi_rp_ffi_fn_func_psn_account(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PSN_CONSOLES
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PSN_CONSOLES
 RustBuffer uniffi_rp_ffi_fn_func_psn_consoles(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PSN_SIGN_OUT
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_PSN_SIGN_OUT
+void uniffi_rp_ffi_fn_func_psn_sign_out(RustCallStatus *_Nonnull out_status
     
 );
 #endif
@@ -775,15 +906,99 @@ void ffi_rp_ffi_rust_future_free_void(uint64_t handle
 void ffi_rp_ffi_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_BUTTON_BIT
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_BUTTON_BIT
+uint16_t uniffi_rp_ffi_checksum_func_button_bit(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_CONFIG_DIR
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_CONFIG_DIR
+uint16_t uniffi_rp_ffi_checksum_func_config_dir(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_CONNECTION_STATUS
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_CONNECTION_STATUS
+uint16_t uniffi_rp_ffi_checksum_func_connection_status(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_CONSOLE_TOUCHPAD_MAX
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_CONSOLE_TOUCHPAD_MAX
+uint16_t uniffi_rp_ffi_checksum_func_console_touchpad_max(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_FAILURE_TEXT
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_FAILURE_TEXT
+uint16_t uniffi_rp_ffi_checksum_func_failure_text(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_INTERNET_ONLY_ID
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_INTERNET_ONLY_ID
+uint16_t uniffi_rp_ffi_checksum_func_internet_only_id(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_LINK_LABEL
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_LINK_LABEL
+uint16_t uniffi_rp_ffi_checksum_func_link_label(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_MANUAL_CONSOLE_ID
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_MANUAL_CONSOLE_ID
+uint16_t uniffi_rp_ffi_checksum_func_manual_console_id(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_NET_NOTICE
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_NET_NOTICE
+uint16_t uniffi_rp_ffi_checksum_func_net_notice(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PICTURE_FOR
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PICTURE_FOR
+uint16_t uniffi_rp_ffi_checksum_func_picture_for(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PICTURE_HEIGHTS
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PICTURE_HEIGHTS
+uint16_t uniffi_rp_ffi_checksum_func_picture_heights(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_SAME_CONSOLE_NAME
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_SAME_CONSOLE_NAME
+uint16_t uniffi_rp_ffi_checksum_func_same_console_name(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_SET_PICTURE_IN_PICTURE_RENDERER
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_SET_PICTURE_IN_PICTURE_RENDERER
 uint16_t uniffi_rp_ffi_checksum_func_set_picture_in_picture_renderer(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_VIDEO_FORMAT_SUMMARY
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_VIDEO_FORMAT_SUMMARY
+uint16_t uniffi_rp_ffi_checksum_func_video_format_summary(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_KEEP_PANICS
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_KEEP_PANICS
 uint16_t uniffi_rp_ffi_checksum_func_keep_panics(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_LAST_PANIC
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_LAST_PANIC
+uint16_t uniffi_rp_ffi_checksum_func_last_panic(void
     
 );
 #endif
@@ -853,9 +1068,21 @@ uint16_t uniffi_rp_ffi_checksum_func_psn_sign_in(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PSN_ACCOUNT
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PSN_ACCOUNT
+uint16_t uniffi_rp_ffi_checksum_func_psn_account(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PSN_CONSOLES
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PSN_CONSOLES
 uint16_t uniffi_rp_ffi_checksum_func_psn_consoles(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PSN_SIGN_OUT
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_PSN_SIGN_OUT
+uint16_t uniffi_rp_ffi_checksum_func_psn_sign_out(void
     
 );
 #endif
@@ -979,6 +1206,42 @@ uint16_t uniffi_rp_ffi_checksum_method_psntokenstore_clear(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_SESSIONSUMMARY_ADD_STATS
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_SESSIONSUMMARY_ADD_STATS
+uint16_t uniffi_rp_ffi_checksum_method_sessionsummary_add_stats(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_SESSIONSUMMARY_CAUSE
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_SESSIONSUMMARY_CAUSE
+uint16_t uniffi_rp_ffi_checksum_method_sessionsummary_cause(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_SESSIONSUMMARY_IS_WORTH_SHOWING
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_SESSIONSUMMARY_IS_WORTH_SHOWING
+uint16_t uniffi_rp_ffi_checksum_method_sessionsummary_is_worth_showing(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_SESSIONSUMMARY_LINE
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_SESSIONSUMMARY_LINE
+uint16_t uniffi_rp_ffi_checksum_method_sessionsummary_line(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_SESSIONSUMMARY_MEASURED
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_SESSIONSUMMARY_MEASURED
+uint16_t uniffi_rp_ffi_checksum_method_sessionsummary_measured(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_SESSIONSUMMARY_RESTARTED
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_METHOD_SESSIONSUMMARY_RESTARTED
+uint16_t uniffi_rp_ffi_checksum_method_sessionsummary_restarted(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_CONSTRUCTOR_ENGINESTREAM_START
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_CONSTRUCTOR_ENGINESTREAM_START
 uint16_t uniffi_rp_ffi_checksum_constructor_enginestream_start(void
@@ -988,6 +1251,12 @@ uint16_t uniffi_rp_ffi_checksum_constructor_enginestream_start(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_CONSTRUCTOR_ENGINESTREAM_START_REMOTE
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_CONSTRUCTOR_ENGINESTREAM_START_REMOTE
 uint16_t uniffi_rp_ffi_checksum_constructor_enginestream_start_remote(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_CONSTRUCTOR_SESSIONSUMMARY_NEW
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_CONSTRUCTOR_SESSIONSUMMARY_NEW
+uint16_t uniffi_rp_ffi_checksum_constructor_sessionsummary_new(void
     
 );
 #endif

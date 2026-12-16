@@ -315,6 +315,35 @@ struct NetCheck: Sendable, Equatable {
     var fix: Fix
     /// One plain sentence from the engine, shown as is ("Great: wired, 2 ms").
     var advice: String
+
+    /// The verdict as the engine reports it, for `SessionSummary.measured` (which reads only
+    /// the grade, the fix and the advice).
+    var engineNetCheck: EngineNetCheck {
+        let grade: EngineGrade = switch grade { case .great: .great; case .ok: .ok; case .poor: .poor }
+        let fix: EngineFix = switch fix {
+        case .nothing: .none
+        case .wifiBusy: .wifiBusy
+        case .droppingData: .droppingData
+        case .uneven: .uneven
+        case .slowOnWifi: .slowOnWifi
+        case .slowNetwork: .slowNetwork
+        case .useCable: .useCable
+        case .turnOffVpn: .turnOffVpn
+        }
+        return EngineNetCheck(grade: grade, fix: fix, advice: advice, rttMs: nil, mtu: 0, lossPct: 0, jitterMs: 0)
+    }
+}
+
+extension StreamStats {
+    /// The stats as the engine reports them, for `SessionSummary.addStats`.
+    var engineStats: EngineStats {
+        EngineStats(
+            rttMs: Float(rttMs), fpsNet: Float(fpsNet), fpsPresented: Float(fps), fpsGenerated: Float(fpsGenerated),
+            mbps: Float(mbps), lossPct: Float(lossPct), framesDropped: framesDropped,
+            assemblyMs: Float(receiveMs), decodeMs: Float(decodeMs), glassMs: Float(displayMs),
+            framegenBehind: framegenBehind, framesLostNetwork: framesLostNetwork,
+            framesLate: framesLate, framesDroppedDisplay: framesDroppedDisplay, upscale: nil)
+    }
 }
 
 /// The Picture setting. `nil` resolution means fit the screen.
@@ -369,6 +398,14 @@ struct StreamOptions: Sendable, Equatable {
     /// Play Over the Internet: through PlayStation Network even when the console is on this
     /// network. It still stays on this network if the console answers there (`PlayRoute`).
     var overInternet = false
+
+    /// The picture as the engine takes it. `hdr` already has the screen and console gates
+    /// applied where the options were built.
+    var enginePicture: EnginePicture {
+        EnginePicture(
+            height: UInt32(resolution), fps: UInt32(fps), codec: hdr ? .h265Hdr : .h265,
+            highQuality: highQuality, bitrateKbps: bitrateKbps)
+    }
 }
 
 /// DualSense adaptive-trigger effect sent by the game. Positions and strengths are 0...1.
