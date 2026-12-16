@@ -36,8 +36,9 @@ struct LANEngine: RemotePlayEngine {
     }
 
     #if os(iOS)
-    /// This device's private IPv4 networks (Wi-Fi, Ethernet), as CIDR, at most a /22 each
-    /// (`sweepConsoles` refuses wider). Cellular and loopback are left out.
+    /// This device's private IPv4 networks (Wi-Fi, Ethernet), sweepable: the engine clamps
+    /// each to the widest a sweep accepts and keeps as many as a sweep may cover. Cellular
+    /// and loopback are left out.
     static func localSubnets() -> [String] {
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0, let first = head else { return [] }
@@ -52,13 +53,9 @@ struct LANEngine: RemotePlayEngine {
             let mask = m.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
             // Link-local (169.254/16) has no console to find.
             guard ip >> 16 != 0xA9FE else { continue }
-            let prefix = max(mask.nonzeroBitCount, 22)
-            let net = ip & (prefix == 0 ? 0 : UInt32.max << (32 - prefix))
-            let cidr = "\(net >> 24).\((net >> 16) & 255).\((net >> 8) & 255).\(net & 255)/\(prefix)"
-            if !out.contains(cidr) { out.append(cidr) }
+            out.append("\(ip >> 24).\((ip >> 16) & 255).\((ip >> 8) & 255).\(ip & 255)/\(mask.nonzeroBitCount)")
         }
-        // Four /22s is the sweep's limit.
-        return Array(out.prefix(4))
+        return clampSweepSubnets(subnets: out)
     }
     #endif
 

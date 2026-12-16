@@ -565,6 +565,11 @@ RustBuffer uniffi_rp_ffi_fn_func_last_panic(RustCallStatus *_Nonnull out_status
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_CLAMP_SWEEP_SUBNETS
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_CLAMP_SWEEP_SUBNETS
+RustBuffer uniffi_rp_ffi_fn_func_clamp_sweep_subnets(RustBuffer subnets, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_DISCOVER_CONSOLES
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_DISCOVER_CONSOLES
 RustBuffer uniffi_rp_ffi_fn_func_discover_consoles(RustBuffer target, uint32_t timeout_ms, RustCallStatus *_Nonnull out_status
@@ -1010,6 +1015,12 @@ uint16_t uniffi_rp_ffi_checksum_func_keep_panics(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_LAST_PANIC
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_LAST_PANIC
 uint16_t uniffi_rp_ffi_checksum_func_last_panic(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_CLAMP_SWEEP_SUBNETS
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_CLAMP_SWEEP_SUBNETS
+uint16_t uniffi_rp_ffi_checksum_func_clamp_sweep_subnets(void
     
 );
 #endif

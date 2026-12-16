@@ -5464,6 +5464,21 @@ public func lastPanic() -> PanicRecord?  {
 })
 }
 /**
+ * The sweepable form of the device's own networks: each entry parsed, its prefix clamped to
+ * at most `/22` wide (`Subnet::MIN_PREFIX`, the widest `sweep_consoles` accepts) with host
+ * bits cleared, duplicates dropped, and only as many kept as a sweep may cover
+ * (`rp_net::discovery::MAX_SWEEP_HOSTS` addresses in all). Unreadable entries drop out. The
+ * app enumerates its interfaces; the limits are the engine's.
+ */
+public func clampSweepSubnets(subnets: [String]) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_clamp_sweep_subnets(
+        FfiConverterSequenceString.lower(subnets),uniffiCallStatus
+    )
+})
+}
+/**
  * SRCH to every console on the LAN (broadcast), or to `target` only, collecting replies for
  * the whole `timeout_ms`. Each console appears once, with its latest reply.
  */
@@ -5739,6 +5754,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_last_panic() != 35083) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_clamp_sweep_subnets() != 1819) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_discover_consoles() != 64248) {

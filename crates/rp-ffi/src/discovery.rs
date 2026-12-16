@@ -44,6 +44,31 @@ pub fn probe_console(address: String, timeout_ms: u32) -> Result<Option<FoundCon
     Ok(host.as_ref().map(found))
 }
 
+/// The sweepable form of the device's own networks: each entry parsed, its prefix clamped to
+/// at most `/22` wide (`Subnet::MIN_PREFIX`, the widest `sweep_consoles` accepts) with host
+/// bits cleared, duplicates dropped, and only as many kept as a sweep may cover
+/// (`rp_net::discovery::MAX_SWEEP_HOSTS` addresses in all). Unreadable entries drop out. The
+/// app enumerates its interfaces; the limits are the engine's.
+#[uniffi::export]
+pub fn clamp_sweep_subnets(subnets: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut hosts = 0usize;
+    for s in &subnets {
+        let Some(subnet) = discovery::Subnet::parse_clamped(s) else { continue };
+        let text = subnet.to_string();
+        if out.contains(&text) {
+            continue;
+        }
+        let n = subnet.hosts().count();
+        if hosts + n > rp_net::discovery::MAX_SWEEP_HOSTS {
+            continue;
+        }
+        hosts += n;
+        out.push(text);
+    }
+    out
+}
+
 /// SRCH to every host of each `subnets` entry (CIDR, `/22` to `/32`), one address at a time,
 /// collecting replies for the whole `timeout_ms`. For where broadcast can't go: iOS sends no
 /// broadcast without Apple's multicast entitlement, but unicast needs only Local Network access.
@@ -103,6 +128,24 @@ mod tests {
                 running_app: Some("Astro Bot".into()),
             }
         );
+    }
+
+    #[test]
+    fn sweep_subnets_clamp_dedupe_and_fit() {
+        // A /16 clamps to the /22 holding this device; host bits clear; junk and repeats drop.
+        assert_eq!(
+            clamp_sweep_subnets(vec![
+                "192.168.1.20/16".into(),
+                "192.168.1.21/24".into(),
+                "192.168.1.20/22".into(),
+                "junk".into(),
+                "10.0.0.1".into(),
+            ]),
+            ["192.168.0.0/22", "192.168.1.0/24", "10.0.0.1/32"]
+        );
+        // Five /22s are more than a sweep may cover (rp-net's 4096): the fifth drops.
+        let five: Vec<String> = (0..5).map(|i| format!("10.{i}.0.0/22")).collect();
+        assert_eq!(clamp_sweep_subnets(five).len(), 4);
     }
 
     #[test]

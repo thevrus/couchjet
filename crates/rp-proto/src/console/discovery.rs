@@ -142,15 +142,34 @@ impl Subnet {
     /// Parses `a.b.c.d/n`. Host bits are cleared, so `192.168.1.7/24` is `192.168.1.0/24`.
     /// A bare address is a /32.
     pub fn parse(s: &str) -> Option<Subnet> {
+        let (ip, prefix) = Self::split(s)?;
+        if prefix < Self::MIN_PREFIX {
+            return None;
+        }
+        Some(Self::masked(ip, prefix))
+    }
+
+    /// Parses like [`Subnet::parse`] (host bits cleared, a bare address is a /32) but clamps a
+    /// too-wide range to [`Subnet::MIN_PREFIX`] instead of refusing it: the network a device is
+    /// on may be wider than a sweep may be, and the part that matters is the device's own part.
+    pub fn parse_clamped(s: &str) -> Option<Subnet> {
+        let (ip, prefix) = Self::split(s)?;
+        Some(Self::masked(ip, prefix.max(Self::MIN_PREFIX)))
+    }
+
+    fn split(s: &str) -> Option<(Ipv4Addr, u8)> {
         let (ip, prefix) = match s.trim().split_once('/') {
             Some((ip, p)) => (ip, p.parse().ok()?),
             None => (s.trim(), 32),
         };
-        let ip: Ipv4Addr = ip.parse().ok()?;
-        if !(Self::MIN_PREFIX..=32).contains(&prefix) {
+        if prefix > 32 {
             return None;
         }
-        Some(Subnet { net: Ipv4Addr::from(u32::from(ip) & Self::mask(prefix)), prefix })
+        Some((ip.parse().ok()?, prefix))
+    }
+
+    fn masked(ip: Ipv4Addr, prefix: u8) -> Subnet {
+        Subnet { net: Ipv4Addr::from(u32::from(ip) & Self::mask(prefix)), prefix }
     }
 
     fn mask(prefix: u8) -> u32 {
