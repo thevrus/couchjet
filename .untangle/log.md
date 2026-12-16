@@ -72,3 +72,9 @@ Each root fix below solves the per-area fixes nested beneath it.
   Behaviour/log: ctrl log lines unified "[ms] ctrl ..."; login no longer logs heartbeats; rp-ctrl sends queued cmds before its 20 ms read.
   Carried to W2b: R5 hand Fail->SessionError in reach::psn::one_attempt_end, session() find-error mapping, register_remote; R6 Tuning::width + height>1080 in stream(); R9 ConsoleCell fold into Lifecycle; probe.rs PSN_FIRST_ANSWER_CAP/run_on -> reach/psn.rs.
   Merged tree: 903/0/12, clippy clean, deslop ok.
+- W2b merged (R5 Fail::end, R6 Height table + PasscodeError, R7 MediaKnobs + rp_media::overrides). Bugs fixed: FFI start refused 2160/360 while change_picture took 2160 and CLI took any height (4 height sets -> Height::ALL); bitrate preset and step-down ladder had to agree by hand; width override only applied to first attempt; CLI deadline bypassed rp-core default.
+  Behaviour: `rp play --width` removed (unused anywhere; width = height*16/9); --height limited to 360/540/720/1080/1440/2160; RP_MEDIA_FRAMEGEN/UPSCALE=off now honoured on Apple (matches the doc comment in apple/present.rs); every RP_MEDIA_* has a debug.rp.* on Android; NoVideo text "no video from the console"; Passcode text = the policy one.
+  Kept: rp-cli --bitrate default 30 Mbps (not per-height) to keep behaviour.
+  Carried to W3 (ffi/apps): export Height/picture_for; typed PasscodeError/BadHeight over FFI; EngineConfig codec instead of hdr bool; Overrides into sinks as config; Apple CALayer flags + Android JNI statics -> typed setter.
+  Carried to cleanup: SECOND_US x3 (engine.rs, stream/mod.rs, stream/loss_watch.rs); stream no_video_us two meanings.
+  Merged tree 911/0/12, clippy clean, deslop ok.
