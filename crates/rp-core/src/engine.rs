@@ -24,7 +24,7 @@ use rp_audio::{AudioSink, AudioStats, HapticsOut};
 use rp_media::{SinkStats, VideoSink};
 use rp_proto::controller::StateVersion;
 use rp_proto::ctrl::{self, Ctrl, CtrlConfig, CtrlEvent};
-use rp_proto::discovery::{self, Console, Host, HostState};
+use rp_proto::discovery::{Console, Host, HostState};
 use rp_proto::ecdh::Ecdh;
 #[cfg(test)]
 use rp_proto::gkcrypt::GkCrypt;
@@ -488,7 +488,7 @@ fn session(cx: &mut Ctx<'_>) -> Result<(), SessionError> {
                     return Ok(());
                 }
                 // Put to rest (from the console itself, or it slept while we waited): an ending, not a drop.
-                if discovery::probe(cfg.host, Duration::from_secs(1)).ok().flatten().is_some_and(|h| h.state == HostState::Standby) {
+                if rp_net::discovery::probe(cfg.host, Duration::from_secs(1)).ok().flatten().is_some_and(|h| h.state == HostState::Standby) {
                     log!(cx.v, "console went to rest");
                     return Ok(());
                 }
@@ -517,7 +517,7 @@ fn wake_credential(regist_key: &[u8; 16]) -> Option<u64> {
 
 /// Waits the whole `timeout` even after the console answers: the wake loop is paced by it.
 fn find(ip: IpAddr, timeout: Duration) -> Option<Host> {
-    discovery::discover(Some(ip), timeout).ok()?.into_iter().find(|h| h.addr == ip)
+    rp_net::discovery::discover(Some(ip), timeout).ok()?.into_iter().find(|h| h.addr == ip)
 }
 
 /// [`find`], never spinning: a pass that comes back empty at once (a bind or receive error)
@@ -544,7 +544,7 @@ fn reach(cx: &Ctx<'_>) -> Result<Host, Fail> {
         if stop() {
             return Err(Fail::Stopped);
         }
-        host = discovery::probe(ip, Duration::from_secs(1)).ok().flatten();
+        host = rp_net::discovery::probe(ip, Duration::from_secs(1)).ok().flatten();
         if host.is_some() {
             break;
         }
@@ -567,7 +567,7 @@ fn reach(cx: &Ctx<'_>) -> Result<Host, Fail> {
                 if Instant::now() >= next_wake {
                     // Its kind is unknown until it answers, and a wake-up is not answered.
                     for console in [Console::Ps5, Console::Ps4] {
-                        let _ = discovery::wakeup(ip, console, cred);
+                        let _ = rp_net::discovery::wakeup(ip, console, cred);
                     }
                     next_wake += WAKE_RESEND;
                 }
@@ -596,7 +596,7 @@ fn reach(cx: &Ctx<'_>) -> Result<Host, Fail> {
                 return Err(Fail::Stopped);
             }
             if Instant::now() >= next_wake {
-                discovery::wakeup(ip, host.console(), cred).map_err(|_| SessionError::CannotWake)?;
+                rp_net::discovery::wakeup(ip, host.console(), cred).map_err(|_| SessionError::CannotWake)?;
                 next_wake += WAKE_RESEND;
             }
             if let Some(h) = find_paced(cx, ip)?

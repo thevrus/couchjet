@@ -1,4 +1,4 @@
-//! Socket-level network tuning for the stream.
+//! Socket-level network tuning for the stream, and the LAN discovery loops ([`discovery`]).
 //!
 //! Marks packets this Mac sends (controller input, feedback, congestion
 //! reports) as interactive video so Wi-Fi and DSCP-aware routers queue them
@@ -8,6 +8,8 @@
 //! - IP: DSCP AF41 (RFC 8325 maps it to WMM AC_VI).
 //! - Apple platforms: also `SO_NET_SERVICE_TYPE = NET_SERVICE_TYPE_VI`, which
 //!   is what selects the Wi-Fi access category there (`<sys/socket.h>`).
+
+pub mod discovery;
 
 use std::io;
 use std::net::{IpAddr, UdpSocket};

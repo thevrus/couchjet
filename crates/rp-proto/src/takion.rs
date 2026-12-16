@@ -37,6 +37,21 @@ pub const CHUNK_TYPE_DATA_ACK: u8 = 3;
 pub const CHUNK_TYPE_COOKIE: u8 = 0xa;
 pub const CHUNK_TYPE_COOKIE_ACK: u8 = 0xb;
 
+/// Chunk flags of every DATA message the client sends.
+pub const CHUNK_FLAGS_DATA: u8 = 1;
+
+/// DATA channels.
+pub mod channel {
+    /// Session control: protocol request, BIG, heartbeat, DISCONNECT, controller connection.
+    pub const CONTROL: u16 = 1;
+    /// Picture feedback: IDR requests and corrupt-frame reports.
+    pub const VIDEO_FEEDBACK: u16 = 2;
+    /// Senkusha (latency and MTU probe) commands.
+    pub const SENKUSHA: u16 = 8;
+    /// The STREAMINFO acknowledgement.
+    pub const STREAM_INFO_ACK: u16 = 9;
+}
+
 pub const MESSAGE_HEADER_SIZE: usize = 0x10;
 pub const COOKIE_SIZE: usize = 0x20;
 pub const A_RWND: u32 = 0x19000;

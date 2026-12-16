@@ -31,7 +31,7 @@ pub enum DiscoveryError {
 #[uniffi::export]
 pub fn discover_consoles(target: Option<String>, timeout_ms: u32) -> Result<Vec<FoundConsole>, DiscoveryError> {
     let target = target.map(|t| ip(&t)).transpose()?;
-    let hosts = discovery::discover(target, timeout(timeout_ms)).map_err(network)?;
+    let hosts = rp_net::discovery::discover(target, timeout(timeout_ms)).map_err(network)?;
     Ok(hosts.iter().map(found).collect())
 }
 
@@ -39,7 +39,7 @@ pub fn discover_consoles(target: Option<String>, timeout_ms: u32) -> Result<Vec<
 /// stays silent for `timeout_ms`. Callers time it to measure the round trip.
 #[uniffi::export]
 pub fn probe_console(address: String, timeout_ms: u32) -> Result<Option<FoundConsole>, DiscoveryError> {
-    let host = discovery::probe(ip(&address)?, timeout(timeout_ms)).map_err(network)?;
+    let host = rp_net::discovery::probe(ip(&address)?, timeout(timeout_ms)).map_err(network)?;
     Ok(host.as_ref().map(found))
 }
 
@@ -52,7 +52,7 @@ pub fn sweep_consoles(subnets: Vec<String>, timeout_ms: u32) -> Result<Vec<Found
         .iter()
         .map(|s| discovery::Subnet::parse(s).ok_or_else(|| DiscoveryError::NotAnAddress { address: s.clone() }))
         .collect::<Result<Vec<_>, _>>()?;
-    let hosts = discovery::discover_sweep(&parsed, timeout(timeout_ms)).map_err(network)?;
+    let hosts = rp_net::discovery::discover_sweep(&parsed, timeout(timeout_ms)).map_err(network)?;
     Ok(hosts.iter().map(found).collect())
 }
 

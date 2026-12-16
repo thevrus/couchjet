@@ -9,7 +9,7 @@ use crate::{passcode_prompt, stream_cmd};
 use rp_core::{RegistFile, Session, SessionConfig, SessionError, SessionEvent, Tuning};
 use rp_media::LastFrame;
 use rp_proto::controller::ControllerState;
-use rp_proto::discovery::{self, HostState};
+use rp_proto::discovery::HostState;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -84,7 +84,7 @@ pub fn open(ip: IpAddr, regist_path: &str) -> Result<Headless, Fail> {
     let regist = RegistFile::load(regist_path.as_ref())?;
     interrupt::install();
     // A session would wake a sleeping console, and a silent one.
-    let host = discovery::probe(ip, Duration::from_secs(3)).ok().flatten();
+    let host = rp_net::discovery::probe(ip, Duration::from_secs(3)).ok().flatten();
     let app = match &host {
         None => return Err(Fail::not_found(SILENT)),
         Some(h) if h.state == HostState::Standby => return Err(Fail::not_found(ASLEEP)),

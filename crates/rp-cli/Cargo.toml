@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 rp-proto = { path = "../rp-proto" }
+rp-net = { path = "../rp-net" }
 rp-core = { path = "../rp-core" }
 rp-media = { path = "../rp-media" }
 rp-psn = { version = "0.1.0", path = "../rp-psn" }

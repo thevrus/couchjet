@@ -1,7 +1,7 @@
 //! Pairing (registration) with a console: discovery, UDP search, TCP regist.
 //! Blocking; call it off the UI thread. Moved from `rp regist` in rp-cli.
 
-use rp_proto::discovery::{self, Console};
+use rp_proto::discovery::Console;
 use rp_proto::regist::{self, PsnId, RegistError, Request, ResponseStatus};
 use rp_proto::target::Target;
 use std::fmt;
@@ -84,7 +84,7 @@ pub fn pair(host: IpAddr, pin: u32, psn_account_id_b64: &str) -> Result<Pairing,
     let account_id = regist::parse_psn_account_id(psn_account_id_b64)?;
 
     // The target (PS4 firmware generation / PS5) comes from the discovery reply.
-    let h = discovery::probe(host, Duration::from_secs(2))
+    let h = rp_net::discovery::probe(host, Duration::from_secs(2))
         .map_err(|e| io_err("discovery", e))?
         .ok_or(PairError::Unreachable)?;
     let target = Target::from_system_version(h.system_version.as_deref().unwrap_or(""), h.console() == Console::Ps5);

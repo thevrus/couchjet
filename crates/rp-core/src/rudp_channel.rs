@@ -26,6 +26,8 @@ pub struct RudpChannel {
     /// When the last heartbeat reply went out; None until the first one is written.
     heartbeat_at: Option<Instant>,
     heartbeat_every: Duration,
+    /// Zero of the µs clock the link runs on.
+    epoch: Instant,
 }
 
 fn too_long(_: rudp::FrameTooLong) -> io::Error {
@@ -33,6 +35,10 @@ fn too_long(_: rudp::FrameTooLong) -> io::Error {
 }
 
 impl RudpChannel {
+    fn now_us(&self) -> u64 {
+        self.epoch.elapsed().as_micros() as u64
+    }
+
     /// `sock` must be connected to the console (the hole punch does that). The two numbers
     /// are random.
     pub fn new(sock: UdpSocket, random_counter: u32, random_tag: u32) -> RudpChannel {
@@ -43,6 +49,7 @@ impl RudpChannel {
             finished: false,
             heartbeat_at: None,
             heartbeat_every: ctrl::REMOTE_HEARTBEAT_INTERVAL,
+            epoch: Instant::now(),
         }
     }
 
@@ -112,7 +119,7 @@ impl RudpChannel {
     /// Tells the console to move to the stream connection; `nonce` is 16 random bytes. The
     /// console confirms with control message 0x34.
     pub fn switch_to_stream(&mut self, nonce: [u8; 16]) -> io::Result<()> {
-        let packet = self.link.switch_to_stream(nonce, Instant::now());
+        let packet = self.link.switch_to_stream(nonce, self.now_us());
         self.sock.send(&packet).map(drop)
     }
 
@@ -137,13 +144,13 @@ impl RudpChannel {
         }
         let now = Instant::now();
         let [hi, lo] = msg::HEARTBEAT_REP.to_be_bytes();
-        let packet = self.link.ctrl(&[0, 0, 0, 0, hi, lo, 0, 0], now).map_err(too_long)?;
+        let packet = self.link.ctrl(&[0, 0, 0, 0, hi, lo, 0, 0], self.now_us()).map_err(too_long)?;
         self.heartbeat_at = Some(now);
         self.sock.send(&packet).map(drop)
     }
 
     fn resend(&mut self) -> io::Result<()> {
-        for packet in self.link.resend(Instant::now()) {
+        for packet in self.link.resend(self.now_us()) {
             self.sock.send(&packet)?;
         }
         Ok(())
@@ -198,7 +205,7 @@ impl Write for RudpChannel {
             if message[4..6] == msg::HEARTBEAT_REP.to_be_bytes() {
                 self.heartbeat_at = Some(Instant::now());
             }
-            let packet = self.link.ctrl(message, Instant::now()).map_err(too_long)?;
+            let packet = self.link.ctrl(message, self.now_us()).map_err(too_long)?;
             self.sock.send(&packet)?;
         }
         Ok(messages.len())

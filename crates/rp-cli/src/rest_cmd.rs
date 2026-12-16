@@ -7,7 +7,7 @@
 use crate::{passcode_prompt, stream_cmd};
 use rp_core::{RegistFile, Session, SessionConfig, SessionError, SessionEvent, Tuning};
 use rp_media::{SinkStats, VideoFormat, VideoSink};
-use rp_proto::discovery::{self, HostState};
+use rp_proto::discovery::HostState;
 use std::net::IpAddr;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -42,7 +42,7 @@ impl VideoSink for NullSink {
 pub fn run(ip: &str, regist_path: &str) -> Result<(), String> {
     let ip: IpAddr = ip.parse().map_err(|e| format!("bad ip: {e}"))?;
     let regist = RegistFile::load(regist_path.as_ref())?;
-    let state = |timeout| discovery::probe(ip, timeout).ok().flatten().map(|h| h.state);
+    let state = |timeout| rp_net::discovery::probe(ip, timeout).ok().flatten().map(|h| h.state);
     // Starting a session would wake it first, a silent console too.
     match state(Duration::from_secs(3)) {
         Some(HostState::Standby) => {
