@@ -1,27 +1,45 @@
 ---
-import { ChevronRight } from "@lucide/astro";
+import { ChevronDown, Copy, Download } from "@lucide/astro";
 import Backdrop from "../components/Backdrop.astro";
 import PosterPreload from "../components/PosterPreload.astro";
 import CopyCode from "../components/CopyCode.astro";
 import SiteFooter from "../components/SiteFooter.astro";
 import Base from "../layouts/Base.astro";
+import qr from "../assets/qr-android.svg?raw";
 import { abs, brewInstall, files } from "../config";
 import { breadcrumbSchema } from "../lib/schema";
-
-// The download page: the Mac button and Homebrew up top, one column per platform, then what to do once it's installed.
+// The download page: one button for the device you're on, then one row per platform, grouped by where you play.
 // Mac and Android downloads start on /install/mac and /install/android, which thank you and show the install steps.
-// iPad and Android TV have no file, so their steps live here (#ipad, #android-tv).
-
-const platforms = [
-  { name: "Mac", text: "Drag Couchjet to Applications, or install it with Homebrew.", link: "Download", href: "/install/mac", track: "Mac" },
-  { name: "Android phone", text: "Install the APK. Couchjet tells you when there's a new version.", link: "Download", href: "/install/android", track: "Android phone" },
-  { name: "Android TV", text: "Install it on the TV through the free Downloader app.", link: "How to install", href: "#android-tv" },
-  { name: "iPad and iPhone", text: "A preview through AltStore or SideStore. The App Store is coming.", link: "How to install", href: "#ipad" },
+// iPad and Android TV have no file, so their rows carry the steps (#ipad, #android-tv).
+// Brand marks are Simple Icons paths (CC0), the one inline-SVG exception in DESIGN.md.
+const mark = {
+  apple: "M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701",
+  android: "M18.4395 5.5586c-.675 1.1664-1.352 2.3318-2.0274 3.498-.0366-.0155-.0742-.0286-.1113-.043-1.8249-.6957-3.484-.8-4.42-.787-1.8551.0185-3.3544.4643-4.2597.8203-.084-.1494-1.7526-3.021-2.0215-3.4864a1.1451 1.1451 0 0 0-.1406-.1914c-.3312-.364-.9054-.4859-1.379-.203-.475.282-.7136.9361-.3886 1.5019 1.9466 3.3696-.0966-.2158 1.9473 3.3593.0172.031-.4946.2642-1.3926 1.0177C2.8987 12.176.452 14.772 0 18.9902h24c-.119-1.1108-.3686-2.099-.7461-3.0683-.7438-1.9118-1.8435-3.2928-2.7402-4.1836a12.1048 12.1048 0 0 0-2.1309-1.6875c.6594-1.122 1.312-2.2559 1.9649-3.3848.2077-.3615.1886-.7956-.0079-1.1191a1.1001 1.1001 0 0 0-.8515-.5332c-.5225-.0536-.9392.3128-1.0488.5449zm-.0391 8.461c.3944.5926.324 1.3306-.1563 1.6503-.4799.3197-1.188.0985-1.582-.4941-.3944-.5927-.324-1.3307.1563-1.6504.4727-.315 1.1812-.1086 1.582.4941zM7.207 13.5273c.4803.3197.5506 1.0577.1563 1.6504-.394.5926-1.1038.8138-1.584.4941-.48-.3197-.5503-1.0577-.1563-1.6504.4008-.6021 1.1087-.8106 1.584-.4941z",
+};
+const groups = [
+  {
+    id: "desk",
+    title: "At your desk",
+    rows: [{ key: "mac", mark: mark.apple, name: "Mac", here: "You’re on a Mac", req: "macOS 26 or later" }],
+  },
+  {
+    id: "hands",
+    title: "In your hands",
+    rows: [
+      { key: "android", mark: mark.android, name: "Android phone", here: "You’re on Android", req: "Android 11 or later. Couchjet tells you when there’s a new version." },
+      { key: "ios", id: "ipad", mark: mark.apple, name: "iPad and iPhone", here: "You’re on an iPad or iPhone", req: "iPadOS 26 or later. A preview until the App Store version is out." },
+    ],
+  },
+  {
+    id: "tv",
+    title: "On the TV",
+    rows: [{ key: "tv", id: "android-tv", mark: mark.android, name: "Android TV and Google TV", here: "You’re on a TV", req: "Install the free Downloader app, then type this address and press Go." }],
+  },
 ];
 const then = [
-  "On the PS5, open <strong>Settings &gt; System &gt; Remote Play</strong> and turn on <strong>Enable Remote Play</strong>.",
-  "Open Couchjet and sign in on Sony's own PlayStation Network page. Couchjet never sees your password.",
-  "Pick your PS5. The first time, type the PIN it shows. After that, you pick it and play.",
+  ["Turn on Remote Play", "On the PS5, open Settings, System, Remote Play and switch it on."],
+  ["Sign in on Sony’s page", "Couchjet opens PlayStation Network’s own sign-in. It never sees your password."],
+  ["Pick your PS5", "Type the PIN it shows the first time. After that, you pick it and play."],
 ];
 ---
 
@@ -35,79 +53,103 @@ const then = [
   <section class="relative isolate overflow-hidden bg-[#030509]">
     <Backdrop />
     <nav class="wrap flex items-center justify-center pt-7 pb-2.5 sm:justify-between">
-      <a href="/" class="font-logo text-logo tracking-logo text-white uppercase">Couchjet</a>
+      <a href="/" class="inline-flex min-h-11 items-center font-logo text-logo tracking-logo text-white uppercase">Couchjet</a>
       <a href="/guides" class="hidden min-h-11 items-center text-ui text-white/85 hover:text-white sm:inline-flex">Guides</a>
     </nav>
-    <div class="wrap pt-[clamp(4rem,14vh,9rem)] pb-[clamp(4.5rem,14vh,9rem)]">
+    <div class="wrap pt-[clamp(4rem,12vh,6.5rem)] pb-[clamp(4rem,11vh,6rem)]">
       <h1 class="font-display text-display font-semibold tracking-display text-balance text-white">Download Couchjet.</h1>
-      <p class="mt-6 max-w-[34rem] text-lead text-white/90">
-        Free and open source. Your PS5 on a Mac, iPad, Android phone or Android&nbsp;TV.
-      </p>
+      <p class="mt-6 max-w-[34rem] text-lead text-pretty text-white/90">Free and open source, forever. No account with us, nothing to sell.</p>
       <div class="mt-10 flex flex-wrap items-center gap-x-6 gap-y-3">
-        <a class="get relative overflow-hidden" href="/install/mac" data-track="download_click" data-track-platform="Mac">Download for Mac</a>
-        <span class="text-ui text-white/85">macOS 26 or later</span>
+        <a class="get relative overflow-hidden" id="get" href="/install/mac" data-track="download_click" data-track-platform="Mac">Download for Mac</a>
+        <span class="text-ui text-white/85" id="get-note">macOS 26 or later</span>
       </div>
     </div>
   </section>
 
-  <main class="wrap pt-[clamp(3.5rem,9vh,5.5rem)] pb-[clamp(4rem,12vh,8rem)]">
-    <p class="text-ui text-ink/88">Or install the Mac app with Homebrew:</p>
-    <CopyCode class="mt-3 max-w-[46rem]" code={brewInstall} label="Copy the Homebrew commands" />
+  <main class="wrap pt-[clamp(3.5rem,9vh,5rem)] pb-[clamp(4rem,12vh,7rem)]">
+    {
+      groups.map((g) => (
+        <section class="group" aria-labelledby={`g-${g.id}`}>
+          <h2 id={`g-${g.id}`} class="font-display text-h3 font-semibold tracking-title text-ink">{g.title}</h2>
+          <ul class="mt-3">
+            {g.rows.map((r) => (
+              <li class="row" id={r.id} data-os={r.key}>
+                <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d={r.mark} /></svg>
+                <div>
+                  <p class="flex flex-wrap items-baseline gap-x-2.5 font-display text-title font-semibold tracking-title text-ink">
+                    {r.name} <span class="here hidden font-sans text-caption font-normal tracking-normal text-blue">{r.here}</span>
+                  </p>
+                  <p class="text-ui text-pretty text-ink/88">{r.req}</p>
+                </div>
+                {r.key === "mac" && (
+                  <>
+                    <div class="acts">
+                      <button type="button" class="btn soft" data-toggle aria-expanded="false" aria-controls="mac-more">Homebrew <ChevronDown class="chev" size={16} stroke-width={2.25} aria-hidden="true" /></button>
+                      <a class="btn solid" href="/install/mac" data-track="download_click" data-track-platform="Mac">Download <Download size={16} stroke-width={2.25} aria-hidden="true" /></a>
+                    </div>
+                    <div class="more" id="mac-more" hidden>
+                      <CopyCode code={brewInstall} label="Copy the Homebrew commands" />
+                    </div>
+                  </>
+                )}
+                {r.key === "android" && (
+                  <div class="acts">
+                    <div class="qr">
+                      <div class="qr-code" role="img" aria-label="QR code for the Android download" set:html={qr} />
+                      <span class="max-w-[9rem] text-caption leading-snug text-ink/88">Scan with your phone’s camera</span>
+                    </div>
+                    <a class="btn solid" href="/install/android" data-track="download_click" data-track-platform="Android phone">Download APK <Download size={16} stroke-width={2.25} aria-hidden="true" /></a>
+                  </div>
+                )}
+                {r.key === "ios" && (
+                  <>
+                    <div class="acts">
+                      <button type="button" class="btn soft" data-toggle aria-expanded="false" aria-controls="ipad-more">How to install <ChevronDown class="chev" size={16} stroke-width={2.25} aria-hidden="true" /></button>
+                    </div>
+                    <div class="more" id="ipad-more" hidden>
+                      <p class="max-w-[40rem] text-ui text-pretty text-ink/88">AltStore and SideStore install apps with your own Apple Account. The first setup needs a computer, and the app needs a refresh every 7 days.</p>
+                      <ol class="steps mt-4">
+                        <li>Set up <a href="https://altstore.io">AltStore</a> or <a href="https://sidestore.io">SideStore</a>.</li>
+                        <li>In its Sources tab, add this source.</li>
+                        <li>Install Couchjet from that source.</li>
+                      </ol>
+                      <CopyCode class="mt-4" code={files.altstore} label="Copy the AltStore source address" />
+                    </div>
+                  </>
+                )}
+                {r.key === "tv" && (
+                  <div class="acts">
+                    <kbd class="addr font-display text-title font-semibold tracking-title text-ink">couchjet.app/apk</kbd>
+                    <button type="button" class="copy-addr inline-flex size-11 items-center justify-center rounded-xl text-ink/88 hover:text-ink" data-copy="couchjet.app/apk" aria-label="Copy the address">
+                      <Copy size={18} stroke-width={2} aria-hidden="true" />
+                    </button>
+                    <span class="sr-only" role="status" aria-live="polite"></span>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))
+    }
 
-    <ul class="mt-16 grid gap-x-10 gap-y-10 sm:grid-cols-2 lg:grid-cols-4">
-      {
-        platforms.map((p) => (
-          <li class="platform pt-5">
-            <h2 class="text-title font-semibold tracking-title text-ink">{p.name}</h2>
-            <p class="mt-2 text-ui text-ink/88">{p.text}</p>
-            <a class="go mt-1 text-ui" href={p.href} data-track={p.track ? "download_click" : undefined} data-track-platform={p.track}>
-              {p.link}<ChevronRight size={16} stroke-width={2.25} aria-hidden="true" />
-            </a>
-          </li>
-        ))
-      }
-    </ul>
-
-    <section class="mt-[clamp(5rem,14vh,8rem)]" aria-labelledby="then">
-      <h2 id="then" class="font-display text-h3 font-semibold tracking-title text-ink">Then</h2>
-      <ol class="steps mt-6 max-w-[44rem]">
-        {then.map((t) => <li set:html={t} />)}
-      </ol>
-    </section>
-
-    <div class="mt-[clamp(5rem,14vh,8rem)] grid grid-cols-[minmax(0,1fr)] gap-x-16 gap-y-14 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-      <section id="android-tv" aria-labelledby="android-tv-h">
-        <h2 id="android-tv-h" class="font-display text-h3 font-semibold tracking-title text-ink">Android TV and Google TV</h2>
-        <ol class="steps mt-6">
-          <li>On the TV, install <strong>Downloader</strong> by AFTVnews from the Play Store.</li>
-          <li>Open Downloader, type <strong>couchjet.app/apk</strong> and press Go.</li>
-          <li>Allow Downloader to install apps when the TV asks, then choose <strong>Install</strong>.</li>
-        </ol>
-      </section>
-
-      <section id="ipad" aria-labelledby="ipad-h">
-        <h2 id="ipad-h" class="font-display text-h3 font-semibold tracking-title text-ink">iPad and iPhone</h2>
-        <p class="mt-6 text-body text-ink/88">
-          Couchjet isn't on the App Store yet. Until it is, try the preview with AltStore or SideStore, which install apps with your own Apple Account. The first setup needs a computer, and the app needs a refresh every 7 days.
-        </p>
-        <ol class="steps mt-5">
-          <li>Set up <a href="https://altstore.io">AltStore</a> or <a href="https://sidestore.io">SideStore</a> by following their guide.</li>
+    <section class="mt-[clamp(4.5rem,12vh,6.5rem)]" aria-labelledby="then">
+      <h2 id="then" class="font-display text-h3 font-semibold tracking-title text-ink">Once it’s installed</h2>
+      <ul class="mt-6 grid gap-x-10 gap-y-7 sm:grid-cols-3">
+        {then.map(([t, d]) => (
           <li>
-            In its Sources tab, add this source:
-            <CopyCode class="mt-3" code={files.altstore} label="Copy the AltStore source address" />
+            <p class="font-display text-title font-semibold tracking-title text-ink">{t}</p>
+            <p class="mt-1.5 text-ui text-pretty text-ink/88">{d}</p>
           </li>
-          <li>Install Couchjet from that source.</li>
-        </ol>
-      </section>
-    </div>
+        ))}
+      </ul>
+    </section>
   </main>
-
   <SiteFooter />
 </Base>
 
 <script>
   import { go, hover, pressable, spring } from "../lib/motion";
-
   // Old links (/install#mac, /install#android) go to the thank-you page, which starts the download.
   const byHash: Record<string, string> = { "#mac": "/install/mac", "#android": "/install/android" };
   const start = () => {
@@ -117,8 +159,31 @@ const then = [
   start();
   addEventListener("hashchange", start);
 
-  // The button gives a little under the finger. The link chevrons lean forward on hover.
-  const get = document.querySelector<HTMLElement>("a.get");
+  // Which device is this? The hero button follows it, and its row says so.
+  const ua = navigator.userAgent;
+  const os = /Android/.test(ua)
+    ? /TV|AFT|BRAVIA|GoogleTV/i.test(ua) ? "tv" : "android"
+    : /iPad|iPhone/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "ios"
+    : /Macintosh/.test(ua) ? "mac" : null;
+  const heroFor: Record<string, [string, string, string, string | null]> = {
+    android: ["Download for Android", "/install/android", "Android 11 or later", "Android phone"],
+    ios: ["Get the iPad preview", "#ipad", "Through AltStore or SideStore", null],
+    tv: ["Install on this TV", "#android-tv", "Through the Downloader app", null],
+  };
+  const get = document.querySelector<HTMLAnchorElement>("a.get");
+  const pick = os ? heroFor[os] : undefined;
+  if (get && pick) {
+    const [label, href, note, track] = pick;
+    get.textContent = label;
+    get.href = href;
+    if (track) get.dataset.trackPlatform = track;
+    else delete get.dataset.track;
+    const n = document.getElementById("get-note");
+    if (n) n.textContent = note;
+  }
+  if (os) document.querySelector(`.row[data-os="${os}"] .here`)?.classList.remove("hidden");
+
+  // The hero button gives a little under the finger, and so do the row buttons.
   if (get) {
     pressable(get, "scale(0.97)", "scale(1)");
     hover(get, () => {
@@ -126,12 +191,28 @@ const then = [
       return () => go(get, { filter: "brightness(1)" }, { duration: 0.3 });
     });
   }
-  document.querySelectorAll<HTMLElement>("a.go").forEach((link) => {
-    const glyph = link.querySelector("svg");
-    if (!glyph) return;
-    hover(link, () => {
-      go(glyph, { transform: "translate(2px, 0px)" }, spring(0.3, 0));
-      return () => go(glyph, { transform: "translate(0px, 0px)" }, spring(0.4, 0));
+  document.querySelectorAll<HTMLElement>(".btn").forEach((b) => pressable(b, "scale(0.97)", "scale(1)"));
+
+  // Homebrew and How to install open their detail under the row. The chevron turns over.
+  document.querySelectorAll<HTMLButtonElement>("[data-toggle]").forEach((b) => {
+    const panel = document.getElementById(b.getAttribute("aria-controls") ?? "");
+    const chev = b.querySelector(".chev");
+    b.addEventListener("click", () => {
+      const open = b.getAttribute("aria-expanded") !== "true";
+      b.setAttribute("aria-expanded", String(open));
+      if (panel) panel.hidden = !open;
+      if (chev) go(chev, { transform: open ? "rotate(180deg)" : "rotate(0deg)" }, spring(0.3, 0));
+    });
+  });
+
+  // The TV address copies with one press.
+  document.querySelectorAll<HTMLButtonElement>("button.copy-addr").forEach((btn) => {
+    const status = btn.parentElement?.querySelector("[role=status]");
+    pressable(btn, "scale(0.92)", "scale(1)");
+    btn.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(btn.dataset.copy ?? ""); } catch { return; }
+      if (status) status.textContent = "Copied";
+      setTimeout(() => { if (status) status.textContent = ""; }, 2000);
     });
   });
 </script>
@@ -165,37 +246,75 @@ const then = [
   }
   .get:focus-visible { outline: 2px solid #fff; outline-offset: 3px; border-radius: 999px; }
 
-  /* Each platform sits under a short rule, so the four read as one row of columns. */
-  .platform { box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-ink) 12%, transparent); }
+  /* One row per platform: brand mark, name and what it needs, then what to press. A rounded hairline above each. */
+  .group + .group { margin-top: 3.5rem; }
+  .row {
+    position: relative;
+    display: grid;
+    grid-template-columns: 2.75rem minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 1.25rem;
+    padding: 1.5rem 0;
+    scroll-margin-top: 2rem;
+  }
+  .row::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 1px;
+    border-radius: 1px;
+    background: color-mix(in srgb, var(--color-ink) 10%, transparent);
+  }
+  .row + .row::before { left: 4rem; }
+  .mark { width: 2.25rem; height: 2.25rem; fill: var(--color-ink); }
+  .acts { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0.5rem; }
+  .more { grid-column: 2 / -1; }
 
-  .go {
+  .btn {
     display: inline-flex;
     min-height: 2.75rem;
     align-items: center;
-    gap: 0.15rem;
-    color: var(--color-deep);
+    gap: 0.5rem;
+    padding: 0 1.125rem;
+    border-radius: 999px;
+    font-size: var(--text-ui);
     font-weight: 600;
+    white-space: nowrap;
   }
-  .go svg { flex: none; }
+  .btn.solid {
+    background: var(--color-ink);
+    color: #fff;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14), 0 1px 2px rgb(10 22 48 / 0.3);
+  }
+  .btn.solid:hover { background: #142449; }
+  .btn.soft { color: var(--color-ink); }
+  .btn.soft:hover { background: color-mix(in srgb, var(--color-ink) 6%, transparent); }
 
-  .steps :global(strong) { color: var(--color-ink); font-weight: 650; }
+  .qr { display: flex; align-items: center; gap: 0.875rem; margin-right: 0.75rem; }
+  .qr-code { width: 4.5rem; height: 4.5rem; }
+  .qr-code :global(svg) { display: block; width: 100%; height: 100%; }
+
+  .addr { padding: 0.625rem 0.875rem; border-radius: 0.75rem; background: color-mix(in srgb, var(--color-ink) 4.5%, transparent); line-height: 1.2; }
+  .copy-addr:hover { background: color-mix(in srgb, var(--color-ink) 6%, transparent); }
 
   .steps {
     list-style: decimal;
     padding-left: 1.4rem;
-    font-size: var(--text-body);
-    line-height: 1.6;
+    font-size: var(--text-ui);
     color: color-mix(in srgb, var(--color-ink) 88%, white);
   }
-  .steps li { padding-left: 0.2rem; }
-  .steps li + li { margin-top: 0.6rem; }
-  .steps li::marker { color: var(--color-ink); font-weight: 650; }
-  .steps a {
-    color: var(--color-deep);
-    text-decoration: underline;
-    text-decoration-color: color-mix(in srgb, var(--color-deep) 35%, transparent);
-    text-underline-offset: 0.18em;
+  .steps li + li { margin-top: 0.35rem; }
+  .steps a { color: var(--color-blue); }
+  .steps a:hover { text-decoration: underline; text-underline-offset: 0.18em; }
+
+  @media (max-width: 760px) {
+    .row { grid-template-columns: 2.25rem minmax(0, 1fr); gap: 0.75rem 1rem; padding: 1.25rem 0; }
+    .row + .row::before { left: 3.25rem; }
+    .mark { width: 1.875rem; height: 1.875rem; }
+    .acts { grid-column: 2 / -1; flex-direction: row-reverse; justify-content: flex-end; }
+    .acts > .btn.soft:only-child { margin-left: -1.125rem; }
+    .acts:has(.addr) { flex-direction: row; justify-content: flex-start; }
+    .more { grid-column: 1 / -1; }
+    .qr { display: none; }
   }
-  .steps a:hover { text-decoration-color: currentColor; }
-  section[id] { scroll-margin-top: 2rem; }
 </style>
