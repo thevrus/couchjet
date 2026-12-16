@@ -275,17 +275,44 @@ pub(crate) struct Progress {
     made: u32,
     made_us: u64,
     /// Frames that repeated the picture before them, and how many of those were not shown.
-    pub repeats: u32,
-    pub left_out: u32,
+    repeats: u32,
+    left_out: u32,
     /// Times making a frame was found too slow and rested.
-    pub rests: u32,
+    rests: u32,
     /// Generated frames thrown away to catch up with the display.
-    pub skipped: u32,
+    skipped: u32,
     /// Generated frames not made: a cut, or a picture that stood still.
-    pub held: u32,
+    held: u32,
 }
 
 impl Progress {
+    /// What [`Pacer::frame`] said of a frame.
+    pub fn step(&mut self, step: &Step) {
+        self.repeats += u32::from(step.repeat);
+        self.held += u32::from(step.held);
+    }
+
+    /// A repeat was left out to give its slot to a generated frame.
+    pub fn left_out(&mut self) {
+        self.left_out += 1;
+    }
+
+    /// [`Pacer::ran`]'s answer: the processor now rests.
+    pub fn rested(&mut self, rests: bool) {
+        self.rests += u32::from(rests);
+    }
+
+    /// A generated frame was thrown away to catch up.
+    pub fn skipped(&mut self, skipped: bool) {
+        self.skipped += u32::from(skipped);
+    }
+
+    /// Generated frames thrown away, and repeats left out, so far.
+    #[cfg(target_os = "android")]
+    pub fn losses(&self) -> (u32, u32) {
+        (self.skipped, self.left_out)
+    }
+
     pub fn made(&mut self, took_us: u64) {
         self.made += 1;
         self.made_us += took_us;

@@ -3,73 +3,119 @@
 //! the one place the drop total is summed. A back end leaves at 0 what it has no source for.
 
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::AtomicU64;
 
 use crate::SinkStats;
 #[cfg(any(target_vendor = "apple", test))]
 use crate::skip::Skip;
 use crate::skip::SkipCounters;
 
-#[derive(Default)]
-pub(crate) struct SinkCounters {
-    pub submitted: AtomicU64,
-    pub decoded: AtomicU64,
-    pub presented: AtomicU64,
-    pub dropped_waiting_idr: AtomicU64,
-    pub dropped_by_decoder: AtomicU64,
+/// The event counters, each a [`SinkStats`] count of the same name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Count {
+    Submitted,
+    Decoded,
+    Presented,
+    DroppedWaitingIdr,
+    DroppedByDecoder,
     /// Bumped directly where a back end has no reasons, and by [`SinkCounters::skip`] for a
     /// reason that loses a stream frame.
-    pub dropped_no_drawable: AtomicU64,
-    pub dropped_superseded: AtomicU64,
+    DroppedNoDrawable,
+    DroppedSuperseded,
     /// Decoded frames frame generation forgets when it hands presenting back (a frame or two
     /// each time). Reported as superseded, but kept apart from `dropped_superseded` because
     /// the picture-filter governor reads that one: these are the cost of switching, not a
     /// sign that the GPU is behind.
-    pub dropped_handover: AtomicU64,
+    DroppedHandover,
+    FramegenUncounted,
+    FramegenLeftOut,
+    ReplacedHeld,
+    SkippedHidden,
+    DecodeErrors,
+    FrameCopies,
+    SoftwareDecodeSamples,
+    GpuCopies,
+    Sessions,
+    InputBuffers,
+    OnGlass,
+    GlassUnreported,
+    Generated,
+    DisplayTicks,
+}
+
+impl Count {
+    /// `DisplayTicks` stays the last variant.
+    const N: usize = Count::DisplayTicks as usize + 1;
+}
+
+/// A time with a last value and a sum over its frames.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Timing {
+    /// The caller inside `submit`.
+    Submit,
+    /// `submit` entered → decoded.
+    Decode,
+    /// Decoded → presented.
+    Present,
+    /// `arrival` → presented (headless: → decoded).
+    Total,
+    /// Decoded → on glass.
+    Glass,
+}
+
+/// A running maximum.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Peak {
+    Submit,
+    DrawableWait,
+    ClaimToShown,
+}
+
+/// A current value, overwritten each time.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Level {
+    /// Size of the last decoded frame.
+    Width,
+    Height,
+    /// FourCC of the last decoded frame.
+    PixelFormat,
+    /// Generated frames are held back for being made too slowly: 1, else 0.
+    FramegenBehind,
+}
+
+#[derive(Default)]
+pub(crate) struct SinkCounters {
+    counts: [AtomicU64; Count::N],
+    /// Last value and sum, by [`Timing`].
+    timings: [(AtomicU64, AtomicU64); 5],
+    peaks: [AtomicU64; 3],
     /// Frames not drawn, by reason. Only the Apple presenter has reasons.
     skips: SkipCounters,
-    pub framegen_uncounted: AtomicU64,
-    pub framegen_left_out: AtomicU64,
-    pub replaced_held: AtomicU64,
-    pub skipped_hidden: AtomicU64,
-    pub decode_errors: AtomicU64,
-    pub frame_copies: AtomicU64,
-    pub software_decode_samples: AtomicU64,
-    pub gpu_copies: AtomicU64,
-    pub sessions: AtomicU64,
-    pub input_buffers: AtomicU64,
-    pub last_submit_us: AtomicU64,
-    pub submit_us_sum: AtomicU64,
-    pub max_submit_us: AtomicU64,
-    pub last_decode_us: AtomicU64,
-    pub decode_us_sum: AtomicU64,
-    pub last_present_us: AtomicU64,
-    pub present_us_sum: AtomicU64,
-    pub last_total_us: AtomicU64,
-    pub total_us_sum: AtomicU64,
-    pub on_glass: AtomicU64,
-    pub glass_unreported: AtomicU64,
-    pub last_glass_us: AtomicU64,
-    pub glass_us_sum: AtomicU64,
-    pub max_drawable_wait_us: AtomicU64,
-    pub max_claim_to_shown_us: AtomicU64,
-    pub generated: AtomicU64,
-    pub framegen_behind: AtomicBool,
-    pub display_ticks: AtomicU64,
-    pub width: AtomicU64,
-    pub height: AtomicU64,
-    pub pixel_format: AtomicU64,
+    levels: [AtomicU64; 4],
 }
 
 impl SinkCounters {
-    pub fn add(c: &AtomicU64) {
-        c.fetch_add(1, Relaxed);
+    pub fn add(&self, count: Count) {
+        self.add_n(count, 1);
+    }
+
+    pub fn add_n(&self, count: Count, n: u64) {
+        self.counts[count as usize].fetch_add(n, Relaxed);
+    }
+
+    pub fn get(&self, count: Count) -> u64 {
+        self.counts[count as usize].load(Relaxed)
     }
 
     /// Stores `us` as the last value and adds it to the sum.
-    pub fn record(last: &AtomicU64, sum: &AtomicU64, us: u64) {
+    pub fn record(&self, timing: Timing, us: u64) {
+        let (last, sum) = &self.timings[timing as usize];
         last.store(us, Relaxed);
         sum.fetch_add(us, Relaxed);
+    }
+
+    pub fn peak(&self, peak: Peak, us: u64) {
+        self.peaks[peak as usize].fetch_max(us, Relaxed);
     }
 
     /// Counts a frame not drawn for `reason`; one that loses a stream frame is also a
@@ -78,23 +124,31 @@ impl SinkCounters {
     pub fn skip(&self, reason: Skip) {
         self.skips.add(reason);
         if reason.is_real_drop() {
-            Self::add(&self.dropped_no_drawable);
+            self.add(Count::DroppedNoDrawable);
         }
+    }
+
+    pub fn set(&self, level: Level, value: u64) {
+        self.levels[level as usize].store(value, Relaxed);
     }
 
     /// The counters now. The fields with no counter here (the claim-to-shown percentiles and
     /// the layer probe counts) are 0; a back end that has them fills them in.
     pub fn snapshot(&self) -> SinkStats {
-        let g = |c: &AtomicU64| c.load(Relaxed);
-        let dropped_waiting_idr = g(&self.dropped_waiting_idr);
-        let dropped_by_decoder = g(&self.dropped_by_decoder);
-        let dropped_no_drawable = g(&self.dropped_no_drawable);
-        let dropped_handover = g(&self.dropped_handover);
-        let dropped_superseded = g(&self.dropped_superseded) + dropped_handover;
+        let g = |c: Count| self.get(c);
+        let last = |t: Timing| self.timings[t as usize].0.load(Relaxed);
+        let sum = |t: Timing| self.timings[t as usize].1.load(Relaxed);
+        let peak = |p: Peak| self.peaks[p as usize].load(Relaxed);
+        let level = |l: Level| self.levels[l as usize].load(Relaxed);
+        let dropped_waiting_idr = g(Count::DroppedWaitingIdr);
+        let dropped_by_decoder = g(Count::DroppedByDecoder);
+        let dropped_no_drawable = g(Count::DroppedNoDrawable);
+        let dropped_handover = g(Count::DroppedHandover);
+        let dropped_superseded = g(Count::DroppedSuperseded) + dropped_handover;
         SinkStats {
-            frames_submitted: g(&self.submitted),
-            frames_decoded: g(&self.decoded),
-            frames_presented: g(&self.presented),
+            frames_submitted: g(Count::Submitted),
+            frames_decoded: g(Count::Decoded),
+            frames_presented: g(Count::Presented),
             frames_dropped: dropped_waiting_idr
                 + dropped_by_decoder
                 + dropped_no_drawable
@@ -104,43 +158,43 @@ impl SinkCounters {
             dropped_no_drawable,
             dropped_superseded,
             dropped_handover,
-            framegen_uncounted: g(&self.framegen_uncounted),
-            framegen_left_out: g(&self.framegen_left_out),
-            replaced_held: g(&self.replaced_held),
-            skipped_hidden: g(&self.skipped_hidden),
-            decode_errors: g(&self.decode_errors),
-            frame_copies: g(&self.frame_copies),
-            software_decode_samples: g(&self.software_decode_samples),
-            gpu_copies: g(&self.gpu_copies),
-            sessions_created: g(&self.sessions),
-            input_buffers: g(&self.input_buffers),
-            last_submit_us: g(&self.last_submit_us),
-            submit_us_sum: g(&self.submit_us_sum),
-            max_submit_us: g(&self.max_submit_us),
-            last_decode_us: g(&self.last_decode_us),
-            decode_us_sum: g(&self.decode_us_sum),
-            last_present_us: g(&self.last_present_us),
-            present_us_sum: g(&self.present_us_sum),
-            last_total_us: g(&self.last_total_us),
-            total_us_sum: g(&self.total_us_sum),
-            frames_on_glass: g(&self.on_glass),
-            frames_glass_unreported: g(&self.glass_unreported),
-            last_glass_us: g(&self.last_glass_us),
-            glass_us_sum: g(&self.glass_us_sum),
-            max_drawable_wait_us: g(&self.max_drawable_wait_us),
+            framegen_uncounted: g(Count::FramegenUncounted),
+            framegen_left_out: g(Count::FramegenLeftOut),
+            replaced_held: g(Count::ReplacedHeld),
+            skipped_hidden: g(Count::SkippedHidden),
+            decode_errors: g(Count::DecodeErrors),
+            frame_copies: g(Count::FrameCopies),
+            software_decode_samples: g(Count::SoftwareDecodeSamples),
+            gpu_copies: g(Count::GpuCopies),
+            sessions_created: g(Count::Sessions),
+            input_buffers: g(Count::InputBuffers),
+            last_submit_us: last(Timing::Submit),
+            submit_us_sum: sum(Timing::Submit),
+            max_submit_us: peak(Peak::Submit),
+            last_decode_us: last(Timing::Decode),
+            decode_us_sum: sum(Timing::Decode),
+            last_present_us: last(Timing::Present),
+            present_us_sum: sum(Timing::Present),
+            last_total_us: last(Timing::Total),
+            total_us_sum: sum(Timing::Total),
+            frames_on_glass: g(Count::OnGlass),
+            frames_glass_unreported: g(Count::GlassUnreported),
+            last_glass_us: last(Timing::Glass),
+            glass_us_sum: sum(Timing::Glass),
+            max_drawable_wait_us: peak(Peak::DrawableWait),
             skips: self.skips.snapshot(),
-            max_claim_to_shown_us: g(&self.max_claim_to_shown_us),
+            max_claim_to_shown_us: peak(Peak::ClaimToShown),
             claim_shown_p10_us: 0,
             claim_shown_p50_us: 0,
             claim_shown_p90_us: 0,
             layer_probes: 0,
             layer_recoveries: 0,
-            frames_generated: g(&self.generated),
-            framegen_behind: self.framegen_behind.load(Relaxed),
-            display_ticks: g(&self.display_ticks),
-            width: g(&self.width) as u32,
-            height: g(&self.height) as u32,
-            pixel_format: g(&self.pixel_format) as u32,
+            frames_generated: g(Count::Generated),
+            framegen_behind: level(Level::FramegenBehind) != 0,
+            display_ticks: g(Count::DisplayTicks),
+            width: level(Level::Width) as u32,
+            height: level(Level::Height) as u32,
+            pixel_format: level(Level::PixelFormat) as u32,
         }
     }
 }
@@ -152,12 +206,11 @@ mod tests {
     #[test]
     fn snapshot_sums_drops() {
         let c = SinkCounters::default();
-        SinkCounters::add(&c.dropped_waiting_idr);
-        SinkCounters::add(&c.dropped_superseded);
-        SinkCounters::add(&c.dropped_superseded);
-        SinkCounters::add(&c.skipped_hidden);
-        SinkCounters::record(&c.last_decode_us, &c.decode_us_sum, 700);
-        SinkCounters::record(&c.last_decode_us, &c.decode_us_sum, 300);
+        c.add(Count::DroppedWaitingIdr);
+        c.add_n(Count::DroppedSuperseded, 2);
+        c.add(Count::SkippedHidden);
+        c.record(Timing::Decode, 700);
+        c.record(Timing::Decode, 300);
         let s = c.snapshot();
         assert_eq!(s.frames_dropped, 3, "skipped_hidden is not a drop");
         assert_eq!((s.last_decode_us, s.decode_us_sum), (300, 1000));
@@ -169,7 +222,7 @@ mod tests {
         c.skip(Skip::PoolFull);
         c.skip(Skip::GeneratedLate);
         c.skip(Skip::Settling);
-        SinkCounters::add(&c.dropped_handover);
+        c.add(Count::DroppedHandover);
         let s = c.snapshot();
         assert_eq!(s.dropped_no_drawable, s.skips.real_drops());
         assert_eq!((s.dropped_no_drawable, s.dropped_superseded), (1, 1));

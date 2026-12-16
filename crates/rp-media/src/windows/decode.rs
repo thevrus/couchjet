@@ -44,7 +44,7 @@ use super::gpu::{self, Gpu, os};
 use super::present::{Frame, OutFormat, PresentOptions, Presenter};
 use super::{DecoderCaps, full_range, pack_size};
 use crate::annexb::ParamSets;
-use crate::counters::SinkCounters;
+use crate::counters::{Count, Level, Peak, SinkCounters, Timing};
 use crate::decode::{Step, annexb_input_au, fourcc, step};
 use crate::{Codec, Error, PixelFormat, Result, SinkStats, VideoFormat, VideoSink};
 
@@ -275,7 +275,7 @@ impl Session {
                     sample
                         .AddBuffer(&buffer)
                         .map_err(os("IMFSample::AddBuffer"))?;
-                    SinkCounters::add(&counters.input_buffers);
+                    counters.add(Count::InputBuffers);
                     if self.reuse_input {
                         self.input = Some((sample.clone(), buffer.clone()));
                     }
@@ -560,8 +560,8 @@ impl MfSink {
             if let Err(e) = self.recover() {
                 shared.device_lost.store(true, Relaxed); // try again next time
                 // This access unit is lost: count it so the submit timing stays per frame.
-                SinkCounters::add(&counters.submitted);
-                SinkCounters::add(&counters.decode_errors);
+                counters.add(Count::Submitted);
+                counters.add(Count::DecodeErrors);
                 return Err(e);
             }
         }
@@ -584,8 +584,8 @@ impl MfSink {
                     self.stream = Some(new);
                 }
                 Err(e) => {
-                    SinkCounters::add(&counters.submitted);
-                    SinkCounters::add(&counters.decode_errors);
+                    counters.add(Count::Submitted);
+                    counters.add(Count::DecodeErrors);
                     self.need_idr();
                     return Err(e);
                 }
@@ -597,20 +597,20 @@ impl MfSink {
         match step(self.waiting_idr, &info) {
             Step::Skip => return Ok(false),
             Step::DropWaitingIdr => {
-                SinkCounters::add(&counters.submitted);
-                SinkCounters::add(&counters.dropped_waiting_idr);
+                counters.add(Count::Submitted);
+                counters.add(Count::DroppedWaitingIdr);
                 return Ok(true);
             }
-            Step::Decode => SinkCounters::add(&counters.submitted),
+            Step::Decode => counters.add(Count::Submitted),
         }
         if self.session.is_none() {
             match self.gpu().and_then(|g| Session::new(g, &format)) {
                 Ok(s) => {
-                    SinkCounters::add(&counters.sessions);
+                    counters.add(Count::Sessions);
                     self.session = Some(s);
                 }
                 Err(e) => {
-                    SinkCounters::add(&counters.decode_errors);
+                    counters.add(Count::DecodeErrors);
                     self.check_device();
                     self.need_idr();
                     return Err(e);
@@ -626,7 +626,7 @@ impl MfSink {
                 Ok(true)
             }
             Err(e) => {
-                SinkCounters::add(&counters.decode_errors);
+                counters.add(Count::DecodeErrors);
                 self.check_device();
                 // The MFT's reference chain is unknown now: start over at the next IDR.
                 self.session = None;
@@ -717,19 +717,15 @@ impl MfSink {
         let now = Instant::now();
         let shared = &self.shared;
         let c = &shared.counters;
-        SinkCounters::add(&c.decoded);
-        SinkCounters::record(
-            &c.last_decode_us,
-            &c.decode_us_sum,
-            (now - entered).as_micros() as u64,
-        );
+        c.add(Count::Decoded);
+        c.record(Timing::Decode, (now - entered).as_micros() as u64);
         let Some(session) = self.session.as_ref() else {
             return Err(Error::NotConfigured);
         };
         let (out, generation) = (session.out, session.generation);
-        c.width.store(u64::from(out.sps_size.0), Relaxed);
-        c.height.store(u64::from(out.sps_size.1), Relaxed);
-        c.pixel_format.store(u64::from(fourcc(out.pixel)), Relaxed);
+        c.set(Level::Width, u64::from(out.sps_size.0));
+        c.set(Level::Height, u64::from(out.sps_size.1));
+        c.set(Level::PixelFormat, u64::from(fourcc(out.pixel)));
 
         // SAFETY (whole block): plain COM calls; `GetResource` returns an AddRef'd texture.
         let gpu_frame = unsafe {
@@ -751,20 +747,16 @@ impl MfSink {
         let Some((texture, slice)) = gpu_frame else {
             // The MFT fell back to software decode: the frame is in system memory. Counted, not
             // shown (uploading it would be a CPU copy per frame; see the design doc).
-            SinkCounters::add(&c.software_decode_samples);
+            c.add(Count::SoftwareDecodeSamples);
             return Ok(());
         };
         if !self.presenting {
             // Decoding goes on (the stream stays decodable); nothing is drawn.
-            SinkCounters::add(&c.skipped_hidden);
+            c.add(Count::SkippedHidden);
         }
         let Some(presenter) = &self.presenter else {
             if self.presenting {
-                SinkCounters::record(
-                    &c.last_total_us,
-                    &c.total_us_sum,
-                    (now - arrival).as_micros() as u64,
-                );
+                c.record(Timing::Total, (now - arrival).as_micros() as u64);
             }
             return Ok(());
         };
@@ -782,7 +774,7 @@ impl MfSink {
             return Ok(());
         }
         if presenter.show(frame) {
-            SinkCounters::add(&c.dropped_superseded);
+            c.add(Count::DroppedSuperseded);
         }
         Ok(())
     }
@@ -803,7 +795,7 @@ impl VideoSink for MfSink {
                 return Err(e);
             }
         };
-        SinkCounters::add(&self.shared.counters.sessions);
+        self.shared.counters.add(Count::Sessions);
         self.hidden = None;
         self.session = Some(session);
         self.params = params;
@@ -825,8 +817,8 @@ impl VideoSink for MfSink {
         if !matches!(result, Ok(false) | Err(Error::NotConfigured)) {
             let c = &self.shared.counters;
             let took = entered.elapsed().as_micros() as u64;
-            SinkCounters::record(&c.last_submit_us, &c.submit_us_sum, took);
-            c.max_submit_us.fetch_max(took, Relaxed);
+            c.record(Timing::Submit, took);
+            c.peak(Peak::Submit, took);
         }
         result.map(|_| ())
     }
@@ -850,7 +842,7 @@ impl VideoSink for MfSink {
             frame.arrival_us = now;
             frame.decoded_us = now;
             if presenter.show(frame) {
-                SinkCounters::add(&self.shared.counters.dropped_superseded);
+                self.shared.counters.add(Count::DroppedSuperseded);
             }
         }
     }

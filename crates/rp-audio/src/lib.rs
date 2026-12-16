@@ -307,18 +307,17 @@ pub struct AudioControl(Arc<Shared>);
 
 impl AudioControl {
     pub fn set_muted(&self, muted: bool) {
-        self.0.muted.store(muted, Relaxed);
+        self.0.set_muted(muted);
     }
     /// Linear gain, clamped to 0.0..=1.0.
     pub fn set_volume(&self, gain: f32) {
-        let g = if gain.is_nan() { 0.0 } else { gain.clamp(0.0, 1.0) };
-        self.0.gain.set(g);
+        self.0.set_volume(gain);
     }
     pub fn muted(&self) -> bool {
-        self.0.muted.load(Relaxed)
+        self.0.muted()
     }
     pub fn volume(&self) -> f32 {
-        self.0.gain.get()
+        self.0.volume()
     }
 }
 
@@ -392,8 +391,8 @@ impl AudioSink for NullAudioSink {
 /// State shared by the sink, its control handles and the audio callback.
 #[derive(Debug)]
 pub(crate) struct Shared {
-    pub muted: AtomicBool,
-    pub gain: AtomicF32,
+    muted: AtomicBool,
+    gain: AtomicF32,
     stats: LiveStats,
 }
 
@@ -412,6 +411,19 @@ impl Shared {
             gain: AtomicF32::new(1.0),
             stats: LiveStats::default(),
         }
+    }
+
+    fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Relaxed);
+    }
+    fn set_volume(&self, gain: f32) {
+        self.gain.set(if gain.is_nan() { 0.0 } else { gain.clamp(0.0, 1.0) });
+    }
+    fn muted(&self) -> bool {
+        self.muted.load(Relaxed)
+    }
+    fn volume(&self) -> f32 {
+        self.gain.get()
     }
 
     /// Gain to apply now: 0 when muted.

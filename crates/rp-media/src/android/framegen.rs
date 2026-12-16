@@ -61,7 +61,7 @@ use super::gl::{Gl, Held};
 use super::{Output, Shared, monotonic_ns};
 use crate::dedup::Detector;
 use crate::pace::{Arrival, GENERATED_LATE, NotMade, NotMadeCounts, Pacer, Progress, Turn};
-use crate::counters::SinkCounters;
+use crate::counters::{Count, Level, SinkCounters, Timing};
 use crate::VideoFormat;
 
 const ENV: &str = "RP_MEDIA_FRAMEGEN";
@@ -288,10 +288,10 @@ impl<'a> Output<'a> for ToReader {
         let c = &shared.counters;
         let visible = shared.presenting.load(Relaxed);
         if !visible {
-            SinkCounters::add(&c.skipped_hidden);
+            c.add(Count::SkippedHidden);
         }
         if codec.release_output_buffer(buf, visible).is_err() {
-            SinkCounters::add(&c.decode_errors);
+            c.add(Count::DecodeErrors);
         }
     }
 }
@@ -328,8 +328,8 @@ impl Due {
             if now - at > GENERATED_LATE {
                 report.late += 1;
             } else if shared.presenting.load(Relaxed) && gl.swap(at) {
-                SinkCounters::add(&c.presented);
-                SinkCounters::add(&c.generated);
+                c.add(Count::Presented);
+                c.add(Count::Generated);
             }
         }
         if let Some((frame, at)) = self.real.take_if(|(_, at)| now >= *at - REAL_EARLY) {
@@ -358,7 +358,7 @@ impl Due {
         let generated = u32::from(self.generated.take().is_some());
         let real = u32::from(self.real.take().is_some());
         if real > 0 {
-            SinkCounters::add(&counters.dropped_superseded);
+            counters.add(Count::DroppedSuperseded);
         }
         (real, generated)
     }
@@ -368,21 +368,21 @@ impl Due {
 fn show(gl: &mut Gl, shared: &Shared, frame: &Held, at: f64) {
     let c = &shared.counters;
     if !shared.presenting.load(Relaxed) {
-        SinkCounters::add(&c.skipped_hidden);
+        c.add(Count::SkippedHidden);
         return;
     }
     gl.blit(frame);
     super::log_queued(frame.pts_us, (at * 1e9) as i64);
     if !gl.swap(at) {
         // The window is gone, or would not take the frame.
-        SinkCounters::add(&c.dropped_no_drawable);
+        c.add(Count::DroppedNoDrawable);
         return;
     }
     let now = shared.us(Instant::now());
     let since = now.saturating_sub(frame.pts_us);
-    SinkCounters::add(&c.presented);
-    SinkCounters::record(&c.last_present_us, &c.present_us_sum, since);
-    SinkCounters::record(&c.last_total_us, &c.total_us_sum, since + shared.lag(frame.pts_us).unwrap_or(0));
+    c.add(Count::Presented);
+    c.record(Timing::Present, since);
+    c.record(Timing::Total, since + shared.lag(frame.pts_us).unwrap_or(0));
 }
 
 /// The newest image the reader has, and how many older ones it replaced. `None`: nothing new.
@@ -461,10 +461,10 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
             continue;
         };
         // Replaced before their turn: this thread was busy when they arrived.
-        c.dropped_superseded.fetch_add(replaced, Relaxed);
+        c.add_n(Count::DroppedSuperseded, replaced);
         report.replaced += replaced as u32;
         let Some(frame) = gl.hold(image).map(Rc::new) else {
-            SinkCounters::add(&c.decode_errors);
+            c.add(Count::DecodeErrors);
             continue;
         };
         if !through {
@@ -482,9 +482,8 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
         let looked_us = looked.elapsed().as_micros() as u64;
         let at_us = frame.pts_us.saturating_sub(shared.lag(frame.pts_us).unwrap_or(0));
         let step = pacer.frame(Arrival { at_us, seen, shown: !through, able: gl.able(&frame) });
-        c.framegen_behind.store(pacer.behind(), Relaxed);
-        report.progress.repeats += u32::from(step.repeat);
-        report.progress.held += u32::from(step.held);
+        c.set(Level::FramegenBehind, u64::from(pacer.behind()));
+        report.progress.step(&step);
         // Frames only watched count too: `Off` is the game not at 30.
         if let Some(why) = step.why {
             report.not_made(why, detector.measured());
@@ -493,8 +492,8 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
             Turn::LeftOut => {
                 if through {
                     // Decoded and never shown: a generated frame is to have its slot.
-                    report.progress.left_out += 1;
-                    SinkCounters::add(&c.framegen_left_out);
+                    report.progress.left_out();
+                    c.add(Count::FramegenLeftOut);
                     awaiting = true;
                 }
             }
@@ -521,7 +520,7 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
                         } else {
                             report.failed += 1;
                         }
-                        report.progress.rests += u32::from(pacer.ran(took_us));
+                        report.progress.rested(pacer.ran(took_us));
                         if made {
                             // Enlarged after the timing above: its cost has a budget of its own.
                             gl.upscale();
@@ -531,7 +530,7 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
                     let now = seconds();
                     let (anchor, refresh) = (gl.last_shown(now), gl.refresh_hz());
                     let slots = pacer.place(made, now, anchor, refresh);
-                    report.progress.skipped += u32::from(slots.skipped);
+                    report.progress.skipped(slots.skipped);
                     // A picture made and then given up stays in the back buffer until the
                     // real frame is drawn over it.
                     due.generated = slots.generated.filter(|_| made);
@@ -550,7 +549,7 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
     }
     // Before the context: the frames' textures are deleted in it.
     drop((before, due));
-    c.framegen_behind.store(false, Relaxed);
+    c.set(Level::FramegenBehind, 0);
 }
 
 /// A line in logcat every [`crate::pace::REPORT_EVERY`] frames, so a run can be judged.
@@ -629,6 +628,7 @@ impl Report {
             self.replaced,
         ));
         let why = self.why;
+        let (skipped, left_out) = self.progress.losses();
         let (cut, still) = (why.get(NotMade::Cut), why.get(NotMade::Still));
         let others = [NotMade::Off, NotMade::Resting, NotMade::Gap, NotMade::AfterShownRepeat, NotMade::Unable]
             .map(|w| format!("{} {}", w.name(), why.get(w)))
@@ -639,9 +639,9 @@ impl Report {
             self.cut.line(cut),
             self.still.line(still),
             self.failed,
-            self.progress.skipped,
+            skipped,
             self.late,
-            self.progress.left_out,
+            left_out,
             self.unfilled,
             self.overtaken,
             self.unshown,

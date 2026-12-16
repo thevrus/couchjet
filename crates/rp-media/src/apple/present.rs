@@ -42,7 +42,7 @@ use super::policy::{Decision, Event, FrameId, Kind, PresentPolicy, Snapshot, Ste
 use super::{Frame, FrameTimes, Shared, interactive_qos, lock};
 use crate::skip::Skip;
 use crate::color::YuvToRgb;
-use crate::counters::SinkCounters;
+use crate::counters::{Count, Peak, Timing};
 use crate::{ColorSpace, Error, PixelFormat, Result, VideoFormat};
 
 /// Diagnostic override for the swap-queue depth (`2` or `3`, see [`DrawableLedger::depth`]),
@@ -736,7 +736,7 @@ impl Presenter {
         shared: &Shared,
     ) -> std::result::Result<(), Skip> {
         let counters = &shared.counters;
-        let drops = counters.dropped_no_drawable.load(Relaxed) + counters.dropped_superseded.load(Relaxed);
+        let drops = counters.get(Count::DroppedNoDrawable) + counters.get(Count::DroppedSuperseded);
         // (deband, cubic chroma): what the layer asks for, unless the governor is resting them.
         let asked = (
             self.deband_forced || layer_flag(&self.layer, ns_string!("rpDeband")),
@@ -865,18 +865,10 @@ impl Presenter {
         commands.commit();
 
         let presented_us = shared.us(Instant::now()) + (wait.max(0.0) * 1e6) as u64;
-        counters.presented.fetch_add(1, Relaxed);
+        counters.add(Count::Presented);
         if times.timed {
-            SinkCounters::record(
-                &counters.last_present_us,
-                &counters.present_us_sum,
-                presented_us.saturating_sub(times.decoded_us),
-            );
-            SinkCounters::record(
-                &counters.last_total_us,
-                &counters.total_us_sum,
-                presented_us.saturating_sub(times.arrival_us),
-            );
+            counters.record(Timing::Present, presented_us.saturating_sub(times.decoded_us));
+            counters.record(Timing::Total, presented_us.saturating_sub(times.arrival_us));
         }
         Ok(())
     }
@@ -1061,10 +1053,7 @@ impl Flight {
         let got = drawable.is_some();
         let step = self.step(shared.us(Instant::now()), Event::Asked { id, took_us, got });
         // The whole wait of this frame: from the decode callback to here.
-        shared
-            .counters
-            .max_drawable_wait_us
-            .fetch_max(queued.elapsed().as_micros() as u64, Relaxed);
+        shared.counters.peak(Peak::DrawableWait, queued.elapsed().as_micros() as u64);
         if let Decision::Skip(why) = step.decision {
             shared.counters.skip(why);
         }
@@ -1108,7 +1097,7 @@ pub(super) fn on_frame_within(
     // A held real frame this one replaced (newest wins): counted by its skip reason in
     // `settle`, and here by its path.
     if applied.evicted.as_ref().is_some_and(|(slot, _)| slot.kind == Kind::Real) {
-        shared.counters.replaced_held.fetch_add(1, Relaxed);
+        shared.counters.add(Count::ReplacedHeld);
     }
     settle(shared, flight, applied, Some(id))
 }
@@ -1199,10 +1188,7 @@ fn settle(shared: &Shared, flight: &Flight, applied: Applied, own: Option<FrameI
 /// Counts `frame` as given up for `why`.
 fn give_up(shared: &Shared, frame: &Frame, why: Skip) {
     let waited = frame.queued.elapsed().as_micros() as u64;
-    shared
-        .counters
-        .max_drawable_wait_us
-        .fetch_max(waited, Relaxed);
+    shared.counters.peak(Peak::DrawableWait, waited);
     shared.counters.skip(why);
 }
 
@@ -1237,7 +1223,7 @@ fn draw_slot(shared: &Shared, flight: &Flight, slot: Slot) -> (bool, Option<Slot
         Err(why) => Event::Refused { id, why },
     };
     if drawn && kind == Kind::Generated {
-        shared.counters.generated.fetch_add(1, Relaxed);
+        shared.counters.add(Count::Generated);
     }
     let Applied {
         step,
@@ -1314,24 +1300,19 @@ fn presented_handler(flight: &Arc<Flight>, shared: &Shared) -> PresentedBlock {
                 // ledger slot, so its latency is what starves the next claim.
                 if claimed_us != 0 {
                     let took_us = now_us.saturating_sub(claimed_us);
-                    counters.max_claim_to_shown_us.fetch_max(took_us, Relaxed);
-                    counters.claim_to_shown.record(now_us, took_us);
+                    counters.claimed_to_shown(now_us, took_us);
                 }
                 // Map it onto our clock through "now" on both; it may lie slightly in the future.
                 let ago_us = ((CACurrentMediaTime() - shown_at) * 1e6) as i64;
                 let shown_us = now_us.saturating_add_signed(-ago_us);
                 let slot = drawable.drawableID() % flight.decoded_at.len();
                 let decoded_us = flight.decoded_at[slot].load(Relaxed);
-                counters.on_glass.fetch_add(1, Relaxed);
+                counters.add(Count::OnGlass);
                 if decoded_us != 0 {
-                    SinkCounters::record(
-                        &counters.last_glass_us,
-                        &counters.glass_us_sum,
-                        shown_us.saturating_sub(decoded_us),
-                    );
+                    counters.record(Timing::Glass, shown_us.saturating_sub(decoded_us));
                 }
             } else {
-                counters.glass_unreported.fetch_add(1, Relaxed);
+                counters.add(Count::GlassUnreported);
             }
             let presented = shown_at > 0.0;
             flight.step(now_us, Event::Shown { presented });
@@ -1590,7 +1571,7 @@ impl LinkDelegate {
 /// Objective-C).
 fn on_display_tick(shared: &Shared, update: &CAMetalDisplayLinkUpdate) {
     let counters = &shared.counters;
-    counters.display_ticks.fetch_add(1, Relaxed);
+    counters.add(Count::DisplayTicks);
     let Some(presenter) = &shared.presenter else {
         return;
     };
@@ -1598,9 +1579,7 @@ fn on_display_tick(shared: &Shared, update: &CAMetalDisplayLinkUpdate) {
         return; // nothing new: the previous picture stays up and the drawable is not taken
     };
     let drawable = update.drawable();
-    counters
-        .max_drawable_wait_us
-        .fetch_max(frame.queued.elapsed().as_micros() as u64, Relaxed);
+    counters.peak(Peak::DrawableWait, frame.queued.elapsed().as_micros() as u64);
     let claimed_us = shared.us(Instant::now());
     if let Err(reason) =
         lock(presenter).render(&drawable, &frame.image, frame.times, claimed_us, shared)

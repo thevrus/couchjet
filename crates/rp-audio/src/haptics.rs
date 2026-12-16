@@ -79,21 +79,15 @@ pub struct Renderer {
     prev: [f32; 2],
     next: [f32; 2],
     playing: bool,
-    /// Strength applied to each stream sample as it is pulled, 0..=1.
-    gain: f32,
 }
 
 impl Renderer {
     pub fn new(device_rate: u32) -> Self {
-        Renderer { step: f64::from(HAPTICS_RATE) / f64::from(device_rate), pos: 0.0, prev: [0.0; 2], next: [0.0; 2], playing: false, gain: 1.0 }
-    }
-
-    pub fn set_gain(&mut self, gain: f32) {
-        self.gain = gain;
+        Renderer { step: f64::from(HAPTICS_RATE) / f64::from(device_rate), pos: 0.0, prev: [0.0; 2], next: [0.0; 2], playing: false }
     }
 
     /// Fills `data` (interleaved device frames of `channels` channels) from the ring.
-    pub fn fill<T: Sample + FromSample<f32>>(&mut self, rx: &mut Consumer<Frame>, channels: usize, data: &mut [T]) {
+    pub fn fill<T: Sample + FromSample<f32>>(&mut self, rx: &mut Consumer<Frame>, channels: usize, data: &mut [T], gain: f32) {
         let queued = rx.slots();
         if queued > MAX_QUEUED {
             for _ in PREFILL..queued {
@@ -112,18 +106,18 @@ impl Renderer {
             while self.pos >= 1.0 {
                 self.pos -= 1.0;
                 self.prev = self.next;
-                self.next = self.pull(rx);
+                self.next = self.pull(rx, gain);
             }
         }
     }
 
     /// The next stream frame, or silence while waiting for the prefill.
-    fn pull(&mut self, rx: &mut Consumer<Frame>) -> [f32; 2] {
+    fn pull(&mut self, rx: &mut Consumer<Frame>, gain: f32) -> [f32; 2] {
         if !self.playing {
             return [0.0; 2];
         }
         match rx.pop() {
-            Ok([l, r]) => [scaled(l, self.gain), scaled(r, self.gain)],
+            Ok([l, r]) => [scaled(l, gain), scaled(r, gain)],
             Err(_) => {
                 self.playing = false;
                 [0.0; 2]
@@ -357,8 +351,7 @@ where
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| match data_st.rx.try_lock() {
             Ok(mut rx) => {
-                renderer.set_gain(data_st.control.gain());
-                renderer.fill(&mut rx, channels, data);
+                renderer.fill(&mut rx, channels, data, data_st.control.gain());
             }
             Err(_) => data.fill(T::from_sample(0.0)),
         },
@@ -383,8 +376,12 @@ mod tests {
 
     /// Device frames at 48 kHz for `stream_frames` of the stream.
     fn render(r: &mut Renderer, rx: &mut Consumer<Frame>, stream_frames: usize, channels: usize) -> Vec<f32> {
+        render_at(r, rx, stream_frames, channels, 1.0)
+    }
+
+    fn render_at(r: &mut Renderer, rx: &mut Consumer<Frame>, stream_frames: usize, channels: usize, gain: f32) -> Vec<f32> {
         let mut out = vec![9.0f32; stream_frames * 16 * channels];
-        r.fill(rx, channels, &mut out);
+        r.fill(rx, channels, &mut out, gain);
         out
     }
 
@@ -410,8 +407,7 @@ mod tests {
             tx.push([16_384, -16_384]).unwrap();
         }
         let mut r = Renderer::new(48_000);
-        r.set_gain(0.5);
-        let out = render(&mut r, &mut rx, 8, 4);
+        let out = render_at(&mut r, &mut rx, 8, 4, 0.5);
         let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!(peak > 0.2 && peak <= 0.25 + 1e-6, "{peak}");
     }
@@ -491,7 +487,7 @@ mod tests {
                 tx.push([8_192, 8_192]).unwrap();
             }
             let before = rx.slots();
-            r.fill(&mut rx, 4, &mut out);
+            r.fill(&mut rx, 4, &mut out, 1.0);
             used += before - rx.slots();
         }
         assert!((2_999..=3_001).contains(&used), "used {used}");
@@ -553,7 +549,7 @@ mod tests {
             for _ in 0..35 {
                 let _ = tx.push([1_000, -1_000]);
             }
-            allocs += crate::alloc_count::counted(|| r.fill(&mut rx, 4, &mut out));
+            allocs += crate::alloc_count::counted(|| r.fill(&mut rx, 4, &mut out, 1.0));
         }
         assert_eq!(allocs, 0);
     }
