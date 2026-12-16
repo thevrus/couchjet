@@ -7,7 +7,7 @@
 use rp_proto::target::Console;
 use std::ffi::OsString;
 use std::fs;
-use crate::atomic_file::{self, Existing};
+use rp_sys::atomic_file::{self, Existing};
 use std::io::{self, Read as _};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};

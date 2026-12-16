@@ -1763,6 +1763,7 @@ dependencies = [
  "rp-net",
  "rp-proto",
  "rp-psn",
+ "rp-sys",
  "serde_json",
 ]
 

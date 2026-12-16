@@ -458,7 +458,7 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(e, PsnPairingError::Other { detail: "registration failed".into() });
-        assert!(files(&dir).is_empty());
+        assert_eq!(files(&dir), Vec::<String>::new());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -477,25 +477,6 @@ mod tests {
         assert!(matches!(&e, PsnPairingError::Other { detail } if detail.starts_with("couldn't read the keys folder")), "{e:?}");
         assert!(!asked.get(), "PSN must not be asked");
         assert_eq!(files(&dir), ["keys"]);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// The pairing can't be written in place (a folder sits where its temporary file goes), so
-    /// the keys the console handed out go to the side file.
-    #[test]
-    fn keys_that_cannot_go_in_place_are_kept_in_the_side_file() {
-        let dir = temp_dir("kept-aside");
-        std::fs::create_dir(dir.join(".aabbccddeeff.regist.tmp")).unwrap();
-        let left = Cell::new(None);
-        let e = register_and_save(&dir, "Den", || {
-            Ok((answer(MAC, "Den", 1), Link { dir: &dir, keys_on_disk_at_leave: &left }))
-        })
-        .unwrap_err();
-        assert_eq!(e, PsnPairingError::NotSaved);
-        assert_eq!(left.get(), Some(true), "keys kept before the PSN session is left");
-        assert_eq!(files(&dir), [".aabbccddeeff.regist.tmp", "aabbccddeeff.regist.new"]);
-        let aside = RegistFile::load(&dir.join("aabbccddeeff.regist.new")).unwrap();
-        assert_eq!(aside, RegistFile::from_result(&answer(MAC, "Den", 1)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

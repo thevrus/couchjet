@@ -1,5 +1,4 @@
 mod args;
-mod atomic_file;
 mod consoles;
 mod hevc_refs;
 mod named_cmd;

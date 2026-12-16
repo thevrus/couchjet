@@ -12,6 +12,7 @@ path = "src/main.rs"
 rp-proto = { path = "../rp-proto" }
 rp-net = { path = "../rp-net" }
 rp-core = { path = "../rp-core" }
+rp-sys = { path = "../rp-sys" }
 rp-media = { path = "../rp-media" }
 rp-psn = { version = "0.1.0", path = "../rp-psn" }
 serde_json = "1"

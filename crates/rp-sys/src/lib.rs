@@ -1,5 +1,7 @@
-//! Platform helpers the engine crates share: thread QoS and a poison-tolerant lock.
+//! Platform helpers the engine crates share: thread QoS, a poison-tolerant lock and the
+//! all-or-nothing file write.
 
+pub mod atomic_file;
 pub mod qos;
 
 use std::sync::{Mutex, MutexGuard};

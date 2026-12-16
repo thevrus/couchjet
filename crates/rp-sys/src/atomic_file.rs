@@ -22,6 +22,12 @@ pub enum Existing {
 
 /// `mode` is the unix permission for a new file (the umask still applies).
 pub fn write(path: &Path, bytes: &[u8], existing: Existing, mode: u32) -> io::Result<()> {
+    stage(path, bytes, mode)?.put(path, existing)
+}
+
+/// Writes and syncs the bytes in a temporary file beside `path`, without touching `path` yet:
+/// [`Staged::put`] moves them into place, and dropping the `Staged` removes what is left.
+pub fn stage(path: &Path, bytes: &[u8], mode: u32) -> io::Result<Staged> {
     let tmp = tmp_path(path);
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
@@ -30,21 +36,41 @@ pub fn write(path: &Path, bytes: &[u8], existing: Existing, mode: u32) -> io::Re
     #[cfg(not(unix))]
     let _ = mode;
     let mut f = opts.open(&tmp)?;
-    let put = f.write_all(bytes).and_then(|()| f.sync_all()).and_then(|()| match existing {
-        Existing::Replace => fs::rename(&tmp, path),
-        Existing::Keep => match fs::hard_link(&tmp, path) {
-            // exFAT, FAT and some network shares have no hard links. Rename while nothing is at
-            // `path` yet (a file appearing in this gap is the only loss).
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists && fs::symlink_metadata(path).is_err() => {
-                fs::rename(&tmp, path)
-            }
-            r => r,
-        },
-    });
-    drop(f);
-    // After a rename the tmp name is gone, and remove_file then fails harmlessly.
-    let _ = fs::remove_file(&tmp);
-    put
+    let staged = Staged { tmp };
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    Ok(staged)
+}
+
+/// The new bytes of a file, durable in a temporary file of their own.
+#[derive(Debug)]
+pub struct Staged {
+    tmp: PathBuf,
+}
+
+impl Staged {
+    /// `path` is in the directory given to [`stage`]. After a failed `Keep`, another `path`
+    /// may be tried.
+    pub fn put(&self, path: &Path, existing: Existing) -> io::Result<()> {
+        match existing {
+            Existing::Replace => fs::rename(&self.tmp, path),
+            Existing::Keep => match fs::hard_link(&self.tmp, path) {
+                // exFAT, FAT and some network shares have no hard links. Rename while nothing is at
+                // `path` yet (a file appearing in this gap is the only loss).
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists && fs::symlink_metadata(path).is_err() => {
+                    fs::rename(&self.tmp, path)
+                }
+                r => r,
+            },
+        }
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        // After a rename the tmp name is gone, and remove_file then fails harmlessly.
+        let _ = fs::remove_file(&self.tmp);
+    }
 }
 
 /// A name no other run (or earlier write of this pid) has used: pid plus 64 random bits from std.

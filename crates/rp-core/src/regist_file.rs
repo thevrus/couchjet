@@ -3,9 +3,10 @@
 //! keys as hex. `Debug` never shows key bytes.
 
 use rp_proto::regist::RegistResult;
+use rp_sys::atomic_file::{self, Existing};
 use std::fmt;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -182,12 +183,7 @@ impl RegistFile {
         let mac = self.file_mac()?;
         create_private_dir(dir)?;
         let path = dir.join(format!("{mac}.regist"));
-        let tmp = dir.join(format!(".{mac}.regist.tmp"));
-        {
-            let mut f = create_private_file(&tmp)?;
-            f.write_all(self.to_text().as_bytes())?;
-            f.sync_all()?;
-        }
+        let staged = atomic_file::stage(&path, self.to_text().as_bytes(), 0o600)?;
         for entry in fs::read_dir(dir)? {
             let old = entry?.path();
             if old.extension().is_some_and(|e| e == "regist") && mac_of(&old).is_some_and(|m| m.eq_ignore_ascii_case(mac)) {
@@ -198,7 +194,7 @@ impl RegistFile {
         if fs::symlink_metadata(&path).is_ok() {
             move_to_backup(&path)?;
         }
-        fs::rename(&tmp, &path)?;
+        staged.put(&path, Existing::Replace)?;
         Ok(path)
     }
 
@@ -208,16 +204,15 @@ impl RegistFile {
     pub fn save_aside(&self, dir: &Path) -> io::Result<PathBuf> {
         let mac = self.file_mac()?;
         create_private_dir(dir)?;
+        let first = dir.join(format!("{mac}.regist.new"));
+        let staged = atomic_file::stage(&first, self.to_text().as_bytes(), 0o600)?;
         for n in 1u32.. {
-            let path = dir.join(if n == 1 { format!("{mac}.regist.new") } else { format!("{mac}.regist.new{n}") });
-            let mut f = match create_new_private_file(&path) {
-                Ok(f) => f,
+            let path = if n == 1 { first.clone() } else { dir.join(format!("{mac}.regist.new{n}")) };
+            match staged.put(&path, Existing::Keep) {
+                Ok(()) => return Ok(path),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
-            };
-            f.write_all(self.to_text().as_bytes())?;
-            f.sync_all()?;
-            return Ok(path);
+            }
         }
         unreachable!("u32 side file names exhausted")
     }
@@ -258,32 +253,6 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 fn create_private_dir(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)
-}
-
-#[cfg(unix)]
-fn create_private_file(path: &Path) -> io::Result<fs::File> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-    // `mode` applies only on create; a leftover tmp file may be looser.
-    f.set_permissions(fs::Permissions::from_mode(0o600))?;
-    Ok(f)
-}
-
-/// Fails with `AlreadyExists` rather than open anything already there (a symlink included).
-#[cfg(unix)]
-fn create_new_private_file(path: &Path) -> io::Result<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
-}
-
-#[cfg(not(unix))]
-fn create_new_private_file(path: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new().write(true).create_new(true).open(path)
-}
-
-#[cfg(not(unix))]
-fn create_private_file(path: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new().write(true).create(true).truncate(true).open(path)
 }
 
 #[cfg(test)]
