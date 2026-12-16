@@ -774,7 +774,6 @@ fn stream(
     let tag: [u8; 4] = random()?;
     let base = cx.base;
     let start_us = us_since(base);
-    let deadline_us = cx.tuning.deadline_us.unwrap_or(2 * SECOND_US / fps as u64);
     // Owned by this (receive) thread; the input thread gets a `feedback_tx` handle.
     let mut s = match Stream::new(StreamConfig {
         link: LinkConfig {
@@ -788,7 +787,7 @@ fn stream(
             path_mtu: path_mtu as usize,
             verbose: v,
         },
-        media: MediaConfig { codec, fps, deadline_us, start_us, verbose: v, drop_frame_every: cx.tuning.drop_frame_every, idr_wait_on_loss: cx.tuning.idr_wait_on_loss },
+        media: MediaConfig { media: crate::stream::recording::Media { codec, fps, knobs: cx.tuning.media }, start_us, verbose: v },
         no_video_us: size.fallback().map(|_| NO_VIDEO_US),
         // Only with a lower level to go to, and a login that restarts unattended.
         step_down: !cx.passcode_login && reach.can_restart() && resilience::lower(level).is_some(),

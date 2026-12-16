@@ -53,6 +53,7 @@ pub use rp_proto::controller::ControllerState;
 pub use rp_proto::stream::Codec;
 pub use passcode::PasscodeError;
 pub use quality::{BadHeight, Height};
+pub use stream::media_rx::MediaKnobs;
 
 /// Locks, keeping the data if a panicking thread poisoned the mutex.
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -191,8 +192,8 @@ pub type ReportHook = Box<dyn FnMut(&Report) + Send>;
 /// [`Session::start`] uses.
 #[derive(Default)]
 pub struct Tuning {
-    /// Frame assembly deadline; default two frame intervals.
-    pub deadline_us: Option<u64>,
+    /// How each stream receives (frame deadline, test knobs).
+    pub media: MediaKnobs,
     /// Control-plane log lines on stderr (never key material, never per frame).
     pub verbose: bool,
     /// Called once a second (and once at the end with `last`) from the event thread.
@@ -202,16 +203,6 @@ pub struct Tuning {
     /// Never wake the console: one in rest mode, or not answering, ends the session with
     /// `Unreachable` (`rp rest` must not wake what it is putting to sleep).
     pub no_wake: bool,
-    /// Test knob: drop every Nth assembled non-IDR frame. The frame never reaches the sink;
-    /// the client reports it as corrupt (a `Corrupt` gap report) and does not ask for an IDR.
-    /// For measuring whether the console stops referencing the lost picture. `None` (the
-    /// default) and `Some(0)` drop nothing.
-    pub drop_frame_every: Option<u32>,
-    /// Escape hatch for A/B runs: after a lost H.265 frame, wait for an IDR as before (every
-    /// frame held back until it arrives). Default false: H.265 skips only the frames that
-    /// reference a lost picture and asks for an IDR only when that goes on for 150 ms
-    /// (docs/video-loss-concealment.md). H.264 always waits for an IDR.
-    pub idr_wait_on_loss: bool,
     /// Record each stream's decrypted media for `rp-bench` (see `stream::recording`): the first
     /// stream to this path, the n-th to `<stem>-<n>.<ext>` beside it. Holds the game's video
     /// and audio, never key material. None (the default): nothing is recorded. Only a `.rprec`

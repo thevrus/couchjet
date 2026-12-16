@@ -90,7 +90,7 @@ unchanged.
 
 ## Escape hatch
 
-`Tuning::idr_wait_on_loss` (CLI: `--idr-wait-on-loss`, for `rp stream` and `rp play`) restores
+`MediaKnobs::idr_wait_on_loss` (in `Tuning::media`) (CLI: `--idr-wait-on-loss`, for `rp stream` and `rp play`) restores
 the old behaviour for H.265 for A/B runs: on a loss the assembler asks for an IDR and holds back
 every frame until it arrives. H.264 always works the old way.
 

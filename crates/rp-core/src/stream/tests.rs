@@ -154,7 +154,7 @@ const UP: u64 = 4_000;
 fn stream_config(height: u32) -> StreamConfig {
     StreamConfig {
         link: config(MTU),
-        media: MediaConfig { codec: ProtoCodec::H265, fps: 60, deadline_us: 33_000, start_us: 0, verbose: false, drop_frame_every: None, idr_wait_on_loss: false },
+        media: recording::Media { codec: ProtoCodec::H265, fps: 60, knobs: media_rx::MediaKnobs { deadline_us: Some(33_000), drop_frame_every: None, idr_wait_on_loss: false } }.config(),
         // As the engine sets it: a no-video deadline above 1080p.
         no_video_us: (height > 1080).then_some(3 * SECOND_US),
         step_down: false,
@@ -589,7 +589,7 @@ mod recorded {
     fn recorded_run(path: &std::path::Path, deadline_us: u64) -> (Run, Vec<Vec<u8>>) {
         let mut cfg = stream_config(1080);
         cfg.link.rpcrypt = RpCrypt::init_auth(Target::Ps5_1, &NONCE, &MORNING).unwrap();
-        cfg.media.deadline_us = deadline_us;
+        cfg.media.media.knobs.deadline_us = Some(deadline_us);
         let mut s = Stream::new(cfg).unwrap();
         s.record(Writer::create(path, recording::RING_BYTES, 0).unwrap());
         let mut r = Run { s, io: ScriptIo::default(), console: FakeConsole::new() };

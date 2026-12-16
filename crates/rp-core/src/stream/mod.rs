@@ -163,8 +163,8 @@ struct Upper {
 impl Stream {
     /// Fails only when Takion will not construct ([`End::Setup`]).
     pub(crate) fn new(cfg: StreamConfig) -> Result<Self, End> {
-        let codec = cfg.media.codec;
-        let rec_media = recording::Media::of(&cfg.media);
+        let rec_media = cfg.media.media;
+        let codec = rec_media.codec;
         Ok(Self {
             link: Link::new(cfg.link)?,
             up: Upper {

@@ -15,7 +15,8 @@
 //! (the replay polls only at those) and a `u16` profile count in `Info`.
 
 use super::io::{LinkFacts, NetSample, StreamIo};
-use super::media_rx::{Ask, MediaConfig, MediaRx};
+use super::SECOND_US;
+use super::media_rx::{Ask, MediaConfig, MediaKnobs, MediaRx};
 use crate::Counters;
 use rp_proto::av::AvHeader;
 use rp_proto::stream::{AUDIO_HEADER_SIZE, Codec, StreamInfo, VideoProfile};
@@ -59,41 +60,23 @@ const DIR_IN: u8 = 0;
 const DIR_OUT: u8 = 1;
 const DIR_NONE: u8 = 2;
 
-/// The media settings a replay builds its [`MediaRx`] from.
+/// How a stream's [`MediaRx`] receives: what a recording keeps so a replay builds the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Media {
     pub codec: Codec,
     pub fps: u32,
-    pub deadline_us: u64,
-    /// The live run's test knob ([`crate::Tuning::drop_frame_every`]); a replay drops the same.
-    pub drop_frame_every: Option<u32>,
-    /// The live run waited for an IDR after a loss instead of concealing it.
-    pub idr_wait_on_loss: bool,
+    pub knobs: MediaKnobs,
 }
 
 impl Media {
-    /// The settings a stream's MediaRx was built with.
-    pub fn of(cfg: &MediaConfig) -> Self {
-        Self {
-            codec: cfg.codec,
-            fps: cfg.fps,
-            deadline_us: cfg.deadline_us,
-            drop_frame_every: cfg.drop_frame_every,
-            idr_wait_on_loss: cfg.idr_wait_on_loss,
-        }
+    /// The frame assembly deadline, [`MediaKnobs::deadline_us`] or its default.
+    pub fn deadline_us(&self) -> u64 {
+        self.knobs.deadline_us.unwrap_or(2 * SECOND_US / u64::from(self.fps.max(1)))
     }
 
     /// A MediaRx config that behaves as the recorded one did (quiet, times from 0).
     pub fn config(&self) -> MediaConfig {
-        MediaConfig {
-            codec: self.codec,
-            fps: self.fps,
-            deadline_us: self.deadline_us,
-            start_us: 0,
-            verbose: false,
-            drop_frame_every: self.drop_frame_every,
-            idr_wait_on_loss: self.idr_wait_on_loss,
-        }
+        MediaConfig { media: *self, start_us: 0, verbose: false }
     }
 }
 
@@ -167,9 +150,9 @@ impl Record<'_> {
             Record::Start(m) => {
                 out.push(codec_byte(m.codec));
                 out.extend_from_slice(&m.fps.to_le_bytes());
-                out.extend_from_slice(&m.deadline_us.to_le_bytes());
-                out.extend_from_slice(&m.drop_frame_every.unwrap_or(0).to_le_bytes());
-                out.push(m.idr_wait_on_loss as u8);
+                out.extend_from_slice(&m.deadline_us().to_le_bytes());
+                out.extend_from_slice(&m.knobs.drop_frame_every.unwrap_or(0).to_le_bytes());
+                out.push(m.knobs.idr_wait_on_loss as u8);
             }
             Record::Info(i) => {
                 out.extend_from_slice(&i.audio_header);
@@ -490,7 +473,8 @@ impl<R: Read> Reader<R> {
                 };
                 let (fps, deadline_us) = (b.u32()?, b.u64()?);
                 let drop_frame_every = Some(b.u32()?).filter(|&n| n != 0);
-                Record::Start(Media { codec, fps, deadline_us, drop_frame_every, idr_wait_on_loss: b.u8()? != 0 })
+                let knobs = MediaKnobs { deadline_us: Some(deadline_us), drop_frame_every, idr_wait_on_loss: b.u8()? != 0 };
+                Record::Start(Media { codec, fps, knobs })
             }
             KIND_INFO => {
                 self.info.audio_header.copy_from_slice(b.take(AUDIO_HEADER_SIZE)?);

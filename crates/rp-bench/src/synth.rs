@@ -15,7 +15,7 @@
 
 use crate::CountIo;
 use rp_core::stream::io::LinkFacts;
-use rp_core::stream::media_rx::MediaRx;
+use rp_core::stream::media_rx::{MediaKnobs, MediaRx};
 use rp_core::stream::recording::{Media, Record, Writer, RING_BYTES};
 use rp_proto::av::AvHeader;
 use rp_proto::packet::AUDIO_CODEC;
@@ -69,7 +69,8 @@ pub struct Case {
 impl Case {
     /// H.264, random frames, no concealment (H.264 always waits for an IDR).
     pub fn h264() -> Self {
-        let media = Media { codec: Codec::H264, fps: FPS as u32, deadline_us: DEADLINE_US, drop_frame_every: None, idr_wait_on_loss: false };
+        let knobs = MediaKnobs { deadline_us: Some(DEADLINE_US), ..MediaKnobs::default() };
+        let media = Media { codec: Codec::H264, fps: FPS as u32, knobs };
         Self { media, header: vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 0xee], aus: vec![] }
     }
 
@@ -83,7 +84,8 @@ impl Case {
             // Parameter sets (VPS, SPS, PPS and up) form the profile header; slices are AUs.
             if (nal[0] >> 1) & 0x3f >= 32 { header.extend(unit) } else { aus.push(unit) }
         }
-        let media = Media { codec: Codec::H265, fps: FPS as u32, deadline_us: DEADLINE_US, drop_frame_every, idr_wait_on_loss };
+        let knobs = MediaKnobs { deadline_us: Some(DEADLINE_US), drop_frame_every, idr_wait_on_loss };
+        let media = Media { codec: Codec::H265, fps: FPS as u32, knobs };
         Ok(Self { media, header, aus })
     }
 }
