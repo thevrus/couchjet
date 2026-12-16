@@ -27,4 +27,4 @@ Note: main checkout has uncommitted edits in apps/apple (Controllers, Library, Q
 | W1d rp-cli Button/Console + rp-media window poll | couchjet-w1d untangle/w1d | build/sonnet medium | PARTIAL, merged (step 3 deferred) |
 | W2b rp-core R5/R6/R7 (+carried) | couchjet-w2b untangle/w2b | reason/opus medium | DONE, merged |
 | gates on refactor/untangle after W2a | - | bg shell bj96i7tgz | HARNESS_GATES: PASS (test,lint,typecheck,build,swifttest) |
-| W2c rp-core R9/R10/R11 + carried | couchjet-w2c untangle/w2c | reason/opus medium | sent (agent ae476aca90d3850dc) |
+| W2c rp-core R9/R10/R11 + carried | couchjet-w2c untangle/w2c | reason/opus medium | DONE, merged |

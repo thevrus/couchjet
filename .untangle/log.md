@@ -78,3 +78,9 @@ Each root fix below solves the per-area fixes nested beneath it.
   Carried to W3 (ffi/apps): export Height/picture_for; typed PasscodeError/BadHeight over FFI; EngineConfig codec instead of hdr bool; Overrides into sinks as config; Apple CALayer flags + Android JNI statics -> typed setter.
   Carried to cleanup: SECOND_US x3 (engine.rs, stream/mod.rs, stream/loss_watch.rs); stream no_video_us two meanings.
   Merged tree 911/0/12, clippy clean, deslop ok.
+- W2c merged (R9 state.rs owners; R10 rp-net path.rs + new rp-sys crate (qos, lock, atomic_file); R11 RegistFile::save_new_pairing, config_dir, same_console_name, target_text; wake_credential in rp-proto; SECOND_US once).
+  Bugs fixed: Windows on_physical_lan always false -> never woke (cfg-only, NOT COMPILED); regist tmp file followed planted symlink (now random create-new); target written via Debug; Rust name matching stricter than apps; pair_console dropped keys on save failure (now side file).
+  Behaviour: `rp regist` prints to_text() (single spaces); name lookup folds accents/curly apostrophe; stop flag reads SeqCst.
+  New dep: unicode-normalization in rp-core (CI checks advisories only).
+  Carried to W3: export config_dir, same_console_name, internet_only_id/manual_id, subnets/path_to, target_text; apps drop sameName/~/.config/rp/localSubnets/VPN.swift. rp-psn playable name match ASCII-only (needs matcher lower). Tests wave: side-file-on-failure branch lost its test.
+  Ownership: rp-sys owner undecided (AGENTS.md crate list).
