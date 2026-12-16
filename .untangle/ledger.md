@@ -23,5 +23,5 @@ Note: main checkout has uncommitted edits in apps/apple (Controllers, Library, Q
 ## Wave 2
 | id | worktree/branch | route | status |
 |---|---|---|---|
-| W2a rp-core R4 + R1/R2 consumers + rp-media Codec drop | couchjet-w2a untangle/w2a | reason/opus medium | sent |
-| W1d rp-cli Button/Console + rp-media window poll | couchjet-w1d untangle/w1d | build/sonnet medium | sent |
+| W2a rp-core R4 + R1/R2 consumers + rp-media Codec drop | couchjet-w2a untangle/w2a | reason/opus medium | sent (agent a2a31cdd2404db744) |
+| W1d rp-cli Button/Console + rp-media window poll | couchjet-w1d untangle/w1d | build/sonnet medium | sent (agent aa0cc510c44886d11) |
