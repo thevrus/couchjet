@@ -15,8 +15,7 @@
 //! (the replay polls only at those) and a `u16` profile count in `Info`.
 
 use super::io::{LinkFacts, NetSample, StreamIo};
-use super::SECOND_US;
-use super::media_rx::{Ask, MediaConfig, MediaKnobs, MediaRx};
+use super::media_rx::{Ask, Media, MediaKnobs, MediaRx};
 use crate::Counters;
 use rp_proto::av::AvHeader;
 use rp_proto::stream::{AUDIO_HEADER_SIZE, Codec, StreamInfo, VideoProfile};
@@ -59,26 +58,6 @@ const KIND_POLL: u8 = 8;
 const DIR_IN: u8 = 0;
 const DIR_OUT: u8 = 1;
 const DIR_NONE: u8 = 2;
-
-/// How a stream's [`MediaRx`] receives: what a recording keeps so a replay builds the same.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Media {
-    pub codec: Codec,
-    pub fps: u32,
-    pub knobs: MediaKnobs,
-}
-
-impl Media {
-    /// The frame assembly deadline, [`MediaKnobs::deadline_us`] or its default.
-    pub fn deadline_us(&self) -> u64 {
-        self.knobs.deadline_us.unwrap_or(2 * SECOND_US / u64::from(self.fps.max(1)))
-    }
-
-    /// A MediaRx config that behaves as the recorded one did (quiet, times from 0).
-    pub fn config(&self) -> MediaConfig {
-        MediaConfig { media: *self, start_us: 0, verbose: false }
-    }
-}
 
 /// The live run's counts, in the last record.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

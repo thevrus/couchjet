@@ -58,6 +58,7 @@ mod ctrl_io;
 mod live_io;
 pub(crate) mod policy;
 pub(crate) mod reach;
+pub(crate) mod quality;
 mod read_timeout;
 mod probe;
 mod resilience;
@@ -787,7 +788,7 @@ fn stream(
             path_mtu: path_mtu as usize,
             verbose: v,
         },
-        media: MediaConfig { media: crate::stream::recording::Media { codec, fps, knobs: cx.tuning.media }, start_us, verbose: v },
+        media: MediaConfig { media: crate::stream::media_rx::Media { codec, fps, knobs: cx.tuning.media }, start_us, verbose: v },
         no_video_us: size.fallback().map(|_| NO_VIDEO_US),
         // Only with a lower level to go to, and a login that restarts unattended.
         step_down: !cx.passcode_login && reach.can_restart() && resilience::lower(level).is_some(),

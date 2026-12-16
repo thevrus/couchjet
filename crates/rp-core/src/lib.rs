@@ -27,7 +27,6 @@ mod pair;
 mod passcode;
 mod pipeline;
 mod qos;
-mod quality;
 mod regist_file;
 /// The stream's media half, its seam and its recordings, for `rp-bench`. Not a stable API.
 #[doc(hidden)]
@@ -52,7 +51,7 @@ pub use rp_media::{SinkStats, VideoSink};
 pub use rp_proto::controller::ControllerState;
 pub use rp_proto::stream::Codec;
 pub use passcode::PasscodeError;
-pub use quality::{BadHeight, Height};
+pub use engine::quality::{BadHeight, Height};
 pub use stream::media_rx::MediaKnobs;
 
 /// Locks, keeping the data if a panicking thread poisoned the mutex.

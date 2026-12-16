@@ -6,7 +6,7 @@
 //! console leaves as [`Ask`]s for the caller to send.
 
 use super::io::{Configure, LinkFacts, NetSample, StreamIo};
-use super::recording::Media;
+use super::SECOND_US;
 use super::ref_gate::RefGate;
 use crate::idr::IdrPacer;
 use crate::{netcheck, Counters, SessionEvent};
@@ -42,7 +42,27 @@ pub struct MediaKnobs {
     pub idr_wait_on_loss: bool,
 }
 
-/// Built inside rp-core only (the engine, or [`super::recording::Media::config`] for a replay).
+/// How a stream's [`MediaRx`] receives: what a recording keeps so a replay builds the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Media {
+    pub codec: Codec,
+    pub fps: u32,
+    pub knobs: MediaKnobs,
+}
+
+impl Media {
+    /// The frame assembly deadline, [`MediaKnobs::deadline_us`] or its default.
+    pub fn deadline_us(&self) -> u64 {
+        self.knobs.deadline_us.unwrap_or(2 * SECOND_US / u64::from(self.fps.max(1)))
+    }
+
+    /// A MediaRx config that behaves as the recorded one did (quiet, times from 0).
+    pub fn config(&self) -> MediaConfig {
+        MediaConfig { media: *self, start_us: 0, verbose: false }
+    }
+}
+
+/// Built inside rp-core only (the engine, or [`Media::config`] for a replay).
 pub struct MediaConfig {
     pub(crate) media: Media,
     /// When the stream's Takion started (µs, session clock), for the first-frame log line.

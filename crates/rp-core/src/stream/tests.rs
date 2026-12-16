@@ -154,7 +154,7 @@ const UP: u64 = 4_000;
 fn stream_config(height: u32) -> StreamConfig {
     StreamConfig {
         link: config(MTU),
-        media: recording::Media { codec: ProtoCodec::H265, fps: 60, knobs: media_rx::MediaKnobs { deadline_us: Some(33_000), drop_frame_every: None, idr_wait_on_loss: false } }.config(),
+        media: media_rx::Media { codec: ProtoCodec::H265, fps: 60, knobs: media_rx::MediaKnobs { deadline_us: Some(33_000), drop_frame_every: None, idr_wait_on_loss: false } }.config(),
         // As the engine sets it: a no-video deadline above 1080p.
         no_video_us: (height > 1080).then_some(3 * SECOND_US),
         step_down: false,

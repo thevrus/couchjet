@@ -157,7 +157,7 @@ struct Upper {
     /// The recorder, only when one was asked for: off, it costs a branch per AV packet.
     tap: Option<Tap>,
     /// For the recorder's first record.
-    rec_media: recording::Media,
+    rec_media: media_rx::Media,
 }
 
 impl Stream {
