@@ -49,3 +49,8 @@ Each root fix below solves the per-area fixes nested beneath it.
 
 ## Rulings
 (rejected or deferred findings, one line each, with the reason)
+- W1c merged (rp-cli/rp-psn). Bugs fixed: Ctrl-C ignored during PSN wait; CLI/ffi disagreed on sign-in-again errors; two SIGINT handlers; dropped interrupt-thread error.
+  Carried to W2 (rp-core): Reach accepts the PSN link (rp-cli psn_cmd::link, rp-ffi link_to stop copying fields); RegistFile::save_new_pairing used by rp-cli save_pairing and rp-ffi register_and_save; CLI's own default frame deadline in session/live.rs (p4.F2).
+  Carried to rp-media: window::run_app gets a done/quit poll, then delete rp-cli session/app_window.rs (p4.F8).
+  Product decision: PsnConsole::main_ps4 has no caller outside tests (PS4 internet play unreachable) — ask user.
+  Ruling: `rp rest` exit code kept at 1 (help says 3): behaviour preserved, flag to user.
