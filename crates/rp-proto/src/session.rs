@@ -10,6 +10,7 @@
 //!    see [`MAX_INIT_REQUESTS`]). On success build the ctrl crypto with
 //!    [`RpCrypt::init_auth`]`(target, nonce, rp_key)` and continue in [`crate::ctrl`].
 
+use crate::http;
 use crate::rpcrypt::{self, RpCrypt, RpCryptError};
 use crate::target::Target;
 use base64::Engine as _;
@@ -120,22 +121,14 @@ pub fn init_request(target: Target, host: &str, regist_key: &[u8; 16]) -> Result
 /// address and the port the hole was punched to.
 pub fn init_request_at(target: Target, host: &str, port: u16, regist_key: &[u8; 16]) -> Result<Vec<u8>, SessionError> {
     let rp_version = target.rp_version().ok_or(SessionError::UnknownTarget)?;
-    let req = format!(
-        "GET {} HTTP/1.1\r\n\
-         Host: {host}:{port}\r\n\
-         User-Agent: remoteplay Windows\r\n\
-         Connection: close\r\n\
-         Content-Length: 0\r\n\
-         RP-Registkey: {}\r\n\
-         Rp-Version: {rp_version}\r\n\
-         \r\n",
-        init_path(target),
-        regist_key_hex(regist_key),
-    );
-    if req.len() >= HTTP_BUF_SIZE {
-        return Err(SessionError::RequestTooLong);
-    }
-    Ok(req.into_bytes())
+    http::request(
+        &format!("GET {} HTTP/1.1\r\nHost: {host}:{port}\r\n", init_path(target)),
+        "close",
+        0,
+        &[("RP-Registkey", &regist_key_hex(regist_key)), ("Rp-Version", rp_version)],
+        HTTP_BUF_SIZE,
+    )
+    .ok_or(SessionError::RequestTooLong)
 }
 
 /// Parses an `RP-Version` value into a target.
@@ -147,66 +140,6 @@ pub fn rp_version_parse(s: &str, is_ps5: bool) -> Option<Target> {
         (false, "10.0") => Some(Target::Ps4_10),
         _ => None,
     }
-}
-
-/// Parsed HTTP response header. Header order is the wire order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HttpResponse<'a> {
-    pub code: u32,
-    pub headers: Vec<(&'a str, &'a str)>,
-    /// Length of the header including the final `\r\n\r\n`.
-    pub header_len: usize,
-}
-
-impl<'a> HttpResponse<'a> {
-    /// First header with this exact (case-sensitive) name, matching a last-assignment-wins
-    /// scan of the reversed header list.
-    pub fn get(&self, key: &str) -> Option<&'a str> {
-        self.headers.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
-    }
-
-    pub fn get_ignore_case(&self, key: &str) -> Option<&'a str> {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| *v)
-    }
-}
-
-/// Parse an HTTP/1.1 response header once `\r\n\r\n` is in `buf`.
-/// `Ok(None)` = need more bytes. Header must fit `max_header`.
-pub(crate) fn parse_http_header(buf: &[u8], max_header: usize) -> Result<Option<HttpResponse<'_>>, SessionError> {
-    let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
-        if buf.len() >= max_header {
-            return Err(SessionError::BadResponse("header too long"));
-        }
-        return Ok(None);
-    };
-    let header_len = end + 4;
-    if header_len > max_header {
-        return Err(SessionError::BadResponse("header too long"));
-    }
-    let text = std::str::from_utf8(&buf[..end]).map_err(|_| SessionError::BadResponse("non-UTF-8 header"))?;
-    let mut lines = text.split("\r\n");
-    let status = lines.next().unwrap_or_default();
-    let rest = status
-        .strip_prefix("HTTP/1.1 ")
-        .ok_or(SessionError::BadResponse("not HTTP/1.1"))?;
-    let digits: &str = &rest[..rest.bytes().take_while(u8::is_ascii_digit).count()];
-    let code: u32 = digits.parse().map_err(|_| SessionError::BadResponse("bad status"))?;
-    if code == 0 {
-        return Err(SessionError::BadResponse("bad status"));
-    }
-    let mut headers = Vec::new();
-    for line in lines {
-        let (k, v) = line.split_once(':').ok_or(SessionError::BadResponse("header line without ':'"))?;
-        if k.is_empty() {
-            return Err(SessionError::BadResponse("empty header name"));
-        }
-        let v = v.strip_prefix(' ').unwrap_or(v);
-        if v.is_empty() {
-            return Err(SessionError::BadResponse("empty header value"));
-        }
-        headers.push((k, v));
-    }
-    Ok(Some(HttpResponse { code, headers, header_len }))
 }
 
 /// Outcome of the session init request.
@@ -242,24 +175,15 @@ impl std::fmt::Debug for InitResult {
     }
 }
 
-/// C `strtoul(value, NULL, 16)`: optional `0x`, hex digits up to the first non-digit.
-fn strtoul_hex(s: &str) -> u32 {
-    let s = s.trim_start();
-    let s = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
-    s.chars()
-        .map_while(|c| c.to_digit(16))
-        .fold(0u64, |acc, d| (acc << 4 | u64::from(d)).min(u64::from(u32::MAX))) as u32
-}
-
 /// Parse the init response. `target` is the target the request
 /// was sent with. `Ok(None)`: header incomplete.
 pub fn parse_init_response(buf: &[u8], target: Target) -> Result<Option<InitResult>, SessionError> {
-    let Some(resp) = parse_http_header(buf, HTTP_BUF_SIZE)? else {
+    let Some(resp) = http::parse_response(buf, HTTP_BUF_SIZE).map_err(SessionError::BadResponse)? else {
         return Ok(None);
     };
-    let nonce = resp.get("RP-Nonce");
-    let rp_version = resp.get_ignore_case("RP-Version").map(str::to_owned);
-    let reason = resp.get("RP-Application-Reason").map(strtoul_hex).unwrap_or(0);
+    let nonce = resp.headers.get("RP-Nonce");
+    let rp_version = resp.headers.get_ignore_case("RP-Version").map(str::to_owned);
+    let reason = resp.headers.reason().unwrap_or(0);
 
     if resp.code == 200
         && let Some(nonce) = nonce

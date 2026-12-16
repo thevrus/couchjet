@@ -34,7 +34,7 @@ impl Target {
     /// Map a discovery `system-version` to a target.
     /// `system_version` is parsed like C `atoi`.
     pub fn from_system_version(system_version: &str, is_ps5: bool) -> Target {
-        let version = atoi(system_version);
+        let version = crate::http::c_atoi(system_version);
         if version >= 8_050_001 && is_ps5 {
             Target::Ps5_1
         } else if version >= 8_050_000 && is_ps5 {
@@ -49,21 +49,6 @@ impl Target {
             Target::Ps4Unknown
         }
     }
-}
-
-/// C `atoi`: optional leading whitespace and sign, then decimal digits up to the first non-digit.
-fn atoi(s: &str) -> i64 {
-    let s = s.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
-    let (neg, digits) = match s.as_bytes().first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    let mut v: i64 = 0;
-    for b in digits.bytes().take_while(u8::is_ascii_digit) {
-        v = v.saturating_mul(10).saturating_add(i64::from(b - b'0'));
-    }
-    if neg { -v } else { v }
 }
 
 #[cfg(test)]

@@ -6,8 +6,9 @@
 use rp_proto::av::{AvHeader, PacketStats};
 use rp_proto::fec;
 use rp_proto::frame::{AudioReceiver, FrameAssembler, FrameAssemblerConfig, FrameEvent};
+use rp_proto::packet::NoCrypto;
 use rp_proto::takion::{
-    NoCrypto, Takion, TakionConfig, TakionEvent, TakionSink, encode_cookie_ack, encode_init_ack, InitPayload,
+    Takion, TakionConfig, TakionEvent, TakionSink, encode_cookie_ack, encode_init_ack, InitPayload,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

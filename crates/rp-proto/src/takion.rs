@@ -20,10 +20,10 @@
 
 use crate::av::{self, AvHeader, AvVersion};
 use crate::packet::{be16, be32};
-pub use crate::packet::{
-    GMAC_SIZE, KeyState, PACKET_BASE_TYPE_MASK, PACKET_TYPE_AUDIO, PACKET_TYPE_CLIENT_INFO, PACKET_TYPE_CONGESTION,
-    PACKET_TYPE_CONTROL, PACKET_TYPE_FEEDBACK_HISTORY, PACKET_TYPE_FEEDBACK_STATE, PACKET_TYPE_HANDSHAKE,
-    PACKET_TYPE_VIDEO, seq16_gt, seq16_lt, seq32_gt, seq32_lt,
+use crate::packet::{
+    KeyState, PACKET_BASE_TYPE_MASK, PACKET_TYPE_AUDIO, PACKET_TYPE_CONGESTION, PACKET_TYPE_CONTROL,
+    PACKET_TYPE_FEEDBACK_HISTORY, PACKET_TYPE_FEEDBACK_STATE, PACKET_TYPE_VIDEO, PAYLOAD_KEY_OFFSET, PacketCrypto,
+    PacketError, packet_mac, read_key_pos_low, seq16_gt, seq16_lt, seq32_gt, seq32_lt,
 };
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -127,93 +127,13 @@ impl std::fmt::Display for TakionError {
 
 impl std::error::Error for TakionError {}
 
-// ---------------------------------------------------------------------------------------------
-// Crypto seam
-
-/// Per-direction packet crypto. `gkcrypt` implements this.
-pub trait PacketCrypto {
-    /// 4-byte GMAC over `data` at key position `key_pos`.
-    fn gmac(&mut self, key_pos: u64, data: &[u8]) -> [u8; GMAC_SIZE];
-    /// XOR the keystream starting at `key_pos` into `buf` (the same
-    /// operation encrypts).
-    fn decrypt(&mut self, key_pos: u64, buf: &mut [u8]);
-}
-
-/// Crypto disabled: zero MAC, identity transform. For tests and `enable_crypt = false` sessions.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NoCrypto;
-
-impl PacketCrypto for NoCrypto {
-    fn gmac(&mut self, _key_pos: u64, _data: &[u8]) -> [u8; GMAC_SIZE] {
-        [0; GMAC_SIZE]
-    }
-    fn decrypt(&mut self, _key_pos: u64, _buf: &mut [u8]) {}
-}
-
-/// MAC field offset for a packet base type.
-pub fn mac_offset(base_type: u8) -> Option<usize> {
-    match base_type {
-        PACKET_TYPE_CONTROL => Some(5),
-        PACKET_TYPE_VIDEO | PACKET_TYPE_AUDIO => Some(0xa),
-        PACKET_TYPE_CONGESTION => Some(7),
-        _ => None,
-    }
-}
-
-/// key_pos field offset for a packet base type.
-pub fn key_pos_offset(base_type: u8) -> Option<usize> {
-    match base_type {
-        PACKET_TYPE_CONTROL => Some(9),
-        PACKET_TYPE_VIDEO | PACKET_TYPE_AUDIO => Some(0xe),
-        PACKET_TYPE_CONGESTION => Some(0xb),
-        _ => None,
-    }
-}
-
-fn read_key_pos_low(buf: &[u8]) -> Result<u32, TakionError> {
-    let base = *buf.first().ok_or(TakionError::BufTooSmall)? & PACKET_BASE_TYPE_MASK;
-    let off = key_pos_offset(base).ok_or(TakionError::InvalidData)?;
-    if buf.len() < off + 4 {
-        return Err(TakionError::BufTooSmall);
-    }
-    Ok(be32(&buf[off..]))
-}
-
-/// Zeroes the MAC field, computes the GMAC (with
-/// the key_pos field zeroed for CONTROL and CONGESTION) and writes it into the packet.
-/// Returns `(new_mac, old_mac)`. With `crypt = None` the MAC field is left zeroed.
-pub fn packet_mac<C: PacketCrypto + ?Sized>(
-    crypt: Option<&mut C>,
-    buf: &mut [u8],
-    key_pos: u64,
-) -> Result<([u8; GMAC_SIZE], [u8; GMAC_SIZE]), TakionError> {
-    let base = *buf.first().ok_or(TakionError::BufTooSmall)? & PACKET_BASE_TYPE_MASK;
-    let (mo, ko) = match (mac_offset(base), key_pos_offset(base)) {
-        (Some(m), Some(k)) => (m, k),
-        _ => return Err(TakionError::InvalidData),
-    };
-    if buf.len() < mo + GMAC_SIZE || buf.len() < ko + 4 {
-        return Err(TakionError::BufTooSmall);
-    }
-    let mut old = [0u8; GMAC_SIZE];
-    old.copy_from_slice(&buf[mo..mo + GMAC_SIZE]);
-    buf[mo..mo + GMAC_SIZE].fill(0);
-    if let Some(crypt) = crypt {
-        let zero_kp = base == PACKET_TYPE_CONTROL || base == PACKET_TYPE_CONGESTION;
-        let mut kp_tmp = [0u8; 4];
-        if zero_kp {
-            kp_tmp.copy_from_slice(&buf[ko..ko + 4]);
-            buf[ko..ko + 4].fill(0);
-        }
-        let mac = crypt.gmac(key_pos, buf);
-        buf[mo..mo + GMAC_SIZE].copy_from_slice(&mac);
-        if zero_kp {
-            buf[ko..ko + 4].copy_from_slice(&kp_tmp);
+impl From<PacketError> for TakionError {
+    fn from(e: PacketError) -> Self {
+        match e {
+            PacketError::BufTooSmall => Self::BufTooSmall,
+            PacketError::UnknownType => Self::InvalidData,
         }
     }
-    let mut new = [0u8; GMAC_SIZE];
-    new.copy_from_slice(&buf[mo..mo + GMAC_SIZE]);
-    Ok((new, old))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -868,22 +788,30 @@ impl<C: PacketCrypto> LocalCrypt<C> {
     /// gmac]`, payload encrypted at `key_pos + 16`, GMAC over the whole packet with key_pos set.
     fn send_feedback(&mut self, base: u8, seq: u16, n: u8, payload: &[u8], sink: &mut impl TakionSink) -> bool {
         const HEADER: usize = 0xc;
-        if self.crypt.is_none() || HEADER + payload.len() > MAX_DATAGRAM {
+        if HEADER + payload.len() > MAX_DATAGRAM {
             return false;
         }
-        let key_pos = self.advance(payload.len() + CRYPT_BLOCK_SIZE);
-        let Some(crypt) = self.crypt.as_mut() else { return false };
         let mut b = [0u8; MAX_DATAGRAM];
         let len = HEADER + payload.len();
         b[0] = base;
         b[1..3].copy_from_slice(&seq.to_be_bytes());
         b[3] = n;
-        b[4..8].copy_from_slice(&(key_pos as u32).to_be_bytes());
         b[HEADER..len].copy_from_slice(payload);
-        crypt.decrypt(key_pos + CRYPT_BLOCK_SIZE as u64, &mut b[HEADER..len]);
-        let mac = crypt.gmac(key_pos, &b[..len]);
-        b[8..12].copy_from_slice(&mac);
-        sink.transmit(&b[..len]);
+        self.seal_and_send(&mut b[..len], HEADER, sink)
+    }
+
+    /// Advances the key position by the payload plus 16 and sends `buf` sealed with
+    /// [`crate::packet::seal`]. False (nothing sent) without local crypto.
+    fn seal_and_send(&mut self, buf: &mut [u8], payload_offset: usize, sink: &mut impl TakionSink) -> bool {
+        if self.crypt.is_none() {
+            return false;
+        }
+        let key_pos = self.advance(buf.len() - payload_offset + CRYPT_BLOCK_SIZE);
+        let Some(crypt) = self.crypt.as_mut() else { return false };
+        if crate::packet::seal(crypt, buf, payload_offset, key_pos).is_err() {
+            return false;
+        }
+        sink.transmit(buf);
         true
     }
 
@@ -1182,7 +1110,7 @@ impl<C: PacketCrypto> Takion<C> {
         let Ok(header) = av::parse(self.av_version, buf, &mut self.key_state) else { return };
         let data = &mut buf[header.data_offset..header.data_offset + header.data_len];
         if let Some(c) = self.crypt_remote.as_mut() {
-            c.decrypt(header.key_pos + CRYPT_BLOCK_SIZE as u64, data);
+            c.decrypt(header.key_pos + PAYLOAD_KEY_OFFSET, data);
         }
         sink.event(TakionEvent::Av { header, data });
     }
@@ -1362,21 +1290,8 @@ impl<C: PacketCrypto> Takion<C> {
 
     /// Seals and sends one mic datagram.
     /// Returns false (nothing sent) before local crypto is installed.
-    pub fn send_mic(&mut self, packet: crate::mic::MicPacket, sink: &mut impl TakionSink) -> bool {
-        let mut l = lock_local(&self.local);
-        if l.crypt.is_none() {
-            return false;
-        }
-        let key_pos = l.advance(packet.key_stream_len());
-        let Some(crypt) = l.crypt.as_mut() else { return false };
-        let crypt = std::cell::RefCell::new(crypt);
-        let b = packet.seal(
-            key_pos,
-            |pos, buf| crypt.borrow_mut().decrypt(pos, buf),
-            |pos, data| crypt.borrow_mut().gmac(pos, data),
-        );
-        sink.transmit(&b);
-        true
+    pub fn send_mic(&mut self, mut packet: crate::mic::MicPacket, sink: &mut impl TakionSink) -> bool {
+        lock_local(&self.local).seal_and_send(&mut packet.buf, packet.payload_offset, sink)
     }
 
     /// Installs crypto. When remote crypto becomes available, queued
@@ -1423,6 +1338,7 @@ impl<C: PacketCrypto> Takion<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::packet::NoCrypto;
 
     // ---- seqnum ----
 

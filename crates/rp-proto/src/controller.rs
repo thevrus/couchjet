@@ -741,7 +741,7 @@ impl Iterator for Poll<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::takion::KeyState;
+    use crate::packet::KeyState;
 
     // ---- key state ----
 

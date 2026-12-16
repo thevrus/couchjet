@@ -14,8 +14,8 @@ use rp_proto::frame::{FrameAssembler, FrameAssemblerConfig, FrameEvent};
 use rp_proto::gkcrypt::GkCrypt;
 use rp_proto::takion::{
     InitPayload, Takion, TakionConfig, TakionEvent, TakionSink, encode_cookie_ack, encode_init_ack,
-    packet_mac,
 };
+use rp_proto::packet::packet_mac;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread;

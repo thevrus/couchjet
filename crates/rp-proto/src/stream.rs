@@ -18,9 +18,6 @@ pub const AUDIO_HEADER_SIZE: usize = 14;
 pub const VIDEO_PROFILES_MAX: usize = 8;
 /// Launch-spec JSON buffer.
 const LAUNCH_SPEC_JSON_BUF_SIZE: usize = 1024;
-/// Microphone audio header (spec 5.6).
-pub const MIC_AUDIO_HEADER: [u8; AUDIO_HEADER_SIZE] =
-    [0x01, 0x10, 0x00, 0x00, 0xbb, 0x80, 0x00, 0x00, 0x01, 0xe0, 0x00, 0x00, 0x00, 0x01];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
@@ -340,7 +337,7 @@ impl StreamHandshake {
             StreamEvent::Send(data(1, TakionMessage {
                 r#type: PayloadType::StreamInfo as i32,
                 stream_info_payload: Some(StreamInfoPayload {
-                    audio_header: MIC_AUDIO_HEADER.to_vec(),
+                    audio_header: crate::mic::STREAM_INFO_HEADER.to_vec(),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -467,7 +464,7 @@ mod tests {
         let cc = TakionMessage::decode(&sends[1].payload[..]).unwrap().controller_connection_payload.unwrap();
         assert_eq!(cc.controller_type, Some(ControllerType::DualSense as i32));
         let mic = TakionMessage::decode(&sends[2].payload[..]).unwrap().stream_info_payload.unwrap();
-        assert_eq!(mic.audio_header, MIC_AUDIO_HEADER);
+        assert_eq!(mic.audio_header, crate::mic::STREAM_INFO_HEADER);
         assert_eq!(*ev.last().unwrap(), StreamEvent::Connected);
         assert_eq!(heartbeat().payload, [0x08, 0x03]);
     }

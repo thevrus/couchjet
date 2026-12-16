@@ -6,6 +6,7 @@ pub mod rpcrypt;
 mod rpcrypt_tables;
 pub mod target;
 pub mod session;
+mod http;
 pub mod ctrl;
 pub mod stream;
 pub mod gkcrypt;

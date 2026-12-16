@@ -18,7 +18,8 @@
 //!
 //! Sans-IO: callers pass `now_us` (monotonic microseconds) and an event callback.
 
-use crate::av::{AUDIO_CODEC, AvHeader, PacketStats};
+use crate::av::{AvHeader, PacketStats};
+use crate::packet::AUDIO_CODEC;
 use crate::fec::FecDecoder;
 use crate::packet::{seq16_gt, seq16_lt};
 
@@ -557,7 +558,7 @@ mod tests {
     use super::*;
     use crate::av::{self, AvVersion};
     use crate::fec;
-    use crate::takion::KeyState;
+    use crate::packet::KeyState;
 
     #[derive(Debug, PartialEq, Eq)]
     enum Ev {

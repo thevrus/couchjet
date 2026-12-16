@@ -13,13 +13,14 @@
 //!
 //! No sockets, clocks or randomness here: the 16-byte `ambassador` nonce is a parameter.
 
+use crate::http;
 use crate::rpcrypt::{Key, RpCrypt, RpCryptError};
 use crate::session::reason_string;
 use crate::target::Target;
 use base64::Engine as _;
 use std::time::Duration;
 
-pub const PORT: u16 = 9295;
+pub use crate::session::PORT;
 pub const SEARCH_TIMEOUT: Duration = Duration::from_millis(3000);
 pub const SEARCH_SLEEP: Duration = Duration::from_millis(100);
 pub const CONNECT_TIMEOUT: Duration = Duration::from_millis(3000);
@@ -131,24 +132,21 @@ pub fn request_header(
     payload_len: usize,
     local_addr: &str,
 ) -> Result<Vec<u8>, RegistError> {
-    let mut s = format!(
-        "POST {} HTTP/1.1\r\n HTTP/1.1\r\nHOST: {local_addr}\r\nUser-Agent: remoteplay Windows\r\n\
-         Connection: close\r\nContent-Length: {payload_len}\r\n",
-        request_path(target)
-    );
-    if target >= Target::Ps4_9 {
-        let ver = target
-            .rp_version()
-            .ok_or(RegistError::UnsupportedTarget(target))?;
-        s.push_str("RP-Version: ");
-        s.push_str(ver);
-        s.push_str("\r\n");
-    }
-    s.push_str("\r\n");
-    if s.len() >= HEADER_BUF_SIZE {
-        return Err(RegistError::BufTooSmall("request header"));
-    }
-    Ok(s.into_bytes())
+    let rp_version = if target >= Target::Ps4_9 {
+        Some(target.rp_version().ok_or(RegistError::UnsupportedTarget(target))?)
+    } else {
+        None
+    };
+    let extra: Vec<_> = rp_version.map(|v| ("RP-Version", v)).into_iter().collect();
+    // The second request line, ` HTTP/1.1`, and the upper-case `HOST` are what the console expects.
+    http::request(
+        &format!("POST {} HTTP/1.1\r\n HTTP/1.1\r\nHOST: {local_addr}\r\n", request_path(target)),
+        "close",
+        payload_len,
+        &extra,
+        HEADER_BUF_SIZE,
+    )
+    .ok_or(RegistError::BufTooSmall("request header"))
 }
 
 /// Request body (non-PSN).
@@ -347,29 +345,17 @@ impl Request {
 
     /// Feed all bytes received on the TCP stream so far.
     pub fn parse_response(&self, received: &[u8]) -> Result<ResponseStatus, RegistError> {
-        let Some(pos) = received.windows(4).position(|w| w == b"\r\n\r\n") else {
-            if received.len() >= RESPONSE_BUF_SIZE {
-                return Err(RegistError::BufTooSmall("response header"));
-            }
+        if received.len() >= RESPONSE_BUF_SIZE && !received.windows(4).any(|w| w == b"\r\n\r\n") {
+            return Err(RegistError::BufTooSmall("response header"));
+        }
+        let Some(resp) = http::parse_response(received, RESPONSE_BUF_SIZE).map_err(RegistError::InvalidData)? else {
             return Ok(ResponseStatus::NeedHeader);
         };
-        let header_len = pos + 4;
-        let (code, headers) = parse_http_response(&received[..header_len])?;
-
-        if code != 200 {
-            let reason = headers
-                .iter()
-                .find(|(k, _)| *k == b"RP-Application-Reason")
-                .map(|(_, v)| c_strtoul(v, 16) as u32);
-            return Err(RegistError::HttpStatus { code, reason });
+        let header_len = resp.header_len;
+        if resp.code != 200 {
+            return Err(RegistError::HttpStatus { code: i64::from(resp.code), reason: resp.headers.reason() });
         }
-
-        let mut content_length = 0usize;
-        for (k, v) in &headers {
-            if *k == b"Content-Length" {
-                content_length = c_strtoul(v, 0) as usize;
-            }
-        }
+        let content_length = resp.headers.bytes("Content-Length").map_or(0, |v| http::c_strtoul(v, 0) as usize);
         if content_length == 0 {
             return Err(RegistError::InvalidResponse(
                 "missing or invalid Content-Length",
@@ -393,164 +379,43 @@ impl Request {
 
 /// Parses the decrypted response body.
 pub fn parse_response_payload(target: Target, body: &[u8]) -> Result<RegistResult, RegistError> {
-    let headers = http_header_parse(body)?;
-    let ps5 = target.is_ps5();
+    let headers = http::Headers::parse(body).map_err(RegistError::InvalidData)?;
+    let prefix = if target.is_ps5() { "PS5" } else { "PS4" };
+    // Values that would not fit the reference client's fields are skipped.
+    let text = |name: &str, cap: usize| {
+        headers.bytes(name).filter(|v| v.len() < cap).map(|v| String::from_utf8_lossy(v).into_owned()).unwrap_or_default()
+    };
+    // Bytes written, or `None` (and `out` zeroed) when the value is missing or not hex.
+    let hex = |name: &str, out: &mut [u8]| {
+        let n = headers.bytes(name).and_then(|v| parse_hex(out, v));
+        if n.is_none() {
+            out.fill(0);
+        }
+        n
+    };
     let mut r = RegistResult {
         target,
-        ap_ssid: String::new(),
-        ap_bssid: String::new(),
-        ap_key: String::new(),
-        ap_name: String::new(),
+        ap_ssid: text("AP-Ssid", 0x30),
+        ap_bssid: text("AP-Bssid", 0x20),
+        ap_key: text("AP-Key", 0x50),
+        ap_name: text("AP-Name", 0x20),
         server_mac: [0; 6],
-        server_nickname: String::new(),
+        server_nickname: text(&format!("{prefix}-Nickname"), 0x20),
         rp_regist_key: [0; 16],
-        rp_key_type: 0,
+        rp_key_type: headers.bytes("RP-KeyType").map_or(0, |v| http::c_strtoul(v, 0) as u32),
         rp_key: [0; 16],
     };
-    let (nickname_key, regist_key_key, mac_key): (&[u8], &[u8], &[u8]) = if ps5 {
-        (b"PS5-Nickname", b"PS5-RegistKey", b"PS5-Mac")
-    } else {
-        (b"PS4-Nickname", b"PS4-RegistKey", b"PS4-Mac")
-    };
-    let (mut mac_found, mut regist_key_found, mut key_found) = (false, false, false);
-
-    for (key, value) in headers {
-        let string_field = match key {
-            b"AP-Ssid" => Some((&mut r.ap_ssid, 0x30)),
-            b"AP-Bssid" => Some((&mut r.ap_bssid, 0x20)),
-            b"AP-Key" => Some((&mut r.ap_key, 0x50)),
-            b"AP-Name" => Some((&mut r.ap_name, 0x20)),
-            k if k == nickname_key => Some((&mut r.server_nickname, 0x20)),
-            _ => None,
-        };
-        if let Some((field, cap)) = string_field {
-            // Values that would not fit the field are skipped.
-            if value.len() < cap {
-                *field = String::from_utf8_lossy(value).into_owned();
-            }
-            continue;
-        }
-
-        if key == regist_key_key {
-            r.rp_regist_key = [0; 16];
-            match parse_hex(&mut r.rp_regist_key, value) {
-                Some(_) => regist_key_found = true,
-                None => r.rp_regist_key = [0; 16],
-            }
-        } else if key == b"RP-KeyType" {
-            r.rp_key_type = c_strtoul(value, 0) as u32;
-        } else if key == b"RP-Key" {
-            if parse_hex(&mut r.rp_key, value) == Some(16) {
-                key_found = true;
-            } else {
-                r.rp_key = [0; 16];
-            }
-        } else if key == mac_key {
-            if parse_hex(&mut r.server_mac, value) == Some(6) {
-                mac_found = true;
-            } else {
-                r.server_mac = [0; 6];
-            }
-        }
-        // RP-SupportCmd and unknown keys are ignored.
-    }
-
-    if !regist_key_found {
+    // RP-SupportCmd and unknown keys are ignored.
+    if hex(&format!("{prefix}-RegistKey"), &mut r.rp_regist_key).is_none() {
         return Err(RegistError::InvalidResponse("missing or invalid RegistKey"));
     }
-    if !key_found {
+    if hex("RP-Key", &mut r.rp_key) != Some(16) {
         return Err(RegistError::InvalidResponse("missing or invalid RP-Key"));
     }
-    if !mac_found {
+    if hex(&format!("{prefix}-Mac"), &mut r.server_mac) != Some(6) {
         return Err(RegistError::InvalidResponse("missing or invalid Mac"));
     }
     Ok(r)
-}
-
-/// Parses the status line and headers. Returns the status code and the headers.
-/// Header lines as `(key, value)` byte slices.
-type Headers<'a> = Vec<(&'a [u8], &'a [u8])>;
-
-fn parse_http_response(buf: &[u8]) -> Result<(i64, Headers<'_>), RegistError> {
-    let rest = buf
-        .strip_prefix(b"HTTP/1.1 ")
-        .ok_or(RegistError::InvalidData("response is not HTTP/1.1"))?;
-    let nl = rest
-        .iter()
-        .position(|&b| b == b'\n')
-        .ok_or(RegistError::InvalidData("no status line"))?;
-    let line_length = nl + 1;
-    if rest.len() <= line_length {
-        return Err(RegistError::InvalidData("nothing after status line"));
-    }
-    let code = c_strtoul(&rest[..nl], 10) as i64;
-    if code == 0 {
-        return Err(RegistError::InvalidData("bad status code"));
-    }
-    Ok((code, http_header_parse(&rest[line_length..])?))
-}
-
-/// Parses header lines, with these quirks:
-/// stops at the first NUL, accepts both CR and LF as terminators, drops an unterminated last
-/// line, and returns entries, in reverse wire order.
-fn http_header_parse(buf: &[u8]) -> Result<Headers<'_>, RegistError> {
-    const FAIL: RegistError = RegistError::InvalidData("malformed header line");
-    let mut headers = Vec::new();
-    let mut key_start = 0usize;
-    let mut key_end = 0usize;
-    let mut value_start: Option<usize> = None;
-    let end = buf.len();
-    let mut i = 0usize;
-    while i < end {
-        let c = buf[i];
-        if c == 0 {
-            break;
-        }
-        match value_start {
-            None => {
-                if c == b':' {
-                    if key_start == i {
-                        return Err(FAIL);
-                    }
-                    key_end = i;
-                    i += 1;
-                    if i == end {
-                        return Err(FAIL);
-                    }
-                    if buf[i] == b' ' {
-                        i += 1;
-                    }
-                    if i == end {
-                        return Err(FAIL);
-                    }
-                    // As in C, the loop increment below skips the first value byte unexamined.
-                    value_start = Some(i);
-                } else if c == b'\r' || c == b'\n' {
-                    if key_start + 1 < i {
-                        return Err(FAIL);
-                    }
-                    key_start = i + 1;
-                }
-            }
-            Some(v) => {
-                if c == b'\r' || c == b'\n' {
-                    if v == i {
-                        return Err(FAIL);
-                    }
-                    headers.push((&buf[key_start..key_end], c_str(&buf[v..i])));
-                    key_start = i + 1;
-                    value_start = None;
-                }
-            }
-        }
-        i += 1;
-    }
-    headers.reverse();
-    Ok(headers)
-}
-
-fn c_str(b: &[u8]) -> &[u8] {
-    &b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]
 }
 
 /// `parse_hex`: even length, case-insensitive. Returns bytes written.
@@ -565,62 +430,6 @@ fn parse_hex(out: &mut [u8], hex: &[u8]) -> Option<usize> {
         out[i] = (nibble(pair[0])? << 4) | nibble(pair[1])?;
     }
     Some(hex.len() / 2)
-}
-
-/// C `strtoul`/`strtoull` (radix 0, 10 or 16): leading whitespace, optional sign, optional
-/// `0x` prefix (radix 0/16), leading `0` means octal for radix 0. Overflow saturates;
-/// a minus sign negates with wraparound. No digits yields 0.
-fn c_strtoul(s: &[u8], radix: u32) -> u64 {
-    let mut i = 0;
-    while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) {
-        i += 1;
-    }
-    let neg = match s.get(i) {
-        Some(b'-') => {
-            i += 1;
-            true
-        }
-        Some(b'+') => {
-            i += 1;
-            false
-        }
-        _ => false,
-    };
-    let has_hex_prefix = s.get(i) == Some(&b'0')
-        && matches!(s.get(i + 1), Some(b'x' | b'X'))
-        && s.get(i + 2).is_some_and(u8::is_ascii_hexdigit);
-    let radix = match radix {
-        0 if has_hex_prefix => {
-            i += 2;
-            16
-        }
-        0 if s.get(i) == Some(&b'0') => 8,
-        0 => 10,
-        16 if has_hex_prefix => {
-            i += 2;
-            16
-        }
-        r => r,
-    };
-    let mut v: u64 = 0;
-    let mut overflow = false;
-    while let Some(d) = s.get(i).and_then(|&c| (c as char).to_digit(radix)) {
-        match v
-            .checked_mul(u64::from(radix))
-            .and_then(|x| x.checked_add(u64::from(d)))
-        {
-            Some(n) => v = n,
-            None => overflow = true,
-        }
-        i += 1;
-    }
-    if overflow {
-        u64::MAX
-    } else if neg {
-        v.wrapping_neg()
-    } else {
-        v
-    }
 }
 
 #[cfg(test)]
@@ -973,18 +782,6 @@ mod tests {
     }
 
     #[test]
-    fn header_parse_quirks() {
-        // Reverse wire order; earliest duplicate is processed last.
-        let h = http_header_parse(b"A: 1\r\nB: 2\r\nA: 3\r\n").unwrap();
-        assert_eq!(h, vec![(&b"A"[..], &b"3"[..]), (b"B", b"2"), (b"A", b"1")]);
-        assert!(http_header_parse(b": x\r\n").is_err());
-        assert!(http_header_parse(b"noclon\r\n").is_err());
-        assert!(http_header_parse(b"K:").is_err());
-        assert!(http_header_parse(b"K: ").is_err());
-        assert_eq!(http_header_parse(b"K: v\r\n\0Z: z\r\n").unwrap().len(), 1);
-    }
-
-    #[test]
     fn psn_account_id_base64() {
         assert_eq!(
             parse_psn_account_id("AQIDBAUGBwg="),
@@ -992,16 +789,5 @@ mod tests {
         );
         assert!(parse_psn_account_id("AQID").is_err());
         assert!(parse_psn_account_id("!!!").is_err());
-    }
-
-    #[test]
-    fn strtoul_like_c() {
-        assert_eq!(c_strtoul(b"0x10", 0), 16);
-        assert_eq!(c_strtoul(b"010", 0), 8);
-        assert_eq!(c_strtoul(b" 42abc", 0), 42);
-        assert_eq!(c_strtoul(b"80108b09", 16), 0x80108b09);
-        assert_eq!(c_strtoul(b"0x80108b09", 16), 0x80108b09);
-        assert_eq!(c_strtoul(b"zz", 10), 0);
-        assert_eq!(c_strtoul(b"200 OK", 10), 200);
     }
 }

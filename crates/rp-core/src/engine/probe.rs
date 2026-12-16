@@ -157,9 +157,10 @@ fn measure_loop(
 mod tests {
     use super::*;
     use rp_proto::av::{self, AvHeader};
+    use rp_proto::packet::{PACKET_TYPE_AUDIO, PACKET_TYPE_CONTROL};
     use rp_proto::takion::{
         A_RWND, CHUNK_TYPE_COOKIE, CHUNK_TYPE_DATA, CHUNK_TYPE_INIT, COOKIE_SIZE, DataChunk, INBOUND_STREAMS, InitPayload,
-        OUTBOUND_STREAMS, PACKET_TYPE_AUDIO, PACKET_TYPE_CONTROL, encode_cookie_ack, encode_data, encode_data_ack,
+        OUTBOUND_STREAMS, encode_cookie_ack, encode_data, encode_data_ack,
         encode_init_ack, parse_message,
     };
     use std::sync::Arc;

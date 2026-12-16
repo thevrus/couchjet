@@ -33,13 +33,14 @@
 
 use prost::Message as _;
 
-use crate::av::{self, AvHeader, V7_HEADER_SIZE_BASE};
+use crate::av::{self, AvHeader};
+use crate::packet::{NoCrypto, V7_HEADER_SIZE_BASE};
 use crate::proto::{
     BigPayload, PayloadType, SenkushaClientMtuCommand, SenkushaCommand, SenkushaEchoCommand,
     SenkushaMtuCommand, SenkushaPayload, TakionMessage, TakionProtocolRequestPayload,
 };
 use crate::takion::{
-    DataType, NoCrypto, SEND_BUFFER_SIZE, Takion, TakionConfig, TakionError, TakionEvent,
+    DataType, SEND_BUFFER_SIZE, Takion, TakionConfig, TakionError, TakionEvent,
     TakionSink,
 };
 
@@ -727,10 +728,11 @@ fn senkusha_msg(command: SenkushaCommand, f: impl FnOnce(&mut SenkushaPayload)) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::packet::{PACKET_TYPE_AUDIO, PACKET_TYPE_CONTROL};
     use crate::proto::{BangPayload, TakionProtocolRequestAckPayload};
     use crate::takion::{
         A_RWND, CHUNK_TYPE_COOKIE, CHUNK_TYPE_DATA, CHUNK_TYPE_INIT, COOKIE_SIZE, DataChunk, INBOUND_STREAMS,
-        InitPayload, OUTBOUND_STREAMS, PACKET_TYPE_AUDIO, PACKET_TYPE_CONTROL, encode_cookie_ack, encode_data,
+        InitPayload, OUTBOUND_STREAMS, encode_cookie_ack, encode_data,
         encode_data_ack, encode_init_ack, parse_message,
     };
     use std::collections::VecDeque;

@@ -16,7 +16,7 @@ use aes_gcm::aead::consts::U16;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 
-pub use crate::packet::{GMAC_SIZE, KeyState};
+use crate::packet::GMAC_SIZE;
 
 pub const BLOCK_SIZE: usize = 16;
 /// GMAC key period in key-stream bytes.
@@ -198,7 +198,7 @@ impl GkCrypt {
     }
 }
 
-impl crate::takion::PacketCrypto for GkCrypt {
+impl crate::packet::PacketCrypto for GkCrypt {
     fn gmac(&mut self, key_pos: u64, data: &[u8]) -> [u8; GMAC_SIZE] {
         GkCrypt::gmac(self, key_pos, data)
     }
@@ -211,6 +211,7 @@ impl crate::takion::PacketCrypto for GkCrypt {
 mod tests {
     //! Test vectors, byte for byte (hex copied from spec section 10).
     use super::*;
+    use crate::packet::KeyState;
 
     pub(crate) fn h(s: &str) -> Vec<u8> {
         let s: String = s.split_whitespace().collect();

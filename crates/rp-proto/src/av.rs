@@ -2,19 +2,11 @@
 //!
 //! Spec: `docs/protocol/takion.md` section 2 and 5.1.
 
-use crate::packet::{KeyState, PACKET_BASE_TYPE_MASK, PACKET_TYPE_AUDIO, PACKET_TYPE_VIDEO, be16, be32, seq16_gt};
-
-/// Header size constants, counted after the type byte.
-pub const V9_HEADER_SIZE_VIDEO: usize = 0x17;
-pub const V9_HEADER_SIZE_AUDIO: usize = 0x12;
-pub const V12_HEADER_SIZE_VIDEO: usize = 0x17;
-pub const V12_HEADER_SIZE_AUDIO: usize = 0x13;
-pub const V7_HEADER_SIZE_BASE: usize = 0x12;
-pub const V7_HEADER_SIZE_VIDEO_ADD: usize = 0x3;
-pub const V7_HEADER_SIZE_NALU_INFO_STRUCTS_ADD: usize = 0x3;
-
-/// Audio codec value the receiver accepts.
-pub const AUDIO_CODEC: u8 = 5;
+use crate::packet::{
+    KeyState, PACKET_BASE_TYPE_MASK, PACKET_TYPE_AUDIO, PACKET_TYPE_VIDEO, V7_HEADER_SIZE_BASE,
+    V7_HEADER_SIZE_NALU_INFO_STRUCTS_ADD, V7_HEADER_SIZE_VIDEO_ADD, V9_HEADER_SIZE_AUDIO, V9_HEADER_SIZE_VIDEO,
+    V12_HEADER_SIZE_AUDIO, V12_HEADER_SIZE_VIDEO, be16, be32, seq16_gt,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AvVersion {
@@ -292,6 +284,7 @@ impl PacketStats {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::packet::AUDIO_CODEC;
     use base64::Engine as _;
 
     /// A captured 174-byte AV packet.
