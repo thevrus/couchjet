@@ -772,7 +772,7 @@ pub(crate) mod tests {
             tx.push(packet(i, &pk[i as usize])).unwrap();
         }
         render_frames(&mut p, 2);
-        sh.muted.store(true, Relaxed);
+        sh.set_muted(true);
         let ramp = render_frames(&mut p, 1);
         assert!(energy(&ramp[..FRAME]) > 0.0, "fades instead of cutting");
         assert_eq!(*ramp.last().unwrap(), 0.0);
