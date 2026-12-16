@@ -5632,8 +5632,9 @@ public func psnSignIn(redirect: String)throws  -> PsnAccount  {
 }
 /**
  * Who signed in, from the kept sign-in alone (no request): the account to pair with and the
- * PSN name to show. `None` when no sign-in is kept. The sign-in's one owner is the token
- * store, so the app keeps no copy of its own.
+ * PSN name to show. `None` when no sign-in is kept or the store cannot be read; the app shows
+ * its signed-out state either way. The sign-in's one owner is the token store, so the app
+ * keeps no copy of its own.
  */
 public func psnAccount() -> PsnAccount?  {
     return try!  FfiConverterOptionTypePsnAccount.lift(try! rustCall() {
@@ -5792,7 +5793,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_rp_ffi_checksum_func_psn_sign_in() != 38092) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rp_ffi_checksum_func_psn_account() != 53668) {
+    if (uniffi_rp_ffi_checksum_func_psn_account() != 60562) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_psn_consoles() != 5731) {
