@@ -2,7 +2,8 @@
 //! The JSON is the console's own discovery reply and carries no key or PSN identifier.
 
 use crate::args::{Fail, plain};
-use rp_proto::discovery::{self, Console, Host, HostState};
+use rp_proto::discovery::{Host, HostState};
+use rp_proto::target::Console;
 use serde_json::{Value, json};
 use std::net::IpAddr;
 use std::time::Duration;
@@ -36,7 +37,7 @@ fn print_host(h: &Host) {
 }
 
 pub fn discover(target: Option<IpAddr>, json: bool) -> Result<(), Fail> {
-    let hosts = discovery::discover(target, Duration::from_secs(2)).map_err(|e| e.to_string())?;
+    let hosts = rp_net::discovery::discover(target, Duration::from_secs(2)).map_err(|e| e.to_string())?;
     if hosts.is_empty() {
         return Err(Fail::not_found(NONE_FOUND));
     }
@@ -50,7 +51,7 @@ pub fn discover(target: Option<IpAddr>, json: bool) -> Result<(), Fail> {
 
 /// One unicast probe. Sends nothing but the discovery request.
 pub fn status(ip: IpAddr, json: bool) -> Result<(), Fail> {
-    let host = discovery::probe(ip, Duration::from_secs(2)).map_err(|e| e.to_string())?;
+    let host = rp_net::discovery::probe(ip, Duration::from_secs(2)).map_err(|e| e.to_string())?;
     let Some(h) = host else { return Err(Fail::not_found(format!("no answer from {ip}: it is off, or not on this network"))) };
     if json {
         println!("{}", host_json(&h));

@@ -483,11 +483,11 @@ impl Session {
 
     /// The console this session streams from: PS5 until discovery says otherwise (before any
     /// input reaches it). Never blocks; any thread.
-    pub fn console(&self) -> rp_proto::discovery::Console {
+    pub fn console(&self) -> rp_proto::target::Console {
         if self.inner.ps4.load(Ordering::Relaxed) {
-            rp_proto::discovery::Console::Ps4
+            rp_proto::target::Console::Ps4
         } else {
-            rp_proto::discovery::Console::Ps5
+            rp_proto::target::Console::Ps5
         }
     }
 

@@ -12,16 +12,17 @@
 //!    [`crate::session::CTRL_SESSION_ID_TIMEOUT`], call [`Ctrl::set_fallback_session_id`].
 //! 5. Disconnect = close the TCP connection (no goodbye message is sent).
 
+use crate::http;
 use crate::rpcrypt::RpCrypt;
 use crate::session::{self, SessionError};
 use crate::stream::Codec;
-use crate::target::Target;
+use crate::target::{Endpoint, Target};
 use base64::Engine as _;
 
 /// Ctrl receive buffer size; `8 + payload` above this is fatal.
-pub const RECV_BUF_SIZE: usize = 512;
+pub(crate) const RECV_BUF_SIZE: usize = 512;
 /// Longest session id, in bytes.
-pub const SESSION_ID_SIZE_MAX: usize = 80;
+pub(crate) const SESSION_ID_SIZE_MAX: usize = 80;
 /// Over RUDP: how often to send an unasked heartbeat reply (4950 ms).
 pub const REMOTE_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(4950);
 /// `RP-OSType` plaintext, NUL included.
@@ -211,15 +212,6 @@ impl std::fmt::Debug for Ctrl {
     }
 }
 
-/// Ctrl request path.
-pub fn ctrl_path(target: Target) -> &'static str {
-    match target {
-        Target::Ps4_8 | Target::Ps4_9 => "/sce/rp/session/ctrl",
-        t if t.is_ps5() => "/sie/ps5/rp/sess/ctrl",
-        _ => "/sie/ps4/rp/sess/ctrl",
-    }
-}
-
 /// Encrypted ctrl message frame: `u32 BE size, u16 BE type, u16 0, payload`.
 /// A non-empty payload is encrypted with `counter` and the counter advanced.
 pub fn encode_message(rpcrypt: &RpCrypt, counter: &mut u64, msg_type: u16, payload: &[u8]) -> Vec<u8> {
@@ -246,7 +238,7 @@ pub fn fallback_session_id(monotonic_secs: i64, random: &[u8; 48]) -> String {
 }
 
 /// Validate a SESSION_ID payload. `None` = invalid, use the fallback.
-pub fn parse_session_id(payload: &[u8]) -> Option<String> {
+pub(crate) fn parse_session_id(payload: &[u8]) -> Option<String> {
     if payload.len() < 2 {
         return None;
     }
@@ -323,47 +315,43 @@ impl Ctrl {
         let auth = self.b64_enc(&regist_key);
         let did = self.b64_enc(&did);
         let os_type = self.b64_enc(OS_TYPE);
-        let bitrate = (target >= Target::Ps4_10).then(|| self.b64_enc(&[0; 4]));
+        let bitrate = (!target.is_ps4_pre10()).then(|| self.b64_enc(&[0; 4]));
         let streaming_type = target
             .is_ps5()
             .then(|| self.b64_enc(&self.cfg.codec.streaming_type().to_le_bytes()));
 
-        let mut req = format!(
-            "GET {} HTTP/1.1\r\n\
-             Host: {}:{}\r\n\
-             User-Agent: remoteplay Windows\r\n\
-             Connection: keep-alive\r\n\
-             Content-Length: 0\r\n\
-             RP-Auth: {auth}\r\n\
-             RP-Version: {rp_version}\r\n\
-             RP-Did: {did}\r\n\
-             RP-ControllerType: 3\r\n\
-             RP-ClientType: 11\r\n\
-             RP-OSType: {os_type}\r\n\
-             RP-ConPath: 1\r\n",
-            ctrl_path(target),
+        let mut extra = vec![
+            ("RP-Auth", auth.as_str()),
+            ("RP-Version", rp_version),
+            ("RP-Did", did.as_str()),
+            ("RP-ControllerType", "3"),
+            ("RP-ClientType", "11"),
+            ("RP-OSType", os_type.as_str()),
+            ("RP-ConPath", "1"),
+        ];
+        if target.is_ps5() {
+            extra.push(("RP-PadProcNo", "3"));
+        }
+        if let Some(b) = &bitrate {
+            extra.push(("RP-StartBitrate", b));
+        }
+        if let Some(s) = &streaming_type {
+            extra.push(("RP-StreamingType", s));
+        }
+        let start = format!(
+            "GET {} HTTP/1.1\r\nHost: {}:{}\r\n",
+            target.request_path(Endpoint::Ctrl),
             self.cfg.host,
             self.remote_port.unwrap_or(session::PORT),
         );
-        if target.is_ps5() {
-            req.push_str("RP-PadProcNo: 3\r\n");
-        }
-        if let Some(b) = bitrate {
-            req.push_str(&format!("RP-StartBitrate: {b}\r\n"));
-        }
-        if let Some(s) = streaming_type {
-            req.push_str(&format!("RP-StreamingType: {s}\r\n"));
-        }
-        req.push_str("\r\n");
-        if req.len() >= session::HTTP_BUF_SIZE {
-            return Err(CtrlError::Http(SessionError::RequestTooLong));
-        }
+        let req = http::request(&start, "keep-alive", 0, &extra, session::HTTP_BUF_SIZE)
+            .ok_or(CtrlError::Http(SessionError::RequestTooLong))?;
         if self.remote_port.is_some() && target.is_ps5() {
             // Over RUDP a PS5 expects one counter skipped after the request.
             self.counter_local += 1;
         }
         self.state = State::AwaitResponse;
-        Ok(req.into_bytes())
+        Ok(req)
     }
 
     /// An unasked heartbeat reply. Over RUDP send one every
@@ -491,7 +479,8 @@ impl Ctrl {
     }
 
     fn handle_response(&mut self) -> Result<Option<CtrlEvent>, CtrlError> {
-        let parsed = session::parse_http_header(&self.recv, session::HTTP_BUF_SIZE).map_err(CtrlError::Http)?;
+        let parsed = http::parse_response(&self.recv, session::HTTP_BUF_SIZE)
+            .map_err(|why| CtrlError::Http(SessionError::BadResponse(why)))?;
         let Some(resp) = parsed else {
             return Ok(None);
         };
@@ -499,21 +488,13 @@ impl Ctrl {
             return Err(CtrlError::HttpStatus(resp.code));
         }
         let header_len = resp.header_len;
-        let mut server_type_raw = None;
-        let mut prohibit = false;
-        for (k, v) in resp.headers.iter().rev() {
-            // Walk in reverse and keep the last assignment: first on the wire wins.
-            match *k {
-                "RP-Server-Type" => {
-                    let d = base64::engine::general_purpose::STANDARD
-                        .decode(v.trim_end())
-                        .map_err(|_| CtrlError::Http(SessionError::BadResponse("RP-Server-Type base64")))?;
-                    server_type_raw = Some(d);
-                }
-                "RP-Prohibit" => prohibit = v.trim() == "1",
-                _ => {}
-            }
-        }
+        let server_type_raw = resp
+            .headers
+            .get("RP-Server-Type")
+            .map(|v| base64::engine::general_purpose::STANDARD.decode(v.trim_end()))
+            .transpose()
+            .map_err(|_| CtrlError::Http(SessionError::BadResponse("RP-Server-Type base64")))?;
+        let prohibit = resp.headers.get("RP-Prohibit").is_some_and(|v| v.trim() == "1");
         let server_type = match server_type_raw {
             Some(mut st) if st.len() == 16 => {
                 self.rpcrypt.decrypt(self.counter_remote, &mut st);

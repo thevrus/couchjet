@@ -33,13 +33,14 @@
 
 use prost::Message as _;
 
-use crate::av::{self, AvHeader, V7_HEADER_SIZE_BASE};
+use crate::av::{self, AvHeader, AvVersion};
+use crate::packet::{NoCrypto, V7_HEADER_SIZE_BASE};
 use crate::proto::{
     BigPayload, PayloadType, SenkushaClientMtuCommand, SenkushaCommand, SenkushaEchoCommand,
     SenkushaMtuCommand, SenkushaPayload, TakionMessage, TakionProtocolRequestPayload,
 };
 use crate::takion::{
-    DataType, NoCrypto, SEND_BUFFER_SIZE, Takion, TakionConfig, TakionError, TakionEvent,
+    CHUNK_FLAGS_DATA, DataType, EXPECT_TIMEOUT_US, SEND_BUFFER_SIZE, channel, Takion, TakionConfig, TakionError, TakionEvent,
     TakionSink,
 };
 
@@ -49,11 +50,10 @@ use crate::takion::{
 /// Console UDP port for Senkusha.
 pub const PORT: u16 = 9297;
 /// Takion protocol version of the Senkusha connection.
-pub const TAKION_VERSION: u8 = 7;
+pub const TAKION_VERSION: AvVersion = AvVersion::V7;
 /// Version sent in the protocol request and in BIG.
 pub const CLIENT_VERSION: u32 = 9;
 pub const CONNECT_TIMEOUT_US: u64 = 30_000_000;
-pub const EXPECT_TIMEOUT_US: u64 = 5_000_000;
 pub const PING_COUNT: u8 = 10;
 pub const PONG_TIMEOUT_US: u64 = 1_000_000;
 /// Ping datagram size.
@@ -69,11 +69,6 @@ pub const MTU_RETRIES: u8 = 3;
 pub const FALLBACK_MTU: u32 = 1454;
 pub const FALLBACK_RTT_US: u64 = 1000;
 
-/// Channel and chunk flags of the protocol request, BIG and DISCONNECT
-/// and of the Senkusha commands.
-const CHANNEL_CONTROL: u16 = 1;
-const CHANNEL_SENKUSHA: u16 = 8;
-const CHUNK_FLAGS: u8 = 1;
 /// Pings use frame index `ping_test_index` = 0.
 const PING_TEST_INDEX: u16 = 0;
 const PADDING: &[u8; 6] = &[0x43, 0x48, 0x49, 0x41, 0x4b, 0x49];
@@ -450,7 +445,7 @@ impl Senkusha {
                     }),
                     ..Default::default()
                 };
-                if self.send_msg(now_us, CHANNEL_CONTROL, &msg, sink).is_some() {
+                if self.send_msg(now_us, channel::CONTROL, &msg, sink).is_some() {
                     self.phase = Phase::ProtocolAck { deadline: now_us + EXPECT_TIMEOUT_US };
                 }
             }
@@ -461,7 +456,7 @@ impl Senkusha {
                     big_payload: Some(BigPayload { client_version: CLIENT_VERSION, ..Default::default() }),
                     ..Default::default()
                 };
-                if self.send_msg(now_us, CHANNEL_CONTROL, &msg, sink).is_some() {
+                if self.send_msg(now_us, channel::CONTROL, &msg, sink).is_some() {
                     self.phase = Phase::Bang { deadline: now_us + EXPECT_TIMEOUT_US };
                 }
             }
@@ -604,7 +599,7 @@ impl Senkusha {
         let msg = senkusha_msg(SenkushaCommand::MtuCommand, |p| {
             p.mtu_command = Some(SenkushaMtuCommand { id: self.request_id, mtu_req: self.cur, ..Default::default() })
         });
-        if self.send_msg(now_us, CHANNEL_SENKUSHA, &msg, sink).is_some() {
+        if self.send_msg(now_us, channel::SENKUSHA, &msg, sink).is_some() {
             self.phase = Phase::MtuIn { attempt, deadline: now_us + self.step_timeout_us };
         }
     }
@@ -620,7 +615,7 @@ impl Senkusha {
         let cmd = SenkushaClientMtuCommand { id: 1, mtu_req: self.mtu_in, state: true, mtu_down: Some(self.mtu_in) };
         let msg = senkusha_msg(SenkushaCommand::ClientMtuCommand, |p| p.client_mtu_command = Some(cmd));
         // Not waiting for the DATA_ACK; the console answers with its own CLIENT_MTU_COMMAND.
-        if self.send_msg(now_us, CHANNEL_SENKUSHA, &msg, sink).is_some() {
+        if self.send_msg(now_us, channel::SENKUSHA, &msg, sink).is_some() {
             self.phase = Phase::ClientMtuStart { deadline: now_us + EXPECT_TIMEOUT_US };
         }
     }
@@ -637,7 +632,7 @@ impl Senkusha {
         // Final command: id 2, state false, mtu_req = max (not min), wait for ack
         let cmd = SenkushaClientMtuCommand { id: 2, mtu_req: self.max, state: false, mtu_down: Some(self.mtu_in) };
         let msg = senkusha_msg(SenkushaCommand::ClientMtuCommand, |p| p.client_mtu_command = Some(cmd));
-        if let Some(seq) = self.send_msg(now_us, CHANNEL_SENKUSHA, &msg, sink) {
+        if let Some(seq) = self.send_msg(now_us, channel::SENKUSHA, &msg, sink) {
             self.phase = Phase::ClientMtuFinal { seq, deadline: now_us + EXPECT_TIMEOUT_US };
         }
     }
@@ -669,7 +664,7 @@ impl Senkusha {
         let msg = senkusha_msg(SenkushaCommand::EchoCommand, |p| {
             p.echo_command = Some(SenkushaEchoCommand { state: enable })
         });
-        self.send_msg(now_us, CHANNEL_SENKUSHA, &msg, sink)
+        self.send_msg(now_us, channel::SENKUSHA, &msg, sink)
     }
 
     /// Sends a protobuf DATA message with chunk flags 1. On a send error, finishes with it and
@@ -682,7 +677,7 @@ impl Senkusha {
         let _ = msg.encode(&mut self.pb_buf);
         let r = self.takion.send_data(
             now_us,
-            CHUNK_FLAGS,
+            CHUNK_FLAGS_DATA,
             channel,
             &self.pb_buf,
             &mut Adapter { out: sink, events: &mut self.events },
@@ -727,10 +722,11 @@ fn senkusha_msg(command: SenkushaCommand, f: impl FnOnce(&mut SenkushaPayload)) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::packet::{PACKET_TYPE_AUDIO, PACKET_TYPE_CONTROL};
     use crate::proto::{BangPayload, TakionProtocolRequestAckPayload};
     use crate::takion::{
         A_RWND, CHUNK_TYPE_COOKIE, CHUNK_TYPE_DATA, CHUNK_TYPE_INIT, COOKIE_SIZE, DataChunk, INBOUND_STREAMS,
-        InitPayload, OUTBOUND_STREAMS, PACKET_TYPE_AUDIO, PACKET_TYPE_CONTROL, encode_cookie_ack, encode_data,
+        InitPayload, OUTBOUND_STREAMS, encode_cookie_ack, encode_data,
         encode_data_ack, encode_init_ack, parse_message,
     };
     use std::collections::VecDeque;

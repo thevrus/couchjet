@@ -8,6 +8,7 @@ use crate::ecdh::{Ecdh, EcdhError};
 use crate::gkcrypt::{GkCrypt, INDEX_LOCAL, INDEX_REMOTE};
 use crate::proto::*;
 use crate::rpcrypt::RpCrypt;
+use crate::takion::{CHUNK_FLAGS_DATA, channel};
 use crate::target::Target;
 use base64::Engine as _;
 use prost::Message as _;
@@ -18,19 +19,18 @@ pub const AUDIO_HEADER_SIZE: usize = 14;
 pub const VIDEO_PROFILES_MAX: usize = 8;
 /// Launch-spec JSON buffer.
 const LAUNCH_SPEC_JSON_BUF_SIZE: usize = 1024;
-/// Microphone audio header (spec 5.6).
-pub const MIC_AUDIO_HEADER: [u8; AUDIO_HEADER_SIZE] =
-    [0x01, 0x10, 0x00, 0x00, 0xbb, 0x80, 0x00, 0x00, 0x01, 0xe0, 0x00, 0x00, 0x00, 0x01];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The stream codec, the one definition every crate shares (the console offers these three).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Codec {
     H264,
     H265,
+    /// HEVC Main 10 with BT.2020 primaries and the PQ transfer function (HDR10).
     H265Hdr,
 }
 
 impl Codec {
-    pub fn is_h265(self) -> bool {
+    pub fn is_hevc(self) -> bool {
         matches!(self, Codec::H265 | Codec::H265Hdr)
     }
     pub fn is_hdr(self) -> bool {
@@ -44,11 +44,6 @@ impl Codec {
             Codec::H265Hdr => 3,
         }
     }
-}
-
-/// Takion protocol version / BIG `client_version`.
-pub fn takion_version(target: Target) -> u32 {
-    if target.is_ps5() { 12 } else { 9 }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +65,7 @@ pub fn launch_spec_json(ls: &LaunchSpec, handshake_key: &[u8; 16]) -> String {
     let (e0, e1, e2) = if ls.target.is_ps5() {
         (
             ",\"adaptiveStreamMode\": \"resize\"",
-            if ls.codec.is_h265() { "\"videoCodec\":\"hevc\"," } else { "\"videoCodec\":\"avc\"," },
+            if ls.codec.is_hevc() { "\"videoCodec\":\"hevc\"," } else { "\"videoCodec\":\"avc\"," },
             if ls.codec.is_hdr() { "\"dynamicRange\":\"HDR\"," } else { "\"dynamicRange\":\"SDR\"," },
         )
     } else {
@@ -114,19 +109,19 @@ pub struct DataMessage {
 }
 
 fn data(channel: u16, m: TakionMessage) -> DataMessage {
-    DataMessage { chunk_flags: 1, channel, payload: m.encode_to_vec() }
+    DataMessage { chunk_flags: CHUNK_FLAGS_DATA, channel, payload: m.encode_to_vec() }
 }
 
 pub fn heartbeat() -> DataMessage {
-    data(1, TakionMessage::of_type(PayloadType::Heartbeat))
+    data(channel::CONTROL, TakionMessage::of_type(PayloadType::Heartbeat))
 }
 
 pub fn idr_request() -> DataMessage {
-    data(2, TakionMessage::of_type(PayloadType::IdrRequest))
+    data(channel::VIDEO_FEEDBACK, TakionMessage::of_type(PayloadType::IdrRequest))
 }
 
 pub fn corrupt_frame(start: u32, end: u32) -> DataMessage {
-    data(2, TakionMessage {
+    data(channel::VIDEO_FEEDBACK, TakionMessage {
         r#type: PayloadType::CorruptFrame as i32,
         corrupt_payload: Some(CorruptFramePayload { start, end }),
         ..Default::default()
@@ -134,7 +129,7 @@ pub fn corrupt_frame(start: u32, end: u32) -> DataMessage {
 }
 
 pub fn disconnect() -> DataMessage {
-    data(1, TakionMessage {
+    data(channel::CONTROL, TakionMessage {
         r#type: PayloadType::Disconnect as i32,
         disconnect_payload: Some(DisconnectPayload { reason: "Client Disconnecting".into(), extended_info: None }),
         ..Default::default()
@@ -234,7 +229,7 @@ impl StreamHandshake {
         let m = TakionMessage {
             r#type: PayloadType::Big as i32,
             big_payload: Some(BigPayload {
-                client_version: takion_version(c.launch_spec.target),
+                client_version: c.launch_spec.target.takion_version(),
                 session_key: c.session_id.clone(),
                 launch_spec,
                 encrypted_key: vec![0; 4],
@@ -244,7 +239,7 @@ impl StreamHandshake {
             ..Default::default()
         };
         self.state = HsState::ExpectBang;
-        Ok(data(1, m))
+        Ok(data(channel::CONTROL, m))
     }
 
     /// Feed one reassembled Takion DATA payload (a `TakionMessage`).
@@ -327,8 +322,8 @@ impl StreamHandshake {
         self.state = HsState::Connected;
         Ok(vec![
             StreamEvent::StreamInfo(StreamInfo { video_profiles, audio_header }),
-            StreamEvent::Send(data(9, TakionMessage::of_type(PayloadType::StreamInfoAck))),
-            StreamEvent::Send(data(1, TakionMessage {
+            StreamEvent::Send(data(channel::STREAM_INFO_ACK, TakionMessage::of_type(PayloadType::StreamInfoAck))),
+            StreamEvent::Send(data(channel::CONTROL, TakionMessage {
                 r#type: PayloadType::ControllerConnection as i32,
                 controller_connection_payload: Some(ControllerConnectionPayload {
                     controller_id: None,
@@ -337,10 +332,10 @@ impl StreamHandshake {
                 }),
                 ..Default::default()
             })),
-            StreamEvent::Send(data(1, TakionMessage {
+            StreamEvent::Send(data(channel::CONTROL, TakionMessage {
                 r#type: PayloadType::StreamInfo as i32,
                 stream_info_payload: Some(StreamInfoPayload {
-                    audio_header: MIC_AUDIO_HEADER.to_vec(),
+                    audio_header: crate::mic::STREAM_INFO_HEADER.to_vec(),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -467,7 +462,7 @@ mod tests {
         let cc = TakionMessage::decode(&sends[1].payload[..]).unwrap().controller_connection_payload.unwrap();
         assert_eq!(cc.controller_type, Some(ControllerType::DualSense as i32));
         let mic = TakionMessage::decode(&sends[2].payload[..]).unwrap().stream_info_payload.unwrap();
-        assert_eq!(mic.audio_header, MIC_AUDIO_HEADER);
+        assert_eq!(mic.audio_header, crate::mic::STREAM_INFO_HEADER);
         assert_eq!(*ev.last().unwrap(), StreamEvent::Connected);
         assert_eq!(heartbeat().payload, [0x08, 0x03]);
     }

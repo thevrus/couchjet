@@ -128,7 +128,7 @@ fn pkt(frame_index: u16, haptics: bool, amp: i16) -> (AvHeader, Vec<u8>) {
         frame_index,
         units_in_frame_total: 1,
         units_in_frame_fec: (120 << 8) | 1,
-        codec: rp_proto::av::AUDIO_CODEC,
+        codec: rp_proto::packet::AUDIO_CODEC,
         is_haptics: haptics,
         ..Default::default()
     };

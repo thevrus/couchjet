@@ -9,11 +9,11 @@ use rp_proto::gkcrypt::{GkCrypt, INDEX_REMOTE};
 use rp_proto::proto::{BangPayload, PayloadType, ResolutionPayload, StreamInfoPayload, TakionMessage};
 use rp_proto::rpcrypt::RpCrypt;
 use rp_proto::stream::{self as proto, Codec, LaunchSpec};
+use rp_proto::packet::{packet_mac, PacketCrypto, PACKET_BASE_TYPE_MASK, PACKET_TYPE_CONGESTION, PACKET_TYPE_CONTROL};
 use rp_proto::takion::{
-    encode_cookie_ack, encode_data, encode_data_ack, encode_init_ack, packet_mac, parse_message, DataType, InitPayload,
-    PacketCrypto, A_RWND, CHUNK_TYPE_COOKIE, CHUNK_TYPE_DATA, CHUNK_TYPE_DATA_ACK, CHUNK_TYPE_INIT, COOKIE_SIZE,
-    CRYPT_BLOCK_SIZE, INBOUND_STREAMS, OUTBOUND_STREAMS, PACKET_BASE_TYPE_MASK, PACKET_TYPE_CONGESTION,
-    PACKET_TYPE_CONTROL,
+    encode_cookie_ack, encode_data, encode_data_ack, encode_init_ack, parse_message, DataType, InitPayload, A_RWND,
+    CHUNK_TYPE_COOKIE, CHUNK_TYPE_DATA, CHUNK_TYPE_DATA_ACK, CHUNK_TYPE_INIT, COOKIE_SIZE, CRYPT_BLOCK_SIZE,
+    INBOUND_STREAMS, OUTBOUND_STREAMS,
 };
 use rp_proto::target::Target;
 
@@ -41,7 +41,7 @@ pub(crate) fn config(path_mtu: usize) -> LinkConfig {
         handshake_key: HK,
         ecdh: Ecdh::from_private_bytes(&CLIENT_KEY).unwrap(),
         tag: 0x1234_5678,
-        takion_version: 12,
+        takion_version: rp_proto::av::AvVersion::V12,
         path_mtu,
         verbose: false,
     }
@@ -216,7 +216,7 @@ impl FakeConsole {
         b[3..5].copy_from_slice(&frame_index.to_be_bytes());
         // Unit 0 of 1; the unit size, no FEC, one source unit.
         b[5..9].copy_from_slice(&(((AUDIO_UNIT as u32) << 8) | 1).to_be_bytes());
-        b[9] = rp_proto::av::AUDIO_CODEC;
+        b[9] = rp_proto::packet::AUDIO_CODEC;
         b[0xe..0x12].copy_from_slice(&(k as u32).to_be_bytes());
         crypt.decrypt(k + CRYPT_BLOCK_SIZE as u64, &mut b[0x14..]);
         packet_mac(Some(crypt), &mut b, k).unwrap();

@@ -5,6 +5,7 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+rp-proto = { path = "../rp-proto" }
 socket2 = "0.6.5"
 
 [target.'cfg(unix)'.dependencies]

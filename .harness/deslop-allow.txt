@@ -34,9 +34,6 @@ field-leak rp_media::apple::Session::vt
 field-leak rp_media::apple::VtMetalSink::synchronous
 # kept: take_outgoing is the sans-IO output drain
 field-leak rp_proto::ctrl::Ctrl::out
-field-leak rp_proto::ctrl::Ctrl::remote_port
-field-leak rp_proto::rpcrypt::RpCrypt::ambassador
-field-leak rp_proto::rudp::Link::rudp
 shallow-module rp_proto::ctrl
 wide-directory crates/rp-core/src/
 wide-directory crates/rp-proto/src/

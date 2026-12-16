@@ -18,7 +18,8 @@
 //!
 //! Sans-IO: callers pass `now_us` (monotonic microseconds) and an event callback.
 
-use crate::av::{AUDIO_CODEC, AvHeader, PacketStats};
+use crate::av::{AvHeader, PacketStats};
+use crate::packet::AUDIO_CODEC;
 use crate::fec::FecDecoder;
 use crate::packet::{seq16_gt, seq16_lt};
 
@@ -414,7 +415,7 @@ impl FrameAssembler {
 /// H.264: type 5 = IDR, 1..=4 = other slices. H.265: 19/20 = IDR, other VCL types (0..=21) not.
 /// `None` (codec unknown) disables detection.
 pub fn detect_idr(codec: Option<Codec>, data: &[u8]) -> Option<bool> {
-    let h265 = codec?.is_h265();
+    let h265 = codec?.is_hevc();
     let mut i = 0;
     while i + 3 < data.len() {
         if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
@@ -557,7 +558,7 @@ mod tests {
     use super::*;
     use crate::av::{self, AvVersion};
     use crate::fec;
-    use crate::takion::KeyState;
+    use crate::packet::KeyState;
 
     #[derive(Debug, PartialEq, Eq)]
     enum Ev {

@@ -12,7 +12,7 @@
 //! where `len` counts this frame's header and data only.
 
 use crate::packet::{be16, be32, seq16_lt};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const MAGIC: u32 = 0x244F_244F;
 const HEADER: usize = 8;
@@ -21,8 +21,8 @@ const HEADER: usize = 8;
 pub const EXPECT_TIMEOUT: Duration = Duration::from_millis(1000);
 /// How often a handshake packet is sent before giving up.
 pub const EXPECT_TRIES: usize = 3;
-/// An unacknowledged control message is sent again after this long.
-pub const RESEND_AFTER: Duration = Duration::from_millis(400);
+/// An unacknowledged control message is sent again after this long, in µs.
+pub const RESEND_AFTER_US: u64 = 400_000;
 /// How often to call [`Link::resend`] (`RUDP_DATA_RESEND_WAKEUP_TIMEOUT_MS`).
 pub const RESEND_POLL: Duration = Duration::from_millis(200);
 /// Resends before a message is given up on (`RUDP_DATA_RESEND_TRIES_MAX`).
@@ -247,7 +247,7 @@ struct Unacked {
     ack: u16,
     packet: Vec<u8>,
     tries: u32,
-    last_send: Instant,
+    last_send_us: u64,
 }
 
 /// What one received datagram amounts to.
@@ -282,22 +282,22 @@ impl Link {
 
     /// Packs one control message for sending now and keeps it until the console acknowledges
     /// it. With [`SEND_BUFFER_SIZE`] messages already waiting it is still sent, but not kept.
-    pub fn ctrl(&mut self, message: &[u8], now: Instant) -> Result<Vec<u8>, FrameTooLong> {
+    pub fn ctrl(&mut self, message: &[u8], now_us: u64) -> Result<Vec<u8>, FrameTooLong> {
         let (packet, ack) = self.rudp.ctrl(message)?;
-        self.keep(packet.clone(), ack, now);
+        self.keep(packet.clone(), ack, now_us);
         Ok(packet)
     }
 
     /// Like `ctrl`, for the switch-to-stream message.
-    pub fn switch_to_stream(&mut self, nonce: [u8; 16], now: Instant) -> Vec<u8> {
+    pub fn switch_to_stream(&mut self, nonce: [u8; 16], now_us: u64) -> Vec<u8> {
         let (packet, ack) = self.rudp.switch_to_stream(nonce);
-        self.keep(packet.clone(), ack, now);
+        self.keep(packet.clone(), ack, now_us);
         packet
     }
 
-    fn keep(&mut self, packet: Vec<u8>, ack: u16, now: Instant) {
+    fn keep(&mut self, packet: Vec<u8>, ack: u16, now_us: u64) {
         if self.unacked.len() < SEND_BUFFER_SIZE && self.unacked.iter().all(|u| u.ack != ack) {
-            self.unacked.push(Unacked { ack, packet, tries: 0, last_send: now });
+            self.unacked.push(Unacked { ack, packet, tries: 0, last_send_us: now_us });
         }
     }
 
@@ -308,11 +308,11 @@ impl Link {
 
     /// The packets to send again now. Call every [`RESEND_POLL`]. A message resent
     /// [`RESEND_TRIES_MAX`] times is dropped, along with any older ones.
-    pub fn resend(&mut self, now: Instant) -> Vec<Vec<u8>> {
+    pub fn resend(&mut self, now_us: u64) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         let mut i = 0;
         while i < self.unacked.len() {
-            if now.saturating_duration_since(self.unacked[i].last_send) <= RESEND_AFTER {
+            if now_us.saturating_sub(self.unacked[i].last_send_us) <= RESEND_AFTER_US {
                 i += 1;
             } else if self.unacked[i].tries >= RESEND_TRIES_MAX {
                 let ack = self.unacked[i].ack;
@@ -320,7 +320,7 @@ impl Link {
                 i = 0;
             } else {
                 let u = &mut self.unacked[i];
-                u.last_send = now;
+                u.last_send_us = now_us;
                 u.tries += 1;
                 out.push(u.packet.clone());
                 i += 1;
@@ -639,8 +639,8 @@ mod tests {
         assert_eq!(l.remote_counter, 0x42);
     }
 
-    fn link() -> (Link, Instant) {
-        (Link::new(rudp()), Instant::now())
+    fn link() -> (Link, u64) {
+        (Link::new(rudp()), 1_000)
     }
 
     /// An ack frame for `counter`, as the console sends it.
@@ -654,16 +654,16 @@ mod tests {
         let (mut l, t0) = link();
         let packet = l.ctrl(&[1, 2, 3], t0).unwrap();
         assert_eq!(l.unacked(), 1);
-        assert!(l.resend(t0 + RESEND_AFTER).is_empty(), "not before the timeout has passed");
-        let t1 = t0 + RESEND_AFTER + Duration::from_millis(1);
+        assert!(l.resend(t0 + RESEND_AFTER_US).is_empty(), "not before the timeout has passed");
+        let t1 = t0 + RESEND_AFTER_US + 1_000;
         assert_eq!(l.resend(t1), std::slice::from_ref(&packet));
-        assert!(l.resend(t1 + Duration::from_millis(100)).is_empty(), "the timeout restarts on a resend");
-        assert_eq!(l.resend(t1 + RESEND_AFTER + Duration::from_millis(1)), [packet]);
+        assert!(l.resend(t1 + 100_000).is_empty(), "the timeout restarts on a resend");
+        assert_eq!(l.resend(t1 + RESEND_AFTER_US + 1_000), [packet]);
 
         let r = l.receive(&console_ack(0x0201));
         assert_eq!(r, Received::default(), "a bare ack needs no answer");
         assert_eq!(l.unacked(), 0);
-        assert!(l.resend(t1 + Duration::from_secs(60)).is_empty());
+        assert!(l.resend(t1 + 60_000_000).is_empty());
     }
 
     #[test]
@@ -676,14 +676,14 @@ mod tests {
         assert_eq!(l.unacked(), 3, "an ack for an earlier counter retires nothing");
         l.receive(&console_ack(0x0202));
         assert_eq!(l.unacked(), 1);
-        assert_eq!(l.resend(t0 + Duration::from_secs(1)).len(), 1);
+        assert_eq!(l.resend(t0 + 1_000_000).len(), 1);
     }
 
     #[test]
     fn a_message_is_given_up_after_the_reference_number_of_resends() {
         let (mut l, t0) = link();
         l.ctrl(&[1], t0).unwrap();
-        let step = RESEND_AFTER + Duration::from_millis(1);
+        let step = RESEND_AFTER_US + 1_000;
         let mut now = t0;
         for _ in 0..RESEND_TRIES_MAX {
             now += step;

@@ -11,7 +11,7 @@ mod passcode_prompt;
 use rp_core::{RegistFile, Session, SessionConfig, SessionError, SessionEvent, Tuning};
 use rp_proto::controller::ControllerState;
 use rp_media::{SinkStats, VideoFormat, VideoSink};
-use rp_proto::discovery::{self, Host};
+use rp_proto::discovery::Host;
 use std::net::IpAddr;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -22,7 +22,7 @@ pub const SILENT: &str = "the console does not answer: it is off, or still settl
 /// The console as discovery sees it now, `None` when it does not answer within `timeout`.
 /// Headless commands look first: a session would wake a sleeping console, and a silent one.
 pub fn probe(ip: IpAddr, timeout: Duration) -> Option<Host> {
-    discovery::probe(ip, timeout).ok().flatten()
+    rp_net::discovery::probe(ip, timeout).ok().flatten()
 }
 
 /// The headless preset: H.265 SDR at 30 fps, no microphone, no audio, and a console that has

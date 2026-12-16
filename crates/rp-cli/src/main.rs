@@ -12,7 +12,7 @@ mod session;
 mod status_cmd;
 mod stream_cmd;
 
-use rp_proto::discovery::{self, Console};
+use rp_proto::target::Console;
 use std::net::IpAddr;
 use std::process::ExitCode;
 use args::Fail;
@@ -249,7 +249,7 @@ fn status_target(target: Option<&str>, json: bool) -> Result<(), Fail> {
 
 fn wake_saved(name: Option<&str>) -> Result<(), Fail> {
     let (ip, cred, console) = named_cmd::wake_for(name)?;
-    discovery::wakeup(ip, console, cred).map_err(|e| e.to_string())?;
+    rp_net::discovery::wakeup(ip, console, cred).map_err(|e| e.to_string())?;
     println!("wake sent to {ip}");
     Ok(())
 }
@@ -257,7 +257,7 @@ fn wake_saved(name: Option<&str>) -> Result<(), Fail> {
 fn wake(ip: &str, key: &str, console: Console) -> Result<(), String> {
     let ip: IpAddr = ip.parse().map_err(|e| format!("bad ip: {e}"))?;
     let cred = u64::from_str_radix(key, 16).map_err(|e| format!("bad regist key: {e}"))?;
-    discovery::wakeup(ip, console, cred).map_err(|e| e.to_string())?;
+    rp_net::discovery::wakeup(ip, console, cred).map_err(|e| e.to_string())?;
     println!("wake sent to {ip}");
     Ok(())
 }

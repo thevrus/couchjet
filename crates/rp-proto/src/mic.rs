@@ -8,8 +8,12 @@
 //! frames, `OPUS_APPLICATION_RESTRICTED_LOWDELAY`, CBR at 32 kbit/s, which makes every frame
 //! exactly [`FRAME_BYTES`]. Frames of any other size are dropped.
 //!
-//! Sealing is the Takion layer's job: [`MicPacket::seal`] takes its crypto as closures so this
-//! module has no dependency on the transport.
+//! Sealing is the Takion layer's job ([`crate::takion::Takion::send_mic`]); the header layout
+//! comes from [`crate::packet`].
+
+use crate::av::AvVersion;
+use crate::packet::{AUDIO_CODEC, PACKET_TYPE_AUDIO, V7_HEADER_SIZE_BASE, V9_HEADER_SIZE_AUDIO, V12_HEADER_SIZE_AUDIO};
+use crate::target::Target;
 
 /// Opus frame size the console accepts.
 pub const FRAME_BYTES: usize = 40;
@@ -21,23 +25,30 @@ pub const BITRATE: u32 = (FRAME_BYTES as u32) * 8 * SAMPLE_RATE / FRAME_SAMPLES 
 const UNITS: usize = 3;
 pub const PAYLOAD_BYTES: usize = FRAME_BYTES * UNITS;
 
-const BASE_TYPE_AUDIO: u8 = 3;
-const CODEC_OPUS: u8 = 5;
-/// GMAC tag offset.
-pub const GMAC_OFFSET: usize = 10;
-/// Big-endian u32 `key_pos` offset.
-pub const KEY_POS_OFFSET: usize = 14;
+
+/// The mic stream as announced in STREAMINFO (spec 5.6): channels, bits per sample, then the
+/// sample rate, the frame size and a constant 1, each a big-endian u32.
+pub const STREAM_INFO_HEADER: [u8; 14] = {
+    let r = SAMPLE_RATE.to_be_bytes();
+    let f = (FRAME_SAMPLES as u32).to_be_bytes();
+    [1, 16, r[0], r[1], r[2], r[3], f[0], f[1], f[2], f[3], 0, 0, 0, 1]
+};
 /// FEC field (raw 10273), units total minus one, unit index 0.
 const UNITS_NUMBER: u32 = (10273 & 0xffff) | (((UNITS as u32 - 1) & 0xff) << 16);
 
-pub fn header_len(is_ps5: bool) -> usize {
-    19 + usize::from(is_ps5)
+/// The type byte and the audio header of the stream's AV version.
+fn header_len(av: AvVersion) -> usize {
+    1 + match av {
+        AvVersion::V12 => V12_HEADER_SIZE_AUDIO,
+        AvVersion::V9 => V9_HEADER_SIZE_AUDIO,
+        AvVersion::V7 => V7_HEADER_SIZE_BASE,
+    }
 }
 
 /// Turns encoded Opus frames into mic datagrams. Keeps the two-frame history.
 #[derive(Debug, Clone)]
 pub struct MicPacketizer {
-    is_ps5: bool,
+    header_len: usize,
     frame_index: u16,
     /// `[two back, one back]`; `None` until the first frame, which then fills both.
     history: Option<[[u8; FRAME_BYTES]; 2]>,
@@ -51,21 +62,21 @@ pub struct MicPacket {
 }
 
 impl MicPacketizer {
-    pub fn new(is_ps5: bool) -> Self {
-        Self { is_ps5, frame_index: 0, history: None }
+    pub fn new(target: Target) -> Self {
+        Self { header_len: header_len(target.av_version()), frame_index: 0, history: None }
     }
 
     /// Builds the next datagram, or `None` if `frame` isn't exactly [`FRAME_BYTES`].
     pub fn push(&mut self, frame: &[u8]) -> Option<MicPacket> {
         let frame: [u8; FRAME_BYTES] = frame.try_into().ok()?;
         let [two_back, one_back] = *self.history.get_or_insert([frame, frame]);
-        let hl = header_len(self.is_ps5);
+        let hl = self.header_len;
         let mut buf = vec![0u8; hl + PAYLOAD_BYTES];
-        buf[0] = BASE_TYPE_AUDIO;
+        buf[0] = PACKET_TYPE_AUDIO;
         buf[1..3].copy_from_slice(&self.frame_index.to_be_bytes());
         buf[3..5].copy_from_slice(&self.frame_index.wrapping_add(1).to_be_bytes());
         buf[5..9].copy_from_slice(&UNITS_NUMBER.to_be_bytes());
-        buf[9] = CODEC_OPUS;
+        buf[9] = AUDIO_CODEC;
         // 10..14 GMAC, 14..18 key_pos, 18 (and 19 on PS5) zero.
         buf[hl..hl + FRAME_BYTES].copy_from_slice(&frame);
         buf[hl + FRAME_BYTES..hl + 2 * FRAME_BYTES].copy_from_slice(&two_back);
@@ -73,28 +84,6 @@ impl MicPacketizer {
         self.history = Some([one_back, frame]);
         self.frame_index = self.frame_index.wrapping_add(1);
         Some(MicPacket { buf, payload_offset: hl })
-    }
-}
-
-impl MicPacket {
-    /// Bytes of local key stream this packet consumes: payload + 16.
-    pub fn key_stream_len(&self) -> usize {
-        self.buf.len() - self.payload_offset + 16
-    }
-
-    /// Seals in this order: write `key_pos`, encrypt the payload at `key_pos + 16`, then
-    /// GMAC the whole packet (with `key_pos` present and the tag zeroed) and write the tag.
-    pub fn seal(
-        mut self,
-        key_pos: u64,
-        encrypt: impl FnOnce(u64, &mut [u8]),
-        gmac: impl FnOnce(u64, &[u8]) -> [u8; 4],
-    ) -> Vec<u8> {
-        self.buf[KEY_POS_OFFSET..KEY_POS_OFFSET + 4].copy_from_slice(&(key_pos as u32).to_be_bytes());
-        encrypt(key_pos + 16, &mut self.buf[self.payload_offset..]);
-        let tag = gmac(key_pos, &self.buf);
-        self.buf[GMAC_OFFSET..GMAC_OFFSET + 4].copy_from_slice(&tag);
-        self.buf
     }
 }
 
@@ -108,21 +97,26 @@ mod tests {
     }
 
     #[test]
+    fn stream_info_header_bytes() {
+        assert_eq!(STREAM_INFO_HEADER, [0x01, 0x10, 0x00, 0x00, 0xbb, 0x80, 0x00, 0x00, 0x01, 0xe0, 0x00, 0x00, 0x00, 0x01]);
+    }
+
+    #[test]
     fn header_layout() {
-        let mut m = MicPacketizer::new(false);
+        let mut m = MicPacketizer::new(Target::Ps4_10);
         let p = m.push(&[7; FRAME_BYTES]).unwrap();
         assert_eq!(p.buf.len(), 19 + 120);
         assert_eq!(&p.buf[..10], &[3, 0, 0, 0, 1, 0x00, 0x02, 0x28, 0x21, 5]);
         assert_eq!(&p.buf[10..19], &[0; 9]);
         assert_eq!(p.payload_offset, 19);
 
-        let p5 = MicPacketizer::new(true).push(&[7; FRAME_BYTES]).unwrap();
+        let p5 = MicPacketizer::new(Target::Ps5_1).push(&[7; FRAME_BYTES]).unwrap();
         assert_eq!((p5.buf.len(), p5.payload_offset, p5.buf[19]), (20 + 120, 20, 0));
     }
 
     #[test]
     fn carries_two_previous_frames() {
-        let mut m = MicPacketizer::new(false);
+        let mut m = MicPacketizer::new(Target::Ps4_10);
         let first = m.push(&[1; FRAME_BYTES]).unwrap();
         assert!(first.buf[19..].iter().all(|&b| b == 1), "history starts as copies of the first frame");
         m.push(&[2; FRAME_BYTES]).unwrap();
@@ -134,34 +128,13 @@ mod tests {
 
     #[test]
     fn rejects_wrong_frame_size() {
-        assert!(MicPacketizer::new(false).push(&[0; 39]).is_none());
+        assert!(MicPacketizer::new(Target::Ps4_10).push(&[0; 39]).is_none());
     }
 
     #[test]
     fn frame_index_wraps() {
-        let mut m = MicPacketizer { frame_index: u16::MAX, ..MicPacketizer::new(false) };
+        let mut m = MicPacketizer { frame_index: u16::MAX, ..MicPacketizer::new(Target::Ps4_10) };
         let p = m.push(&[0; FRAME_BYTES]).unwrap();
         assert_eq!(&p.buf[1..5], &[0xff, 0xff, 0, 0]);
-    }
-
-    #[test]
-    fn seal_order() {
-        let p = MicPacketizer::new(false).push(&[0; FRAME_BYTES]).unwrap();
-        assert_eq!(p.key_stream_len(), 136);
-        let out = p.seal(
-            0x1_0000_0020,
-            |pos, payload| {
-                assert_eq!((pos, payload.len()), (0x1_0000_0030, 120));
-                payload.fill(0xee);
-            },
-            |pos, pkt| {
-                assert_eq!(pos, 0x1_0000_0020);
-                assert_eq!(&pkt[GMAC_OFFSET..GMAC_OFFSET + 4], &[0; 4], "tag zero while hashing");
-                assert_eq!(&pkt[KEY_POS_OFFSET..KEY_POS_OFFSET + 4], &[0, 0, 0, 0x20]);
-                assert_eq!(pkt[19], 0xee, "MAC covers the encrypted payload");
-                [1, 2, 3, 4]
-            },
-        );
-        assert_eq!(&out[GMAC_OFFSET..GMAC_OFFSET + 4], &[1, 2, 3, 4]);
     }
 }

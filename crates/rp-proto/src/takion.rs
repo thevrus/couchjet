@@ -20,10 +20,10 @@
 
 use crate::av::{self, AvHeader, AvVersion};
 use crate::packet::{be16, be32};
-pub use crate::packet::{
-    GMAC_SIZE, KeyState, PACKET_BASE_TYPE_MASK, PACKET_TYPE_AUDIO, PACKET_TYPE_CLIENT_INFO, PACKET_TYPE_CONGESTION,
-    PACKET_TYPE_CONTROL, PACKET_TYPE_FEEDBACK_HISTORY, PACKET_TYPE_FEEDBACK_STATE, PACKET_TYPE_HANDSHAKE,
-    PACKET_TYPE_VIDEO, seq16_gt, seq16_lt, seq32_gt, seq32_lt,
+use crate::packet::{
+    KeyState, PACKET_BASE_TYPE_MASK, PACKET_TYPE_AUDIO, PACKET_TYPE_CONGESTION, PACKET_TYPE_CONTROL,
+    PACKET_TYPE_FEEDBACK_HISTORY, PACKET_TYPE_FEEDBACK_STATE, PACKET_TYPE_VIDEO, PAYLOAD_KEY_OFFSET, PacketCrypto,
+    PacketError, packet_mac, read_key_pos_low, seq16_gt, seq16_lt, seq32_gt, seq32_lt,
 };
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -37,7 +37,22 @@ pub const CHUNK_TYPE_DATA_ACK: u8 = 3;
 pub const CHUNK_TYPE_COOKIE: u8 = 0xa;
 pub const CHUNK_TYPE_COOKIE_ACK: u8 = 0xb;
 
-pub const MESSAGE_HEADER_SIZE: usize = 0x10;
+/// Chunk flags of every DATA message the client sends.
+pub const CHUNK_FLAGS_DATA: u8 = 1;
+
+/// DATA channels.
+pub mod channel {
+    /// Session control: protocol request, BIG, heartbeat, DISCONNECT, controller connection.
+    pub const CONTROL: u16 = 1;
+    /// Picture feedback: IDR requests and corrupt-frame reports.
+    pub const VIDEO_FEEDBACK: u16 = 2;
+    /// Senkusha (latency and MTU probe) commands.
+    pub const SENKUSHA: u16 = 8;
+    /// The STREAMINFO acknowledgement.
+    pub const STREAM_INFO_ACK: u16 = 9;
+}
+
+pub(crate) const MESSAGE_HEADER_SIZE: usize = 0x10;
 pub const COOKIE_SIZE: usize = 0x20;
 pub const A_RWND: u32 = 0x19000;
 pub const OUTBOUND_STREAMS: u16 = 0x64;
@@ -45,17 +60,17 @@ pub const INBOUND_STREAMS: u16 = 0x64;
 pub const CRYPT_BLOCK_SIZE: usize = 16;
 
 /// INIT datagram size: `1 + 0x10 + 0x10`.
-pub const INIT_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + 0x10;
+pub(crate) const INIT_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + 0x10;
 /// INIT_ACK datagram size: `1 + 0x10 + 0x10 + 0x20`.
-pub const INIT_ACK_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + 0x10 + COOKIE_SIZE;
+pub(crate) const INIT_ACK_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + 0x10 + COOKIE_SIZE;
 /// COOKIE datagram size: `1 + 0x10 + 0x20`.
-pub const COOKIE_PACKET_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + COOKIE_SIZE;
+pub(crate) const COOKIE_PACKET_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + COOKIE_SIZE;
 /// COOKIE_ACK datagram size: `1 + 0x10`.
-pub const COOKIE_ACK_SIZE: usize = 1 + MESSAGE_HEADER_SIZE;
+pub(crate) const COOKIE_ACK_SIZE: usize = 1 + MESSAGE_HEADER_SIZE;
 /// DATA_ACK datagram size: `1 + 0x10 + 0xc`.
-pub const DATA_ACK_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + 0xc;
+pub(crate) const DATA_ACK_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + 0xc;
 /// Congestion datagram size.
-pub const CONGESTION_PACKET_SIZE: usize = 0xf;
+pub(crate) const CONGESTION_PACKET_SIZE: usize = 0xf;
 /// Per-datagram receive buffer; larger datagrams are truncated.
 pub const MAX_DATAGRAM: usize = 1500;
 
@@ -70,7 +85,7 @@ pub const RESEND_TRIES_MAX: u32 = 25;
 /// Send buffer capacity.
 pub const SEND_BUFFER_SIZE: usize = 1024;
 /// DATA reorder queue: 2^4 = 16 entries.
-pub const DATA_QUEUE_SIZE_EXP: u32 = 4;
+pub(crate) const DATA_QUEUE_SIZE_EXP: u32 = 4;
 /// AV packets held while waiting for remote crypto.
 pub const POSTPONE_PACKETS_MAX: usize = 32;
 /// Congestion report period.
@@ -127,93 +142,13 @@ impl std::fmt::Display for TakionError {
 
 impl std::error::Error for TakionError {}
 
-// ---------------------------------------------------------------------------------------------
-// Crypto seam
-
-/// Per-direction packet crypto. `gkcrypt` implements this.
-pub trait PacketCrypto {
-    /// 4-byte GMAC over `data` at key position `key_pos`.
-    fn gmac(&mut self, key_pos: u64, data: &[u8]) -> [u8; GMAC_SIZE];
-    /// XOR the keystream starting at `key_pos` into `buf` (the same
-    /// operation encrypts).
-    fn decrypt(&mut self, key_pos: u64, buf: &mut [u8]);
-}
-
-/// Crypto disabled: zero MAC, identity transform. For tests and `enable_crypt = false` sessions.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NoCrypto;
-
-impl PacketCrypto for NoCrypto {
-    fn gmac(&mut self, _key_pos: u64, _data: &[u8]) -> [u8; GMAC_SIZE] {
-        [0; GMAC_SIZE]
-    }
-    fn decrypt(&mut self, _key_pos: u64, _buf: &mut [u8]) {}
-}
-
-/// MAC field offset for a packet base type.
-pub fn mac_offset(base_type: u8) -> Option<usize> {
-    match base_type {
-        PACKET_TYPE_CONTROL => Some(5),
-        PACKET_TYPE_VIDEO | PACKET_TYPE_AUDIO => Some(0xa),
-        PACKET_TYPE_CONGESTION => Some(7),
-        _ => None,
-    }
-}
-
-/// key_pos field offset for a packet base type.
-pub fn key_pos_offset(base_type: u8) -> Option<usize> {
-    match base_type {
-        PACKET_TYPE_CONTROL => Some(9),
-        PACKET_TYPE_VIDEO | PACKET_TYPE_AUDIO => Some(0xe),
-        PACKET_TYPE_CONGESTION => Some(0xb),
-        _ => None,
-    }
-}
-
-fn read_key_pos_low(buf: &[u8]) -> Result<u32, TakionError> {
-    let base = *buf.first().ok_or(TakionError::BufTooSmall)? & PACKET_BASE_TYPE_MASK;
-    let off = key_pos_offset(base).ok_or(TakionError::InvalidData)?;
-    if buf.len() < off + 4 {
-        return Err(TakionError::BufTooSmall);
-    }
-    Ok(be32(&buf[off..]))
-}
-
-/// Zeroes the MAC field, computes the GMAC (with
-/// the key_pos field zeroed for CONTROL and CONGESTION) and writes it into the packet.
-/// Returns `(new_mac, old_mac)`. With `crypt = None` the MAC field is left zeroed.
-pub fn packet_mac<C: PacketCrypto + ?Sized>(
-    crypt: Option<&mut C>,
-    buf: &mut [u8],
-    key_pos: u64,
-) -> Result<([u8; GMAC_SIZE], [u8; GMAC_SIZE]), TakionError> {
-    let base = *buf.first().ok_or(TakionError::BufTooSmall)? & PACKET_BASE_TYPE_MASK;
-    let (mo, ko) = match (mac_offset(base), key_pos_offset(base)) {
-        (Some(m), Some(k)) => (m, k),
-        _ => return Err(TakionError::InvalidData),
-    };
-    if buf.len() < mo + GMAC_SIZE || buf.len() < ko + 4 {
-        return Err(TakionError::BufTooSmall);
-    }
-    let mut old = [0u8; GMAC_SIZE];
-    old.copy_from_slice(&buf[mo..mo + GMAC_SIZE]);
-    buf[mo..mo + GMAC_SIZE].fill(0);
-    if let Some(crypt) = crypt {
-        let zero_kp = base == PACKET_TYPE_CONTROL || base == PACKET_TYPE_CONGESTION;
-        let mut kp_tmp = [0u8; 4];
-        if zero_kp {
-            kp_tmp.copy_from_slice(&buf[ko..ko + 4]);
-            buf[ko..ko + 4].fill(0);
-        }
-        let mac = crypt.gmac(key_pos, buf);
-        buf[mo..mo + GMAC_SIZE].copy_from_slice(&mac);
-        if zero_kp {
-            buf[ko..ko + 4].copy_from_slice(&kp_tmp);
+impl From<PacketError> for TakionError {
+    fn from(e: PacketError) -> Self {
+        match e {
+            PacketError::BufTooSmall => Self::BufTooSmall,
+            PacketError::UnknownType => Self::InvalidData,
         }
     }
-    let mut new = [0u8; GMAC_SIZE];
-    new.copy_from_slice(&buf[mo..mo + GMAC_SIZE]);
-    Ok((new, old))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -231,7 +166,7 @@ fn put32(b: &mut [u8], v: u32) {
 
 /// Writes the 0x10-byte message header that follows the type byte. `payload_len` excludes the
 /// 4 chunk-header bytes; the length field is `payload_len + 4`.
-pub fn write_message_header(
+pub(crate) fn write_message_header(
     buf: &mut [u8],
     tag: u32,
     key_pos: u64,
@@ -310,7 +245,7 @@ impl InitPayload {
 }
 
 /// INIT datagram (sent raw, header tag = `tag_remote` which is 0 at this point).
-pub fn encode_init(tag_remote: u32, init: &InitPayload) -> [u8; INIT_SIZE] {
+pub(crate) fn encode_init(tag_remote: u32, init: &InitPayload) -> [u8; INIT_SIZE] {
     let mut m = [0u8; INIT_SIZE];
     m[0] = PACKET_TYPE_CONTROL;
     write_message_header(&mut m[1..], tag_remote, 0, CHUNK_TYPE_INIT, 0, 0x10);
@@ -330,7 +265,7 @@ pub fn encode_init_ack(tag: u32, init: &InitPayload, cookie: &[u8; COOKIE_SIZE])
 }
 
 /// COOKIE datagram (sent raw).
-pub fn encode_cookie(tag_remote: u32, cookie: &[u8; COOKIE_SIZE]) -> [u8; COOKIE_PACKET_SIZE] {
+pub(crate) fn encode_cookie(tag_remote: u32, cookie: &[u8; COOKIE_SIZE]) -> [u8; COOKIE_PACKET_SIZE] {
     let mut m = [0u8; COOKIE_PACKET_SIZE];
     m[0] = PACKET_TYPE_CONTROL;
     write_message_header(&mut m[1..], tag_remote, 0, CHUNK_TYPE_COOKIE, 0, COOKIE_SIZE);
@@ -455,7 +390,7 @@ pub struct CongestionPacket {
 }
 
 /// Congestion datagram with a zero MAC field. Apply [`packet_mac`] before sending.
-pub fn encode_congestion(p: &CongestionPacket, key_pos: u64) -> [u8; CONGESTION_PACKET_SIZE] {
+pub(crate) fn encode_congestion(p: &CongestionPacket, key_pos: u64) -> [u8; CONGESTION_PACKET_SIZE] {
     let mut b = [0u8; CONGESTION_PACKET_SIZE];
     b[0] = PACKET_TYPE_CONGESTION;
     put16(&mut b[1..], p.word_0);
@@ -467,7 +402,7 @@ pub fn encode_congestion(p: &CongestionPacket, key_pos: u64) -> [u8; CONGESTION_
 
 /// Builds the report from accumulated counts, clamping the reported loss ratio to
 /// `packet_loss_max`. Values are truncated to u16.
-pub fn congestion_report(received: u64, lost: u64, packet_loss_max: f64) -> CongestionPacket {
+pub(crate) fn congestion_report(received: u64, lost: u64, packet_loss_max: f64) -> CongestionPacket {
     let total = received.wrapping_add(lost);
     let loss = if total > 0 { lost as f64 / total as f64 } else { 0.0 };
     let (mut r, mut l) = (received, lost);
@@ -483,9 +418,9 @@ pub fn congestion_report(received: u64, lost: u64, packet_loss_max: f64) -> Cong
 #[derive(Debug, Clone)]
 pub struct CongestionControl {
     next_us: u64,
-    pub packet_loss_max: f64,
+    packet_loss_max: f64,
     /// Last measured (unclamped) loss ratio.
-    pub packet_loss: f64,
+    packet_loss: f64,
 }
 
 impl CongestionControl {
@@ -520,7 +455,7 @@ pub enum SeqBits {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DropStrategy {
+pub(crate) enum DropStrategy {
     /// Drop the oldest entries to make room (and rebase an empty queue on a far jump).
     Begin,
     /// Drop the new entry.
@@ -528,7 +463,7 @@ pub enum DropStrategy {
 }
 
 /// Fixed-size serial-number reorder window. Storage is allocated once in [`ReorderQueue::new`].
-pub struct ReorderQueue<T> {
+pub(crate) struct ReorderQueue<T> {
     bits: SeqBits,
     begin: u32,
     count: u32,
@@ -545,17 +480,16 @@ impl<T> ReorderQueue<T> {
         Self { bits, begin: start, count: 0, slots, mask: (size - 1) as u32, strategy: DropStrategy::End }
     }
 
-    pub fn set_drop_strategy(&mut self, s: DropStrategy) {
+    #[cfg(test)]
+    fn set_drop_strategy(&mut self, s: DropStrategy) {
         self.strategy = s;
     }
-    pub fn size(&self) -> usize {
+    #[cfg(test)]
+    fn size(&self) -> usize {
         self.slots.len()
     }
     pub fn count(&self) -> usize {
         self.count as usize
-    }
-    pub fn begin(&self) -> u32 {
-        self.begin
     }
 
     fn gt(&self, a: u32, b: u32) -> bool {
@@ -700,7 +634,7 @@ struct SendEntry {
 
 /// Buffer of sent DATA packets awaiting a cumulative DATA_ACK. Packet byte buffers are recycled
 /// through an internal pool, so steady-state pushes do not allocate.
-pub struct SendBuffer {
+pub(crate) struct SendBuffer {
     entries: Vec<SendEntry>,
     capacity: usize,
     pool: Vec<Vec<u8>>,
@@ -711,10 +645,12 @@ impl SendBuffer {
         Self { entries: Vec::with_capacity(capacity), capacity, pool: Vec::new() }
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    fn len(&self) -> usize {
         self.entries.len()
     }
-    pub fn is_empty(&self) -> bool {
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
     pub fn contains(&self, seq: u32) -> bool {
@@ -827,15 +763,15 @@ pub enum TakionState {
 pub struct TakionConfig {
     /// Random 32-bit local tag; also the initial local DATA seq num.
     pub tag_local: u32,
-    /// Protocol version: 7, 9 or 12.
-    pub version: u8,
+    /// Protocol version, which fixes the AV header layout.
+    pub version: AvVersion,
     /// When true, AV packets that arrive before remote crypto is set are postponed.
     pub enable_crypt: bool,
     pub send_buffer_capacity: usize,
 }
 
 impl TakionConfig {
-    pub fn new(tag_local: u32, version: u8) -> Self {
+    pub fn new(tag_local: u32, version: AvVersion) -> Self {
         Self { tag_local, version, enable_crypt: true, send_buffer_capacity: SEND_BUFFER_SIZE }
     }
 }
@@ -868,22 +804,30 @@ impl<C: PacketCrypto> LocalCrypt<C> {
     /// gmac]`, payload encrypted at `key_pos + 16`, GMAC over the whole packet with key_pos set.
     fn send_feedback(&mut self, base: u8, seq: u16, n: u8, payload: &[u8], sink: &mut impl TakionSink) -> bool {
         const HEADER: usize = 0xc;
-        if self.crypt.is_none() || HEADER + payload.len() > MAX_DATAGRAM {
+        if HEADER + payload.len() > MAX_DATAGRAM {
             return false;
         }
-        let key_pos = self.advance(payload.len() + CRYPT_BLOCK_SIZE);
-        let Some(crypt) = self.crypt.as_mut() else { return false };
         let mut b = [0u8; MAX_DATAGRAM];
         let len = HEADER + payload.len();
         b[0] = base;
         b[1..3].copy_from_slice(&seq.to_be_bytes());
         b[3] = n;
-        b[4..8].copy_from_slice(&(key_pos as u32).to_be_bytes());
         b[HEADER..len].copy_from_slice(payload);
-        crypt.decrypt(key_pos + CRYPT_BLOCK_SIZE as u64, &mut b[HEADER..len]);
-        let mac = crypt.gmac(key_pos, &b[..len]);
-        b[8..12].copy_from_slice(&mac);
-        sink.transmit(&b[..len]);
+        self.seal_and_send(&mut b[..len], HEADER, sink)
+    }
+
+    /// Advances the key position by the payload plus 16 and sends `buf` sealed with
+    /// [`crate::packet::seal`]. False (nothing sent) without local crypto.
+    fn seal_and_send(&mut self, buf: &mut [u8], payload_offset: usize, sink: &mut impl TakionSink) -> bool {
+        if self.crypt.is_none() {
+            return false;
+        }
+        let key_pos = self.advance(buf.len() - payload_offset + CRYPT_BLOCK_SIZE);
+        let Some(crypt) = self.crypt.as_mut() else { return false };
+        if crate::packet::seal(crypt, buf, payload_offset, key_pos).is_err() {
+            return false;
+        }
+        sink.transmit(buf);
         true
     }
 
@@ -946,7 +890,7 @@ pub struct Takion<C: PacketCrypto> {
 
 impl<C: PacketCrypto> Takion<C> {
     pub fn new(cfg: TakionConfig) -> Result<Self, TakionError> {
-        let av_version = AvVersion::from_protocol(cfg.version).ok_or(TakionError::InvalidData)?;
+        let av_version = cfg.version;
         Ok(Self {
             cfg,
             av_version,
@@ -974,7 +918,8 @@ impl<C: PacketCrypto> Takion<C> {
     pub fn tag_remote(&self) -> u32 {
         self.tag_remote
     }
-    pub fn send_buffer(&self) -> &SendBuffer {
+    #[cfg(test)]
+    fn send_buffer(&self) -> &SendBuffer {
         &self.send_buffer
     }
     /// DATA messages that went out but are not resent, because the send buffer was full (see
@@ -1182,7 +1127,7 @@ impl<C: PacketCrypto> Takion<C> {
         let Ok(header) = av::parse(self.av_version, buf, &mut self.key_state) else { return };
         let data = &mut buf[header.data_offset..header.data_offset + header.data_len];
         if let Some(c) = self.crypt_remote.as_mut() {
-            c.decrypt(header.key_pos + CRYPT_BLOCK_SIZE as u64, data);
+            c.decrypt(header.key_pos + PAYLOAD_KEY_OFFSET, data);
         }
         sink.event(TakionEvent::Av { header, data });
     }
@@ -1362,21 +1307,8 @@ impl<C: PacketCrypto> Takion<C> {
 
     /// Seals and sends one mic datagram.
     /// Returns false (nothing sent) before local crypto is installed.
-    pub fn send_mic(&mut self, packet: crate::mic::MicPacket, sink: &mut impl TakionSink) -> bool {
-        let mut l = lock_local(&self.local);
-        if l.crypt.is_none() {
-            return false;
-        }
-        let key_pos = l.advance(packet.key_stream_len());
-        let Some(crypt) = l.crypt.as_mut() else { return false };
-        let crypt = std::cell::RefCell::new(crypt);
-        let b = packet.seal(
-            key_pos,
-            |pos, buf| crypt.borrow_mut().decrypt(pos, buf),
-            |pos, data| crypt.borrow_mut().gmac(pos, data),
-        );
-        sink.transmit(&b);
-        true
+    pub fn send_mic(&mut self, mut packet: crate::mic::MicPacket, sink: &mut impl TakionSink) -> bool {
+        lock_local(&self.local).seal_and_send(&mut packet.buf, packet.payload_offset, sink)
     }
 
     /// Installs crypto. When remote crypto becomes available, queued
@@ -1423,6 +1355,7 @@ impl<C: PacketCrypto> Takion<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::packet::NoCrypto;
 
     // ---- seqnum ----
 
@@ -1751,7 +1684,7 @@ mod tests {
     }
 
     fn connected() -> (Takion<NoCrypto>, Rec) {
-        connected_with(TakionConfig::new(TAG_LOCAL, 12))
+        connected_with(TakionConfig::new(TAG_LOCAL, AvVersion::V12))
     }
 
     fn connected_with(cfg: TakionConfig) -> (Takion<NoCrypto>, Rec) {
@@ -1780,7 +1713,7 @@ mod tests {
     #[test]
     fn handshake_fake_console() {
         // Handshake against a fake console, without sockets.
-        let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, 12)).unwrap();
+        let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, AvVersion::V12)).unwrap();
         let mut rec = Rec::default();
         t.connect(0, &mut rec);
         assert_eq!(rec.tx.len(), 1);
@@ -1816,7 +1749,7 @@ mod tests {
 
     #[test]
     fn handshake_retries_then_fails() {
-        let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, 9)).unwrap();
+        let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, AvVersion::V9)).unwrap();
         let mut rec = Rec::default();
         t.connect(0, &mut rec);
         assert_eq!(t.poll_timeout(), Some(EXPECT_TIMEOUT_US));
@@ -1840,7 +1773,7 @@ mod tests {
     #[test]
     fn timers_behave_the_same_an_hour_into_the_session() {
         for t0 in [0, 3_600_000_000] {
-            let (mut t, mut rec) = connected_at(TakionConfig::new(TAG_LOCAL, 12), t0);
+            let (mut t, mut rec) = connected_at(TakionConfig::new(TAG_LOCAL, AvVersion::V12), t0);
 
             // A data message and its resend.
             let sent = t0 + 1_000;
@@ -1869,7 +1802,7 @@ mod tests {
             assert_eq!(cc.next_timeout(), t0 + 20 + 2 * CONGESTION_INTERVAL_US);
 
             // A handshake nobody answers: three INITs, then HandshakeTimeout.
-            let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, 12)).unwrap();
+            let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, AvVersion::V12)).unwrap();
             let mut rec = Rec::default();
             t.connect(t0, &mut rec);
             for k in 1..u64::from(MAX_CONNECT_TRIES) {
@@ -1895,7 +1828,7 @@ mod tests {
     fn handshake_rejects_bad_streams_and_zero_tag() {
         let patches: [fn(&mut [u8]); 2] = [|m| put32(&mut m[17..], 0), |m| put16(&mut m[17 + 0xa..], 0x63)];
         for patch in patches {
-            let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, 12)).unwrap();
+            let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, AvVersion::V12)).unwrap();
             let mut rec = Rec::default();
             t.connect(0, &mut rec);
             let mut ia = fake_init_ack(TAG_LOCAL);
@@ -1908,7 +1841,7 @@ mod tests {
 
     #[test]
     fn handshake_skips_duplicate_init_ack() {
-        let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, 12)).unwrap();
+        let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, AvVersion::V12)).unwrap();
         let mut rec = Rec::default();
         t.connect(0, &mut rec);
         t.handle_datagram(1, &mut fake_init_ack(TAG_LOCAL), &mut rec);
@@ -1997,7 +1930,7 @@ mod tests {
 
     #[test]
     fn a_full_send_buffer_sends_untracked() {
-        let (mut t, mut rec) = connected_with(TakionConfig { send_buffer_capacity: 1, ..TakionConfig::new(TAG_LOCAL, 12) });
+        let (mut t, mut rec) = connected_with(TakionConfig { send_buffer_capacity: 1, ..TakionConfig::new(TAG_LOCAL, AvVersion::V12) });
         let first = t.send_data(0, 1, 1, b"a", &mut rec).unwrap();
         let second = t.send_data(0, 1, 1, b"b", &mut rec).unwrap();
         assert_eq!((second, rec.tx.len(), t.untracked()), (first + 1, 2, 1));
@@ -2081,7 +2014,7 @@ mod tests {
 
     #[test]
     fn mac_checked_and_av_decrypted() {
-        let mut t: Takion<XorCrypto> = Takion::new(TakionConfig::new(TAG_LOCAL, 9)).unwrap();
+        let mut t: Takion<XorCrypto> = Takion::new(TakionConfig::new(TAG_LOCAL, AvVersion::V9)).unwrap();
         let mut r2 = Rec::default();
         t.connect(0, &mut r2);
         t.handle_datagram(1, &mut fake_init_ack(TAG_LOCAL), &mut r2);
@@ -2123,7 +2056,7 @@ mod tests {
     }
 
     fn crypt_connected() -> (Takion<XorCrypto>, Rec) {
-        let mut t: Takion<XorCrypto> = Takion::new(TakionConfig::new(TAG_LOCAL, 12)).unwrap();
+        let mut t: Takion<XorCrypto> = Takion::new(TakionConfig::new(TAG_LOCAL, AvVersion::V12)).unwrap();
         let mut rec = Rec::default();
         t.connect(0, &mut rec);
         t.handle_datagram(1, &mut fake_init_ack(TAG_LOCAL), &mut rec);

@@ -1760,6 +1760,7 @@ dependencies = [
  "objc2-quartz-core",
  "rp-core",
  "rp-media",
+ "rp-net",
  "rp-proto",
  "rp-psn",
  "serde_json",
@@ -1787,6 +1788,7 @@ dependencies = [
  "rp-core",
  "rp-media",
  "rp-mic",
+ "rp-net",
  "rp-proto",
  "rp-psn",
  "rustls-platform-verifier",
@@ -1831,6 +1833,7 @@ name = "rp-net"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "rp-proto",
  "socket2",
  "windows-sys 0.61.2",
 ]
