@@ -2,7 +2,7 @@
 //! there is a socket, a Pipeline, an audio sink, the pad's actuators, the mic, the controller
 //! thread and an event queue behind the seam.
 
-use super::{to_media, us_since, Meter, PathFacts, SendErrors};
+use super::{us_since, Meter, PathFacts, SendErrors};
 use crate::events::EventBatch;
 use crate::netcheck::Link;
 use crate::pipeline::Pipeline;
@@ -107,7 +107,7 @@ impl StreamIo for LiveIo<'_> {
     fn configure(&mut self, c: Configure<'_>) {
         match c {
             Configure::Video { codec, header } => {
-                if !self.s.pipe.configure(to_media(codec), header) {
+                if !self.s.pipe.configure(codec, header) {
                     log!(self.s.v, "decode queue full; video header dropped");
                 }
             }

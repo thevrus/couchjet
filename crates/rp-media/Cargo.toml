@@ -9,6 +9,9 @@ version.workspace = true
 # Exposes hooks the integration tests use to inject failures. Not for production builds.
 test-hooks = []
 
+[dependencies]
+rp-proto = { path = "../rp-proto" }
+
 [dev-dependencies]
 rp-media = { path = ".", features = ["test-hooks"] }
 
