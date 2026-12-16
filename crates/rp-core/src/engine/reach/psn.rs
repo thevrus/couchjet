@@ -155,19 +155,6 @@ impl Reach for Psn {
     }
 }
 
-/// How the one attempt of a session that cannot restart ends it.
-pub(in crate::engine) fn one_attempt_end(r: Result<(), Fail>) -> Result<(), SessionError> {
-    match r {
-        Ok(()) | Err(Fail::Stopped) => Ok(()),
-        Err(Fail::Err(e)) => Err(e),
-        Err(Fail::Rejected(e) | Fail::Fatal(e)) => Err(SessionError::Other(e)),
-        Err(Fail::NoVideo) => Err(SessionError::Other("no video from the console".into())),
-        // Neither is raised on a session that cannot restart.
-        Err(Fail::StepDown | Fail::NewPicture) => Err(SessionError::ConnectionLost),
-        Err(Fail::Passcode) => Err(SessionError::Other("The console asked for its login passcode.".into())),
-    }
-}
-
 fn io_fail(what: &str, e: io::Error) -> Fail {
     match e.kind() {
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => Fail::Err(SessionError::Unreachable),
@@ -258,13 +245,8 @@ pub fn register_remote(link: RemoteLink, stop: &AtomicBool) -> Result<(RegistRes
     }
     match regist_on(&link) {
         Ok((_, keys)) => Ok((keys, link)),
-        Err(Fail::Err(e)) => Err(e),
-        Err(Fail::Fatal(e) | Fail::Rejected(e)) => Err(SessionError::Other(e)),
-        Err(Fail::Stopped) => Err(SessionError::Other("stopped".into())),
-        // Not raised by registration.
-        Err(Fail::NoVideo | Fail::StepDown | Fail::NewPicture | Fail::Passcode) => {
-            Err(SessionError::Other("registration through PSN failed".into()))
-        }
+        // A stop leaves no keys, so it is an error here.
+        Err(f) => Err(f.end().err().unwrap_or_else(|| SessionError::Other("stopped".into()))),
     }
 }
 

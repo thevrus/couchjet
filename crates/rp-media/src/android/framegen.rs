@@ -63,8 +63,8 @@ use crate::dedup::Detector;
 use crate::pace::{Arrival, GENERATED_LATE, NotMade, NotMadeCounts, Pacer, Progress, Turn};
 use crate::counters::{Count, Level, SinkCounters, Timing};
 use crate::VideoFormat;
+use crate::overrides::{FrameGen as Wanted, Overrides};
 
-const ENV: &str = "RP_MEDIA_FRAMEGEN";
 
 /// Images the reader lends out at once. This thread holds four at most (the earlier picture,
 /// the one waiting for its slot, and two while the newest of those that arrived is picked);
@@ -100,11 +100,11 @@ pub(super) fn log(line: &str) {
 /// at 30. `asked` is the sink owner's wish. `RP_MEDIA_FRAMEGEN`, or in an app the
 /// `debug.rp.framegen` property, overrides it for measuring: `1` (on), `always`, or `off`.
 pub(super) fn mode(asked: bool) -> Option<bool> {
-    match super::setting(ENV, c"debug.rp.framegen").as_deref() {
-        Some("off") => None,
-        Some("always") => Some(true),
-        Some("1") => Some(false),
-        _ => asked.then_some(false),
+    match Overrides::read().framegen {
+        Some(Wanted::Off) => None,
+        Some(Wanted::Always) => Some(true),
+        Some(Wanted::On) => Some(false),
+        None => asked.then_some(false),
     }
 }
 

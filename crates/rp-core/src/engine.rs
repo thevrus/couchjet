@@ -44,7 +44,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const SECOND_US: u64 = 1_000_000;
-/// Above 1080p: no video this long after the stream connected means restart at 1080p.
+/// A size in doubt ([`crate::Height::fallback`]): no video this long after the stream connected
+/// means restart at the fallback.
 const NO_VIDEO_US: u64 = 3 * SECOND_US;
 /// How long the console's login passcode request waits for the person.
 const PASSCODE_WAIT: Duration = Duration::from_secs(180);
@@ -57,6 +58,7 @@ mod ctrl_io;
 mod live_io;
 pub(crate) mod policy;
 pub(crate) mod reach;
+pub(crate) mod quality;
 mod read_timeout;
 mod probe;
 mod resilience;
@@ -70,7 +72,7 @@ use reach::{Opened, Reach};
 pub(crate) enum Fail {
     /// The stream handshake did not complete: worth a retry at 1080p / with H.264.
     Rejected(String),
-    /// A stream above 1080p connected but no frame arrived within `NO_VIDEO_US`.
+    /// A stream of a size in doubt connected but no frame arrived within `NO_VIDEO_US`.
     NoVideo,
     /// `stop()` before the stream connected.
     Stopped,
@@ -100,9 +102,25 @@ impl Fail {
         match self {
             Fail::Err(e) => e.to_string(),
             Fail::Rejected(e) | Fail::Fatal(e) => e.clone(),
-            Fail::NoVideo => "no video within 3 s".into(),
+            Fail::NoVideo => format!("no video within {} s", NO_VIDEO_US / SECOND_US),
             Fail::Stopped | Fail::StepDown | Fail::NewPicture | Fail::Passcode => "ended early".into(),
         }
+    }
+
+    /// How this failure ends the session when nothing retries it: a stop ends it cleanly,
+    /// everything else with the error the person sees. The only `Fail -> SessionError` mapping.
+    pub(crate) fn end(self) -> Result<(), SessionError> {
+        Err(match self {
+            Fail::Stopped => return Ok(()),
+            Fail::Err(e) => e,
+            Fail::Rejected(e) | Fail::Fatal(e) => SessionError::Other(e),
+            Fail::NoVideo => SessionError::Other("no video from the console".into()),
+            // A restart the session could not make.
+            Fail::StepDown | Fail::NewPicture => SessionError::ConnectionLost,
+            Fail::Passcode => SessionError::Other(
+                "The console asked for its login passcode while reconnecting. Connect again to enter it.".into(),
+            ),
+        })
     }
 }
 
@@ -434,11 +452,7 @@ pub(crate) fn run(
 fn session(cx: &mut Ctx<'_>, reach: &mut dyn Reach) -> Result<(), SessionError> {
     cx.console = match reach.find(cx) {
         Ok(console) => console,
-        Err(Fail::Stopped) => return Ok(()),
-        Err(Fail::Err(e)) => return Err(e),
-        Err(Fail::Rejected(e) | Fail::Fatal(e)) => return Err(SessionError::Other(e)),
-        Err(Fail::NoVideo) => return Err(SessionError::Other("no video".into())),
-        Err(Fail::StepDown | Fail::NewPicture | Fail::Passcode) => unreachable!("find() never returns these"),
+        Err(f) => return f.end(),
     };
     cx.inner.console.set(cx.console);
     let cfg = cx.cfg;
@@ -456,7 +470,7 @@ fn session(cx: &mut Ctx<'_>, reach: &mut dyn Reach) -> Result<(), SessionError> 
         cx.ask_passcode = policy.ask_passcode();
         let r = attempt(cx, reach, level, codec, retry);
         if !reach.can_restart() {
-            return reach::psn::one_attempt_end(r);
+            return r.or_else(Fail::end);
         }
         let up_for = cx.streaming_at.map(|t| t.elapsed());
         match policy.after(r, up_for, Instant::now()) {
@@ -706,8 +720,8 @@ fn stream(
 ) -> Result<(), Fail> {
     let cfg = cx.cfg;
     let v = cx.v;
-    let Level { height, kbps: bitrate } = level;
-    let width = cx.tuning.width.filter(|_| height == cfg.height).unwrap_or(height * 16 / 9);
+    let Level { height: size, kbps: bitrate } = level;
+    let (width, height) = (size.width(), size.rows());
     let fps = cfg.fps.max(1);
     if let Probe::Pending = cx.probe {
         let t = Instant::now();
@@ -761,7 +775,6 @@ fn stream(
     let tag: [u8; 4] = random()?;
     let base = cx.base;
     let start_us = us_since(base);
-    let deadline_us = cx.tuning.deadline_us.unwrap_or(2 * SECOND_US / fps as u64);
     // Owned by this (receive) thread; the input thread gets a `feedback_tx` handle.
     let mut s = match Stream::new(StreamConfig {
         link: LinkConfig {
@@ -775,8 +788,8 @@ fn stream(
             path_mtu: path_mtu as usize,
             verbose: v,
         },
-        media: MediaConfig { codec, fps, deadline_us, start_us, verbose: v, drop_frame_every: cx.tuning.drop_frame_every, idr_wait_on_loss: cx.tuning.idr_wait_on_loss },
-        no_video_us: (height > 1080).then_some(NO_VIDEO_US),
+        media: MediaConfig { media: crate::stream::media_rx::Media { codec, fps, knobs: cx.tuning.media }, start_us, verbose: v },
+        no_video_us: size.fallback().map(|_| NO_VIDEO_US),
         // Only with a lower level to go to, and a login that restarts unattended.
         step_down: !cx.passcode_login && reach.can_restart() && resilience::lower(level).is_some(),
         asked: (width, height),

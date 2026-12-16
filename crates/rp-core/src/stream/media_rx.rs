@@ -6,6 +6,7 @@
 //! console leaves as [`Ask`]s for the caller to send.
 
 use super::io::{Configure, LinkFacts, NetSample, StreamIo};
+use super::SECOND_US;
 use super::ref_gate::RefGate;
 use crate::idr::IdrPacer;
 use crate::{netcheck, Counters, SessionEvent};
@@ -19,20 +20,54 @@ use rp_proto::takion::{CongestionControl, CongestionPacket};
 /// the queue is drained after every call, so it never grows past this in practice.
 const ASKS_CAPACITY: usize = 16;
 
-/// Built inside rp-core only (the engine, or [`super::recording::Media::config`] for a replay).
+/// The receive knobs a person can set ([`crate::Tuning::media`]). A recording keeps them, so a
+/// replay receives as the live run did: a new knob goes here, in the `Start` record, and where
+/// it is used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MediaKnobs {
+    /// The assembler gives up on an incomplete frame this long after its first unit. `None`:
+    /// two frame intervals. Live PS5 paces a frame's units over most of the frame interval (a
+    /// 17-unit 1080p frame took ~14.5 ms at 60 fps); two intervals still catches stalls, and a
+    /// new frame index also ends the previous frame.
+    pub deadline_us: Option<u64>,
+    /// Test knob: drop every Nth assembled non-IDR frame. The frame never reaches the sink;
+    /// the client reports it as corrupt (a `Corrupt` gap report) and does not ask for an IDR.
+    /// For measuring whether the console stops referencing the lost picture. `None` and
+    /// `Some(0)` drop nothing.
+    pub drop_frame_every: Option<u32>,
+    /// Escape hatch for A/B runs: after a lost H.265 frame, wait for an IDR as before (every
+    /// frame held back until it arrives). Default false: H.265 skips only the frames that
+    /// reference a lost picture and asks for an IDR only when that goes on for 150 ms
+    /// (docs/video-loss-concealment.md). H.264 always waits for an IDR.
+    pub idr_wait_on_loss: bool,
+}
+
+/// How a stream's [`MediaRx`] receives: what a recording keeps so a replay builds the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Media {
+    pub codec: Codec,
+    pub fps: u32,
+    pub knobs: MediaKnobs,
+}
+
+impl Media {
+    /// The frame assembly deadline, [`MediaKnobs::deadline_us`] or its default.
+    pub fn deadline_us(&self) -> u64 {
+        self.knobs.deadline_us.unwrap_or(2 * SECOND_US / u64::from(self.fps.max(1)))
+    }
+
+    /// A MediaRx config that behaves as the recorded one did (quiet, times from 0).
+    pub fn config(&self) -> MediaConfig {
+        MediaConfig { media: *self, start_us: 0, verbose: false }
+    }
+}
+
+/// Built inside rp-core only (the engine, or [`Media::config`] for a replay).
 pub struct MediaConfig {
-    pub(crate) codec: Codec,
-    pub(crate) fps: u32,
-    /// The assembler gives up on an incomplete frame this long after its first unit.
-    pub(crate) deadline_us: u64,
+    pub(crate) media: Media,
     /// When the stream's Takion started (µs, session clock), for the first-frame log line.
     pub(crate) start_us: u64,
     pub(crate) verbose: bool,
-    /// Test knob ([`crate::Tuning::drop_frame_every`]): drop every Nth assembled non-IDR frame.
-    pub(crate) drop_frame_every: Option<u32>,
-    /// [`crate::Tuning::idr_wait_on_loss`]: after a loss, wait for an IDR (the old way) even
-    /// for H.265, instead of skipping only the frames that reference a lost picture.
-    pub(crate) idr_wait_on_loss: bool,
 }
 
 /// What MediaRx wants sent to the console.
@@ -83,11 +118,13 @@ struct Out {
 
 impl MediaRx {
     pub fn new(cfg: MediaConfig) -> Self {
-        let conceal = cfg.codec.is_hevc() && !cfg.idr_wait_on_loss;
+        let MediaConfig { media, start_us, verbose } = cfg;
+        let Media { codec, fps, knobs } = media;
+        let conceal = codec.is_hevc() && !knobs.idr_wait_on_loss;
         Self {
             asm: FrameAssembler::new(FrameAssemblerConfig {
-                codec: Some(cfg.codec),
-                deadline_us: cfg.deadline_us,
+                codec: Some(codec),
+                deadline_us: media.deadline_us(),
                 conceal_loss: conceal,
                 ..Default::default()
             }),
@@ -100,17 +137,17 @@ impl MediaRx {
             connected: false,
             header_ready: false,
             out: Out {
-                codec: cfg.codec,
-                start_us: cfg.start_us,
+                codec,
+                start_us,
                 profiles: vec![],
                 cur_profile: None,
                 got_video: None,
-                net: NetMeter::new(cfg.fps),
+                net: NetMeter::new(fps),
                 asks: Vec::with_capacity(ASKS_CAPACITY),
-                v: cfg.verbose,
-                drop_every: cfg.drop_frame_every.filter(|&n| n > 0),
+                v: verbose,
+                drop_every: knobs.drop_frame_every.filter(|&n| n > 0),
                 non_idr_seen: 0,
-                gate: conceal.then(|| RefGate::new(cfg.verbose)),
+                gate: conceal.then(|| RefGate::new(verbose)),
             },
         }
     }

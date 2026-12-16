@@ -2,8 +2,7 @@
 //! and the loop that runs it until it ends, `--seconds` pass, the window quits or Ctrl-C.
 
 use crate::session::{Run, interrupt};
-use rp_core::{RegistFile, SessionConfig, SessionEvent, Tuning};
-use rp_proto::stream::Codec;
+use rp_core::{Codec, Height, MediaKnobs, RegistFile, SessionConfig, SessionEvent, Tuning};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -12,15 +11,12 @@ const SECOND_US: u64 = 1_000_000;
 
 pub(crate) struct LiveOpts {
     pub seconds: Option<u64>,
-    pub width: u32,
-    pub height: u32,
+    pub height: Height,
     pub fps: u32,
     pub bitrate_kbps: u32,
     pub codec: Codec,
-    /// Frame assembly deadline; default two frame intervals (see `parse`).
-    pub deadline_us: Option<u64>,
-    /// After a lost H.265 frame, wait for an IDR as before instead of concealing the loss.
-    pub idr_wait_on_loss: bool,
+    /// `--deadline-ms`, `--idr-wait-on-loss` (and `rp stream`'s `--drop-frame-every`).
+    pub media: MediaKnobs,
     /// `--record <file>`: each stream's decrypted media for `rp-bench`. The user's content:
     /// keep it local (`*.rprec` is ignored by git).
     pub record: Option<std::path::PathBuf>,
@@ -29,13 +25,11 @@ pub(crate) struct LiveOpts {
 pub(crate) fn parse(rest: &[&str]) -> Result<LiveOpts, String> {
     let mut o = LiveOpts {
         seconds: None,
-        width: 1920,
-        height: 1080,
+        height: Height::P1080,
         fps: 60,
         bitrate_kbps: 30000,
         codec: Codec::H265,
-        deadline_us: None,
-        idr_wait_on_loss: false,
+        media: MediaKnobs::default(),
         record: None,
     };
     let mut it = rest.iter();
@@ -44,22 +38,10 @@ pub(crate) fn parse(rest: &[&str]) -> Result<LiveOpts, String> {
         let num = |v: &str| v.parse::<u32>().map_err(|e| format!("{flag}: {e}"));
         match flag {
             "--seconds" => o.seconds = Some(num(val()?)? as u64),
-            "--res" => {
-                (o.width, o.height) = match val()? {
-                    "360" => (640, 360),
-                    "540" => (960, 540),
-                    "720" => (1280, 720),
-                    "1080" => (1920, 1080),
-                    "1440" => (2560, 1440),
-                    "2160" => (3840, 2160),
-                    v => return Err(format!("--res {v}: use 360|540|720|1080|1440|2160")),
-                }
-            }
+            "--res" | "--height" => o.height = val()?.parse().map_err(|e| format!("{flag} {e}"))?,
             "--record" => o.record = Some(record_path(val()?)?),
-            "--deadline-ms" => o.deadline_us = Some(num(val()?)? as u64 * 1000),
-            "--idr-wait-on-loss" => o.idr_wait_on_loss = true,
-            "--width" => o.width = num(val()?)?,
-            "--height" => o.height = num(val()?)?,
+            "--deadline-ms" => o.media.deadline_us = Some(num(val()?)? as u64 * 1000),
+            "--idr-wait-on-loss" => o.media.idr_wait_on_loss = true,
             "--fps" => o.fps = num(val()?)?,
             "--bitrate" | "--bitrate-kbps" => o.bitrate_kbps = num(val()?)?,
             "--codec" => {
@@ -76,10 +58,6 @@ pub(crate) fn parse(rest: &[&str]) -> Result<LiveOpts, String> {
     if o.fps == 0 {
         return Err("--fps must be > 0".into());
     }
-    // Live PS5 paces a frame's units over most of the frame interval (a 17-unit 1080p frame
-    // took ~14.5 ms at 60 fps), so the library's 8 ms default abandons every frame. Two frame
-    // intervals still catches stalls; a new frame index also ends the previous frame.
-    o.deadline_us.get_or_insert(2 * SECOND_US / o.fps as u64);
     Ok(o)
 }
 
@@ -87,11 +65,8 @@ pub(crate) fn parse(rest: &[&str]) -> Result<LiveOpts, String> {
 /// other file by mistake (rp-core also refuses to overwrite an existing file).
 fn record_path(v: &str) -> Result<std::path::PathBuf, String> {
     let p = std::path::PathBuf::from(v);
-    if p.extension().is_some_and(|e| e == "rprec") {
-        Ok(p)
-    } else {
-        Err(format!("--record {v}: the file must end in .rprec"))
-    }
+    rp_core::stream::recording::check_path(&p).map_err(|e| format!("--record {e}"))?;
+    Ok(p)
 }
 
 pub(crate) fn config(ip: IpAddr, regist: &RegistFile, o: &LiveOpts) -> SessionConfig {
@@ -105,8 +80,7 @@ pub(crate) fn config_with_keys(ip: IpAddr, regist_key: [u8; 16], rp_key: [u8; 16
         rp_key,
         height: o.height,
         fps: o.fps,
-        hdr: o.codec == Codec::H265Hdr,
-        codec_pref: if o.codec == Codec::H264 { rp_core::Codec::H264 } else { rp_core::Codec::H265 },
+        codec: o.codec,
         bitrate_kbps: Some(o.bitrate_kbps),
         high_quality: false,
         microphone: false,
@@ -116,11 +90,9 @@ pub(crate) fn config_with_keys(ip: IpAddr, regist_key: [u8; 16], rp_key: [u8; 16
 /// With game audio and the console woken when asleep. `rp stream` turns the audio off.
 pub(crate) fn tuning(o: &LiveOpts, report: rp_core::ReportHook) -> Tuning {
     Tuning {
-        deadline_us: o.deadline_us,
-        width: Some(o.width),
+        media: o.media,
         verbose: true,
         report: Some(report),
-        idr_wait_on_loss: o.idr_wait_on_loss,
         record: o.record.clone(),
         ..Tuning::default()
     }
@@ -133,8 +105,10 @@ pub(crate) fn drive(run: &mut Run, seconds: Option<u64>, quit: &AtomicBool) -> R
     let mut stop_logged = false;
     loop {
         match run.next(Duration::from_millis(50))? {
-            Some(SessionEvent::Streaming { width, height, codec, hdr }) => {
-                eprintln!("streaming {width}x{height} {codec:?}{}", if hdr { " HDR" } else { "" });
+            Some(SessionEvent::Streaming { width, height, codec }) => {
+                let hdr = if codec.is_hdr() { " HDR" } else { "" };
+                let codec = if codec.is_hevc() { Codec::H265 } else { Codec::H264 };
+                eprintln!("streaming {width}x{height} {codec:?}{hdr}");
                 if deadline.is_none() {
                     deadline = seconds.map(|s| Instant::now() + Duration::from_micros(s * SECOND_US));
                 }
@@ -168,8 +142,8 @@ mod tests {
 
     #[test]
     fn idr_wait_on_loss_is_a_switch() {
-        assert!(parse(&["--idr-wait-on-loss"]).unwrap().idr_wait_on_loss);
-        assert!(!parse(&[]).unwrap().idr_wait_on_loss);
+        assert!(parse(&["--idr-wait-on-loss"]).unwrap().media.idr_wait_on_loss);
+        assert!(!parse(&[]).unwrap().media.idr_wait_on_loss);
         assert!(parse(&["--drop-frame-every", "3"]).is_err(), "rp stream only");
         assert!(parse(&["--dump", "o.h265"]).is_err(), "rp stream only");
     }

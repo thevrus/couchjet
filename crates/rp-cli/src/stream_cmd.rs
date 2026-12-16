@@ -17,8 +17,7 @@ use std::time::Instant;
 /// `rp stream`'s own options, beside the live ones it shares with `rp play`.
 struct DumpOpts {
     path: String,
-    /// Test knob: drop every Nth non-IDR frame, N >= 2.
-    drop_frame_every: Option<u32>,
+    /// `--drop-frame-every` lands in `live.media`.
     live: LiveOpts,
 }
 
@@ -39,9 +38,10 @@ fn parse(rest: &[&str]) -> Result<DumpOpts, String> {
             other => others.push(other),
         }
     }
-    let live = live::parse(&others)?;
+    let mut live = live::parse(&others)?;
+    live.media.drop_frame_every = drop_frame_every;
     let path = path.filter(|p| !p.is_empty()).ok_or("--dump <file> is required")?;
-    Ok(DumpOpts { path, drop_frame_every, live })
+    Ok(DumpOpts { path, live })
 }
 
 /// `--dump`: the Annex-B elementary stream. Headless, so "decoded" means written.
@@ -147,7 +147,7 @@ pub fn run(ip: &str, regist_path: &str, rest: &[&str]) -> Result<(), String> {
         stats: SinkStats::default(),
     };
     let cfg = live::config(ip, &regist, &opts.live);
-    let tuning = Tuning { no_audio: true, drop_frame_every: opts.drop_frame_every, ..live::tuning(&opts.live, dump_report()) };
+    let tuning = Tuning { no_audio: true, ..live::tuning(&opts.live, dump_report()) };
     let mut run = Run::start(|events| Session::start_with(cfg, events, Box::new(sink), tuning));
     let r = live::drive(&mut run, opts.live.seconds, &AtomicBool::new(false));
     if let Some(e) = err.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -165,8 +165,8 @@ mod tests {
     #[test]
     fn dump_is_required_and_drop_frame_every_needs_n_of_2_or_more() {
         let o = parse(&["--dump", "o.h265", "--drop-frame-every", "3", "--fps", "30"]).unwrap();
-        assert_eq!((o.path.as_str(), o.drop_frame_every, o.live.fps), ("o.h265", Some(3), 30));
-        assert_eq!(parse(&["--dump", "o.h265"]).unwrap().drop_frame_every, None);
+        assert_eq!((o.path.as_str(), o.live.media.drop_frame_every, o.live.fps), ("o.h265", Some(3), 30));
+        assert_eq!(parse(&["--dump", "o.h265"]).unwrap().live.media.drop_frame_every, None);
         assert!(parse(&["--dump", "o.h265", "--drop-frame-every", "1"]).is_err());
         assert!(parse(&["--dump", "o.h265", "--drop-frame-every", "0"]).is_err());
         assert!(parse(&["--fps", "30"]).err().is_some_and(|e| e.contains("--dump")));

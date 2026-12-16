@@ -87,11 +87,11 @@ const IDR: [u8; 6] = [0, 0, 0, 1, 0x65, 0xaa];
 const P: [u8; 6] = [0, 0, 0, 1, 0x41, 0xbb];
 
 fn media() -> MediaRx {
-    MediaRx::new(MediaConfig { codec: Codec::H264, fps: 60, deadline_us: DEADLINE_US, start_us: 0, verbose: false, drop_frame_every: None, idr_wait_on_loss: false })
+    MediaRx::new(Media { codec: Codec::H264, fps: 60, knobs: MediaKnobs { deadline_us: Some(DEADLINE_US), drop_frame_every: None, idr_wait_on_loss: false } }.config())
 }
 
 fn media_dropping(n: u32) -> MediaRx {
-    MediaRx::new(MediaConfig { codec: Codec::H264, fps: 60, deadline_us: DEADLINE_US, start_us: 0, verbose: false, drop_frame_every: Some(n), idr_wait_on_loss: false })
+    MediaRx::new(Media { codec: Codec::H264, fps: 60, knobs: MediaKnobs { deadline_us: Some(DEADLINE_US), drop_frame_every: Some(n), idr_wait_on_loss: false } }.config())
 }
 
 fn info() -> StreamInfo {
@@ -420,7 +420,7 @@ const FRAME_US: u64 = 16_667;
 const DROPPED_BEFORE: [usize; 2] = [121, 240];
 
 fn media_h265(idr_wait_on_loss: bool, drop_frame_every: Option<u32>) -> MediaRx {
-    MediaRx::new(MediaConfig { codec: Codec::H265, fps: 60, deadline_us: DEADLINE_US, start_us: 0, verbose: false, drop_frame_every, idr_wait_on_loss })
+    MediaRx::new(Media { codec: Codec::H265, fps: 60, knobs: MediaKnobs { deadline_us: Some(DEADLINE_US), drop_frame_every, idr_wait_on_loss } }.config())
 }
 
 /// A connected MediaRx configured with the capture's profile header, its connect-time IDR ask

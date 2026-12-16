@@ -27,15 +27,14 @@ pub fn probe(ip: IpAddr, timeout: Duration) -> Option<Host> {
 
 /// The headless preset: H.265 SDR at 30 fps, no microphone, no audio, and a console that has
 /// gone to sleep since the probe is left asleep.
-pub fn headless(ip: IpAddr, regist: &RegistFile, height: u32) -> (SessionConfig, Tuning) {
+pub fn headless(ip: IpAddr, regist: &RegistFile, height: rp_core::Height) -> (SessionConfig, Tuning) {
     let cfg = SessionConfig {
         host: ip,
         regist_key: regist.regist_key,
         rp_key: regist.rp_key,
         height,
         fps: 30,
-        hdr: false,
-        codec_pref: rp_core::Codec::H265,
+        codec: rp_core::Codec::H265,
         bitrate_kbps: None,
         high_quality: false,
         microphone: false,

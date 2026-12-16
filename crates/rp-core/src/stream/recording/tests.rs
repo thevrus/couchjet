@@ -52,7 +52,7 @@ fn header() -> AvHeader {
 fn every_record_kind_round_trips_and_the_key_position_is_not_kept() {
     let f = TempFile::new("round-trip");
     let info = info();
-    let media = Media { codec: Codec::H265Hdr, fps: 60, deadline_us: 33_333, drop_frame_every: Some(7), idr_wait_on_loss: true };
+    let media = Media { codec: Codec::H265Hdr, fps: 60, knobs: MediaKnobs { deadline_us: Some(33_333), drop_frame_every: Some(7), idr_wait_on_loss: true } };
     let totals = Totals { frames: 7, corrupt: 1, recorder_dropped: 0 };
     let mut w = Writer::create(&f.0, RING_BYTES, 0).unwrap();
     w.push(0, &Record::Start(media));

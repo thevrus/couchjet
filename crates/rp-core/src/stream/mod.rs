@@ -13,7 +13,7 @@ pub(crate) mod ref_gate;
 #[cfg(test)]
 mod fake_console;
 
-use crate::{Codec, SessionEvent};
+use crate::SessionEvent;
 use io::{InputTx, NetSample, StreamIo};
 use link::{Link, LinkConfig, LinkEvent};
 use loss_watch::LossWatch;
@@ -157,14 +157,14 @@ struct Upper {
     /// The recorder, only when one was asked for: off, it costs a branch per AV packet.
     tap: Option<Tap>,
     /// For the recorder's first record.
-    rec_media: recording::Media,
+    rec_media: media_rx::Media,
 }
 
 impl Stream {
     /// Fails only when Takion will not construct ([`End::Setup`]).
     pub(crate) fn new(cfg: StreamConfig) -> Result<Self, End> {
-        let codec = cfg.media.codec;
-        let rec_media = recording::Media::of(&cfg.media);
+        let rec_media = cfg.media.media;
+        let codec = rec_media.codec;
         Ok(Self {
             link: Link::new(cfg.link)?,
             up: Upper {
@@ -439,11 +439,7 @@ impl Upper {
     /// `Streaming`, once per stream. The live adapter stamps when it went out.
     fn announce(&mut self, width: u32, height: u32, io: &mut impl StreamIo) {
         self.streaming = true;
-        let codec = match self.codec {
-            ProtoCodec::H264 => Codec::H264,
-            ProtoCodec::H265 | ProtoCodec::H265Hdr => Codec::H265,
-        };
-        io.event(SessionEvent::Streaming { width, height, codec, hdr: self.codec == ProtoCodec::H265Hdr });
+        io.event(SessionEvent::Streaming { width, height, codec: self.codec });
     }
 }
 

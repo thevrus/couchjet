@@ -2,15 +2,11 @@
 //! thread (the event loop keeps polling quit and `Ended`), without echo on a terminal. The
 //! typed line is zeroed after use and never printed.
 
+use rp_core::PasscodeError;
 use std::io::BufRead;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 const ASK: &str = "Type the console's 4-digit login passcode and press Return:";
-const NOT_FOUR_DIGITS: &str = "The passcode is 4 digits (0-9).";
-
-pub(crate) fn is_passcode(s: &str) -> bool {
-    s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit())
-}
 
 /// What to do with one typed line.
 #[derive(Debug, PartialEq, Eq)]
@@ -18,23 +14,17 @@ pub(crate) enum Step {
     /// Sent; wait for the console.
     Sent,
     /// Not 4 digits: say why and read another line.
-    AskAgain(&'static str),
+    AskAgain(String),
     /// The session refused it (ended, or not asking any more): stop reading.
     GiveUp(String),
 }
 
-/// Checks the line locally, then hands it to `submit`. Zeroes the line either way.
-pub(crate) fn handle_line<E: std::fmt::Display>(line: String, submit: impl FnOnce(&str) -> Result<(), E>) -> Step {
-    let step = {
-        let p = line.trim_end_matches(['\r', '\n']);
-        if !is_passcode(p) {
-            Step::AskAgain(NOT_FOUR_DIGITS)
-        } else {
-            match submit(p) {
-                Ok(()) => Step::Sent,
-                Err(e) => Step::GiveUp(e.to_string()),
-            }
-        }
+/// Hands the line to `submit`, which checks it. Zeroes the line either way.
+pub(crate) fn handle_line(line: String, submit: impl FnOnce(&str) -> Result<(), PasscodeError>) -> Step {
+    let step = match submit(line.trim_end_matches(['\r', '\n'])) {
+        Ok(()) => Step::Sent,
+        Err(e @ PasscodeError::Malformed) => Step::AskAgain(e.to_string()),
+        Err(e @ PasscodeError::NotAsking) => Step::GiveUp(e.to_string()),
     };
     zero(line);
     step
@@ -79,7 +69,7 @@ impl Prompt {
     }
 
     /// Call often from the event loop; never blocks.
-    pub(crate) fn poll<E: std::fmt::Display>(&mut self, submit: impl FnOnce(&str) -> Result<(), E>) {
+    pub(crate) fn poll(&mut self, submit: impl FnOnce(&str) -> Result<(), PasscodeError>) {
         let Some((_, lines)) = &self.reader else { return };
         let line = match lines.try_recv() {
             Ok(Some(l)) => l,
@@ -259,23 +249,15 @@ mod tests {
     }
 
     #[test]
-    fn four_ascii_digits_only() {
-        assert!(is_passcode("0429"));
-        for bad in ["", "123", "12345", "12a4", " 123", "１２３４", "12\n4"] {
-            assert!(!is_passcode(bad), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn bad_input_asks_again_without_submitting() {
-        let step = handle_line("12x4\n".into(), |_| -> Result<(), String> { panic!("must not submit") });
-        assert_eq!(step, Step::AskAgain(NOT_FOUR_DIGITS));
+    fn badly_formed_input_asks_again() {
+        let step = handle_line("12x4\n".into(), |_| Err(PasscodeError::Malformed));
+        assert_eq!(step, Step::AskAgain(PasscodeError::Malformed.to_string()));
     }
 
     #[test]
     fn good_input_is_submitted_without_the_newline() {
         let mut got = String::new();
-        let step = handle_line("0429\r\n".into(), |p| -> Result<(), String> {
+        let step = handle_line("0429\r\n".into(), |p| {
             got = p.to_owned();
             Ok(())
         });
@@ -285,7 +267,7 @@ mod tests {
     #[test]
     fn a_refusal_stops_the_prompt() {
         // The session ended or stopped asking: no endless "not asking" loop.
-        let step = handle_line("0429\n".into(), |_| Err("The console is not asking for a passcode."));
-        assert_eq!(step, Step::GiveUp("The console is not asking for a passcode.".into()));
+        let step = handle_line("0429\n".into(), |_| Err(PasscodeError::NotAsking));
+        assert_eq!(step, Step::GiveUp(PasscodeError::NotAsking.to_string()));
     }
 }

@@ -47,7 +47,7 @@ See and drive
                                      PlayStation Network terms (Terms of Service section 10.7
                                      bans bots or scripts) and get an account or console
                                      suspended. Set it only for your own testing or accessibility
-  rp play [CONSOLE] [--fps 60] [--width 1920 --height 1080] [--bitrate-kbps N]
+  rp play [CONSOLE] [--fps 60] [--res 1080] [--bitrate-kbps N]
           [--deadline-ms N] [--codec h264|h265|h265hdr] [--record <file.rprec>]
                                      live video in a window (macOS, Cmd+F full screen, Cmd+Q quit)
                                      --record keeps decrypted media for rp-bench. It holds your
@@ -73,7 +73,7 @@ Pair and sign in
                                      the PIN open
 
 Developer tools
-  rp stream [CONSOLE] --dump <out> [--seconds N] [--res 720|1080|1440|2160] [--fps 30|60]
+  rp stream [CONSOLE] --dump <out> [--seconds N] [--res 360|540|720|1080|1440|2160] [--fps 30|60]
             [--bitrate kbps] [--codec h264|h265|h265hdr] [--deadline-ms N]
                                      stream video to an Annex-B file (default 1080p60 H.265)
             [--drop-frame-every N]   drop every Nth non-IDR frame (N >= 2), report it corrupt,

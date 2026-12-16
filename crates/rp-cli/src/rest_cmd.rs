@@ -27,7 +27,7 @@ pub fn run(ip: &str, regist_path: &str) -> Result<(), String> {
         Some(_) => {}
     }
     // The console can go to sleep, or silent, between the probe above and the session's own.
-    let (cfg, tuning) = session::headless(ip, &regist, 540);
+    let (cfg, tuning) = session::headless(ip, &regist, rp_core::Height::P540);
     let mut run = Run::start(|events| Session::start_with(cfg, events, Box::new(NullSink::default()), tuning));
     let mut asked = false;
     loop {

@@ -20,8 +20,8 @@
 //! window's size by the SGSR pass in [`gl`] (`docs/android-upscaling.md`). Everything above is
 //! what happens without either.
 //!
-//! For measuring, `debug.rp.*` system properties stand in for environment variables an app
-//! cannot be given (`adb shell setprop debug.rp.framelog 1`; framelog is read once per process,
+//! For measuring, `debug.rp.*` system properties stand in for the `RP_MEDIA_*` variables an app
+//! cannot be given ([`crate::overrides`]; `adb shell setprop debug.rp.framelog 1`; framelog is read once per process,
 //! the others each time the decoder opens):
 //! `debug.rp.framelog=1` writes a logcat line (tag `rp-media`) when each frame is decoded and
 //! when it is queued for the screen, which `tools/android-glass` joins with SurfaceFlinger's
@@ -31,7 +31,7 @@
 mod framegen;
 mod gl;
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -50,6 +50,7 @@ use ndk::native_window::{FrameRateCompatibility, NativeWindow};
 use crate::annexb::ParamSets;
 use crate::counters::{Count, Level, Peak, SinkCounters, Timing};
 use crate::decode::{Step, annexb_input_au, fourcc, step};
+use crate::overrides::Overrides;
 use crate::{Codec, ColorSpace, Error, Result, SinkStats, VideoFormat, VideoSink};
 
 /// How long `submit` waits for a free input buffer before dropping the frame: one frame interval
@@ -191,24 +192,10 @@ pub fn upscale_status() -> u64 {
     UPSCALE.load(Relaxed)
 }
 
-/// A `debug.rp.*` system property, or where there is none, the environment variable that
-/// stands for it (tests and command-line tools have an environment, an app does not).
-fn setting(env: &str, prop: &CStr) -> Option<String> {
-    let mut value = [0 as c_char; libc::PROP_VALUE_MAX as usize];
-    // SAFETY: a NUL-terminated name and room for the longest value, which comes back
-    // NUL-terminated.
-    let len = unsafe { libc::__system_property_get(prop.as_ptr(), value.as_mut_ptr()) };
-    if len > 0 {
-        // SAFETY: as above.
-        return Some(unsafe { CStr::from_ptr(value.as_ptr()) }.to_string_lossy().into_owned());
-    }
-    std::env::var(env).ok()
-}
-
 /// Each frame's decode and queue times go to logcat (`debug.rp.framelog=1`), read once.
 fn frame_log() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| setting("RP_MEDIA_FRAMELOG", c"debug.rp.framelog").as_deref() == Some("1"))
+    *ON.get_or_init(|| Overrides::read().framelog)
 }
 
 /// The frame with presentation time `pts` left the decoder. `tools/android-glass` parses this.
@@ -684,10 +671,9 @@ impl McSink {
     fn open(&self, format: &VideoFormat) -> Result<Session> {
         let shared = &self.shared;
         let generate = framegen::mode(self.framegen).filter(|_| !shared.framegen_failed.load(Relaxed));
-        let (wanted, forced) = match setting("RP_MEDIA_UPSCALE", c"debug.rp.upscale").as_deref() {
-            Some("sgsr") => (true, true),
-            Some("off") => (false, false),
-            _ => (self.upscale, false),
+        let (wanted, forced) = match Overrides::read().upscale {
+            Some(on) => (on, on),
+            None => (self.upscale, false),
         };
         let upscale = Upscale {
             on: wanted && !shared.upscale_failed.load(Relaxed)

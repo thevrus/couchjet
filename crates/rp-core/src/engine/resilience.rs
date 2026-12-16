@@ -10,19 +10,20 @@
 //! The loss watch that decides a step lives with the stream (`stream::loss_watch`). Pure state,
 //! time passed in, so the retry machine is unit-tested without a console.
 
+use crate::Height;
 use std::time::{Duration, Instant};
 
 /// What a stream is launched with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Level {
-    pub height: u32,
+    pub height: Height,
     pub kbps: u32,
 }
 
-/// Rungs below the starting level: the console's presets, 1080p down to 540p.
-/// Below 540p the picture is not worth keeping a game on.
-const LADDER: [Level; 3] =
-    [Level { height: 1080, kbps: 15_000 }, Level { height: 720, kbps: 10_000 }, Level { height: 540, kbps: 6_000 }];
+/// The rungs: the console's presets, 1080p down to 540p (`Height::ladder`).
+fn ladder() -> impl Iterator<Item = Level> {
+    Height::ladder().map(|(height, kbps)| Level { height, kbps })
+}
 
 /// The next rung down: no taller and strictly less bitrate. 1440p and "Sharpest" 1080p (50 Mbps)
 /// both step to 1080p at 15 Mbps first, so the size only shrinks from there.
@@ -31,14 +32,14 @@ const LADDER: [Level; 3] =
 /// size down is asked at the same share of its preset (5 Mbps at 1080p becomes 3.3 at 720p),
 /// never a preset above what the person chose, and never a skipped size or no step at all.
 pub(crate) fn lower(l: Level) -> Option<Level> {
-    let by_preset = LADDER.into_iter().find(|r| r.height <= l.height && r.kbps < l.kbps);
+    let by_preset = ladder().find(|r| r.height <= l.height && r.kbps < l.kbps);
     // At the smallest size only the preset is left to step to (20 Mbps at 540p becomes 6).
-    let Some(next_size) = LADDER.into_iter().find(|r| r.height < l.height) else { return by_preset };
+    let Some(next_size) = ladder().find(|r| r.height < l.height) else { return by_preset };
     match by_preset {
         Some(r) if r.height >= next_size.height => Some(r),
         _ => {
             // The preset of the size being left, which `l.kbps` is a share of.
-            let from = LADDER.into_iter().find(|r| r.height <= l.height)?;
+            let from = ladder().find(|r| r.height <= l.height)?;
             let kbps = (u64::from(l.kbps) * u64::from(next_size.kbps) / u64::from(from.kbps)) as u32;
             Some(Level { height: next_size.height, kbps: kbps.min(next_size.kbps) })
         }
@@ -101,24 +102,24 @@ impl Reconnect {
 mod tests {
     use super::*;
 
-    const HQ: Level = Level { height: 1080, kbps: 50_000 };
+    const HQ: Level = Level { height: Height::P1080, kbps: 50_000 };
 
     #[test]
     fn ladder_steps_size_last() {
-        assert_eq!(lower(HQ), Some(Level { height: 1080, kbps: 15_000 }));
-        assert_eq!(lower(Level { height: 1440, kbps: 30_000 }), Some(Level { height: 1080, kbps: 15_000 }));
-        assert_eq!(lower(Level { height: 1080, kbps: 15_000 }), Some(Level { height: 720, kbps: 10_000 }));
-        assert_eq!(lower(Level { height: 720, kbps: 10_000 }), Some(Level { height: 540, kbps: 6_000 }));
-        assert_eq!(lower(Level { height: 540, kbps: 6_000 }), None);
+        assert_eq!(lower(HQ), Some(Level { height: Height::P1080, kbps: 15_000 }));
+        assert_eq!(lower(Level { height: Height::P1440, kbps: 30_000 }), Some(Level { height: Height::P1080, kbps: 15_000 }));
+        assert_eq!(lower(Level { height: Height::P1080, kbps: 15_000 }), Some(Level { height: Height::P720, kbps: 10_000 }));
+        assert_eq!(lower(Level { height: Height::P720, kbps: 10_000 }), Some(Level { height: Height::P540, kbps: 6_000 }));
+        assert_eq!(lower(Level { height: Height::P540, kbps: 6_000 }), None);
         // A manual bitrate below the presets still steps down, in size, scaled.
-        assert_eq!(lower(Level { height: 1080, kbps: 5_000 }), Some(Level { height: 720, kbps: 3_333 }));
-        assert_eq!(lower(Level { height: 1080, kbps: 8_000 }), Some(Level { height: 720, kbps: 5_333 }));
-        assert_eq!(lower(Level { height: 720, kbps: 4_000 }), Some(Level { height: 540, kbps: 2_400 }));
-        assert_eq!(lower(Level { height: 540, kbps: 3_000 }), None);
-        assert_eq!(lower(Level { height: 540, kbps: 20_000 }), Some(Level { height: 540, kbps: 6_000 }));
+        assert_eq!(lower(Level { height: Height::P1080, kbps: 5_000 }), Some(Level { height: Height::P720, kbps: 3_333 }));
+        assert_eq!(lower(Level { height: Height::P1080, kbps: 8_000 }), Some(Level { height: Height::P720, kbps: 5_333 }));
+        assert_eq!(lower(Level { height: Height::P720, kbps: 4_000 }), Some(Level { height: Height::P540, kbps: 2_400 }));
+        assert_eq!(lower(Level { height: Height::P540, kbps: 3_000 }), None);
+        assert_eq!(lower(Level { height: Height::P540, kbps: 20_000 }), Some(Level { height: Height::P540, kbps: 6_000 }));
         // Above the preset of its size, a manual value drops to the preset, not below it.
-        assert_eq!(lower(Level { height: 720, kbps: 20_000 }), Some(Level { height: 720, kbps: 10_000 }));
-        assert_eq!(lower(Level { height: 1080, kbps: 40_000 }), Some(Level { height: 1080, kbps: 15_000 }));
+        assert_eq!(lower(Level { height: Height::P720, kbps: 20_000 }), Some(Level { height: Height::P720, kbps: 10_000 }));
+        assert_eq!(lower(Level { height: Height::P1080, kbps: 40_000 }), Some(Level { height: Height::P1080, kbps: 15_000 }));
     }
 
     #[test]

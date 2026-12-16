@@ -7,59 +7,34 @@
 
 use super::Fail;
 use super::resilience::{self, Level, Reconnect};
-use crate::{Codec, Picture, SessionConfig, SessionError};
+use crate::{Codec, Height, Picture, SessionConfig, SessionError};
 use rp_proto::target::Console;
-use rp_proto::stream::Codec as ProtoCodec;
 use std::time::{Duration, Instant};
-
-/// 1080p bitrate for [`SessionConfig::high_quality`]: Couchjet's "Sharpest" target (docs/roadmap.md).
-/// A PS5 sends about half of what is asked. Live on a PS5 Pro (2026-11-26, game camera turning,
-/// three 30 s runs each): 35 Mbps asked gave 18-21 received, 50 gave 19-28, with no loss, decode
-/// errors or stalls.
-const HIGH_QUALITY_1080_KBPS: u32 = 50_000;
 
 /// Wait before trying again in the same session after a fallback (a smaller size, H.264).
 const FALLBACK_WAIT: Duration = Duration::from_secs(1);
 
-/// Bitrate preset by height when the config leaves it open: 1080p
-/// asks 30 Mbps instead of 15 (a PS5 sends about half of what is asked, see above).
-fn bitrate_preset(height: u32, high_quality: bool) -> u32 {
-    match height {
-        1080 if high_quality => HIGH_QUALITY_1080_KBPS,
-        0..=360 => 2_000,
-        361..=540 => 6_000,
-        541..=720 => 10_000,
-        _ => 30_000,
-    }
-}
-
 /// What the session was asked for: the config, then each [`Picture`] change.
 #[derive(Clone, Copy)]
 struct Want {
-    height: u32,
+    height: Height,
     high_quality: bool,
-    hdr: bool,
-    codec_pref: Codec,
+    codec: Codec,
     bitrate_kbps: Option<u32>,
 }
 
 impl Want {
     fn of(cfg: &SessionConfig) -> Self {
-        Self { height: cfg.height, high_quality: cfg.high_quality, hdr: cfg.hdr, codec_pref: cfg.codec_pref, bitrate_kbps: cfg.bitrate_kbps }
+        Self { height: cfg.height, high_quality: cfg.high_quality, codec: cfg.codec, bitrate_kbps: cfg.bitrate_kbps }
     }
 
-    fn level_at(&self, height: u32) -> Level {
-        Level { height, kbps: self.bitrate_kbps.unwrap_or_else(|| bitrate_preset(height, self.high_quality)) }
+    fn level_at(&self, height: Height) -> Level {
+        Level { height, kbps: self.bitrate_kbps.unwrap_or_else(|| height.start_kbps(self.high_quality)) }
     }
 
-    fn codec(&self, console: Console) -> ProtoCodec {
-        match (self.hdr, self.codec_pref) {
-            // A PS4 only streams H.264; asking for more costs a rejected attempt and a restart.
-            _ if console != Console::Ps5 => ProtoCodec::H264,
-            (true, _) => ProtoCodec::H265Hdr,
-            (false, Codec::H265) => ProtoCodec::H265,
-            (false, Codec::H264) => ProtoCodec::H264,
-        }
+    fn codec(&self, console: Console) -> Codec {
+        // A PS4 only streams H.264; asking for more costs a rejected attempt and a restart.
+        if console == Console::Ps5 { self.codec } else { Codec::H264 }
     }
 }
 
@@ -78,7 +53,7 @@ pub(super) struct Policy {
     want: Want,
     console: Console,
     level: Level,
-    codec: ProtoCodec,
+    codec: Codec,
     /// Not the first attempt: the new console session gets the mic state replayed. (Busy is
     /// retried on every attempt, by the driver.)
     follows_earlier: bool,
@@ -108,7 +83,7 @@ impl Policy {
     }
 
     /// The next attempt: level, codec, and whether it follows an earlier one.
-    pub(super) fn attempt(&self) -> (Level, ProtoCodec, bool) {
+    pub(super) fn attempt(&self) -> (Level, Codec, bool) {
         (self.level, self.codec, self.follows_earlier)
     }
 
@@ -121,11 +96,11 @@ impl Policy {
     /// From the next attempt on. Starts from what was asked again: a lowered level or an
     /// H.264 fallback does not carry over.
     pub(super) fn set_picture(&mut self, p: Picture) {
-        self.want = Want { height: p.height, high_quality: p.high_quality, hdr: p.hdr, ..self.want };
+        self.want = Want { height: p.height, high_quality: p.high_quality, codec: p.codec, ..self.want };
         self.level = self.want.level_at(p.height);
         self.codec = self.want.codec(self.console);
         self.person_waiting = true;
-        log!(self.v, "picture: {}p {} kbps {:?}", self.level.height, self.level.kbps, self.codec);
+        log!(self.v, "picture: {} {} kbps {:?}", self.level.height, self.level.kbps, self.codec);
     }
 
     /// The attempt ended with `r`; its stream was up for `up_for`, if it came up at all.
@@ -137,7 +112,8 @@ impl Policy {
             self.person_waiting = false;
         }
         match r {
-            Ok(()) | Err(Fail::Stopped) => return Next::End(Ok(())),
+            Ok(()) => return Next::End(Ok(())),
+            Err(f @ Fail::Stopped) => return Next::End(f.end()),
             // Asked for: a deliberate restart with its own budget, like a step.
             Err(Fail::NewPicture) => self.recon.step_restart(),
             Err(Fail::StepDown) => {
@@ -145,20 +121,16 @@ impl Policy {
                 self.recon.step_restart();
                 // Down only: the next session starts at the chosen level again.
                 if let Some(to) = resilience::lower(self.level) {
-                    log!(self.v, "loss: stepping down from {}p {} kbps to {}p {} kbps; restarting the stream", self.level.height, self.level.kbps, to.height, to.kbps);
+                    log!(self.v, "loss: stepping down from {} {} kbps to {} {} kbps; restarting the stream", self.level.height, self.level.kbps, to.height, to.kbps);
                     self.level = to;
                 }
             }
-            Err(Fail::Passcode) => {
-                return Next::End(Err(SessionError::Other(
-                    "The console asked for its login passcode while reconnecting. Connect again to enter it.".into(),
-                )));
-            }
+            Err(f @ Fail::Passcode) => return Next::End(f.end()),
             // Someone else's session took the console: not ours to fight for.
-            Err(Fail::Err(SessionError::Busy)) => return Next::End(Err(SessionError::Busy)),
+            Err(f @ Fail::Err(SessionError::Busy)) => return Next::End(f.end()),
             // Local, and the same on every try: ends even mid-reconnect, with the error it
             // always ended with before the stream.
-            Err(Fail::Fatal(e)) => return Next::End(Err(SessionError::Other(e))),
+            Err(f @ Fail::Fatal(_)) => return Next::End(f.end()),
             // A lowered level stays: the drop may have been the same bad link.
             Err(Fail::Err(SessionError::ConnectionLost)) if up_for.is_some() => log!(self.v, "link dropped; reconnecting"),
             // Mid-reconnect, any failure (no route yet, a timed-out handshake) is worth the
@@ -167,21 +139,20 @@ impl Policy {
             Err(f) if self.recon.active() && !(self.person_waiting && matches!(f, Fail::Rejected(_) | Fail::NoVideo)) => {
                 log!(self.v, "reconnect try failed: {}", f.why())
             }
-            Err(Fail::Err(e)) => return Next::End(Err(e)),
+            Err(f @ Fail::Err(_)) => return Next::End(f.end()),
             // Above 1080p (1440p, 2160p) refused or silent: restart at 1080p with no event;
             // Streaming reports it. A PS5 Pro refuses both (live runs 2026-11-26 and 2026-11-27).
-            Err(f @ (Fail::Rejected(_) | Fail::NoVideo)) if self.level.height > 1080 => {
-                log!(self.v, "{}p failed ({}); restarting at 1080p", self.level.height, f.why());
-                self.level = self.want.level_at(1080);
+            Err(f @ (Fail::Rejected(_) | Fail::NoVideo)) if let Some(to) = self.level.height.fallback() => {
+                log!(self.v, "{} failed ({}); restarting at {to}", self.level.height, f.why());
+                self.level = self.want.level_at(to);
                 return Next::Fallback(FALLBACK_WAIT);
             }
-            Err(Fail::Rejected(e)) if self.codec != ProtoCodec::H264 => {
+            Err(Fail::Rejected(e)) if self.codec != Codec::H264 => {
                 log!(self.v, "stream with {:?} failed ({e}); retrying with H264", self.codec);
-                self.codec = ProtoCodec::H264;
+                self.codec = Codec::H264;
                 return Next::Fallback(FALLBACK_WAIT);
             }
-            Err(Fail::Rejected(e)) => return Next::End(Err(SessionError::Other(e))),
-            Err(Fail::NoVideo) => return Next::End(Err(SessionError::Other("no video from the console".into()))),
+            Err(f @ (Fail::Rejected(_) | Fail::NoVideo)) => return Next::End(f.end()),
         }
         // A drop, or a quality step: a new session after the console's refusal window.
         match self.recon.next(now) {
@@ -208,10 +179,9 @@ mod tests {
             host: "10.0.0.2".parse().unwrap(),
             regist_key: [0; 16],
             rp_key: [0; 16],
-            height,
+            height: Height::try_from(height).unwrap(),
             fps: 60,
-            hdr: false,
-            codec_pref: Codec::H265,
+            codec: Codec::H265,
             bitrate_kbps: None,
             high_quality: false,
             microphone: false,
@@ -223,7 +193,7 @@ mod tests {
     }
 
     fn lv(height: u32, kbps: u32) -> Level {
-        Level { height, kbps }
+        Level { height: Height::try_from(height).unwrap(), kbps }
     }
 
     fn rejected() -> Result<(), Fail> {
@@ -239,21 +209,21 @@ mod tests {
 
     #[test]
     fn high_quality_raises_only_1080p() {
-        assert_eq!(bitrate_preset(1080, false), 30_000);
-        assert_eq!(bitrate_preset(1080, true), 50_000);
-        assert_eq!(bitrate_preset(1440, true), 30_000);
-        assert_eq!(bitrate_preset(720, true), 10_000);
+        assert_eq!(Height::P1080.start_kbps(false), 30_000);
+        assert_eq!(Height::P1080.start_kbps(true), 50_000);
+        assert_eq!(Height::P1440.start_kbps(true), 30_000);
+        assert_eq!(Height::P720.start_kbps(true), 10_000);
     }
 
     #[test]
     fn first_attempt_uses_the_config() {
-        assert_eq!(ps5(&cfg(1080)).attempt(), (lv(1080, 30_000), ProtoCodec::H265, false));
-        let c = SessionConfig { hdr: true, high_quality: true, ..cfg(1080) };
-        assert_eq!(ps5(&c).attempt(), (lv(1080, 50_000), ProtoCodec::H265Hdr, false));
-        let c = SessionConfig { bitrate_kbps: Some(12_345), codec_pref: Codec::H264, ..cfg(720) };
-        assert_eq!(ps5(&c).attempt(), (lv(720, 12_345), ProtoCodec::H264, false));
-        let c = SessionConfig { hdr: true, ..cfg(1080) };
-        assert_eq!(Policy::new(&c, Console::Ps4, false).attempt().1, ProtoCodec::H264, "a PS4 only streams H.264");
+        assert_eq!(ps5(&cfg(1080)).attempt(), (lv(1080, 30_000), Codec::H265, false));
+        let c = SessionConfig { codec: Codec::H265Hdr, high_quality: true, ..cfg(1080) };
+        assert_eq!(ps5(&c).attempt(), (lv(1080, 50_000), Codec::H265Hdr, false));
+        let c = SessionConfig { bitrate_kbps: Some(12_345), codec: Codec::H264, ..cfg(720) };
+        assert_eq!(ps5(&c).attempt(), (lv(720, 12_345), Codec::H264, false));
+        let c = SessionConfig { codec: Codec::H265Hdr, ..cfg(1080) };
+        assert_eq!(Policy::new(&c, Console::Ps4, false).attempt().1, Codec::H264, "a PS4 only streams H.264");
     }
 
     #[test]
@@ -297,7 +267,7 @@ mod tests {
             for f in [rejected(), Err(Fail::NoVideo)] {
                 let mut p = ps5(&cfg(h));
                 assert_eq!(p.after(f, None, Instant::now()), FALLBACK, "{h}p");
-                assert_eq!(p.attempt(), (lv(1080, 30_000), ProtoCodec::H265, true), "{h}p");
+                assert_eq!(p.attempt(), (lv(1080, 30_000), Codec::H265, true), "{h}p");
             }
         }
         // "Sharpest" keeps its 1080p bitrate after the fallback.
@@ -312,7 +282,7 @@ mod tests {
         let mut p = ps5(&cfg(1440));
         assert_eq!(p.after(rejected(), None, t), FALLBACK);
         assert_eq!(p.after(rejected(), None, t), FALLBACK);
-        assert_eq!(p.attempt(), (lv(1080, 30_000), ProtoCodec::H264, true));
+        assert_eq!(p.attempt(), (lv(1080, 30_000), Codec::H264, true));
         assert_eq!(p.after(rejected(), None, t), Next::End(Err(SessionError::Other("refused".into()))));
     }
 
@@ -350,7 +320,7 @@ mod tests {
         let mut p = ps5(&cfg(1080));
         assert_eq!(p.after(lost(), UP, t), WAIT);
         assert_eq!(p.after(rejected(), None, t), WAIT);
-        assert_eq!(p.attempt().1, ProtoCodec::H265);
+        assert_eq!(p.attempt().1, Codec::H265);
     }
 
     #[test]
@@ -436,7 +406,7 @@ mod tests {
     }
 
     fn pic(height: u32, high_quality: bool, hdr: bool) -> Picture {
-        Picture { height, high_quality, hdr }
+        Picture { height: Height::try_from(height).unwrap(), high_quality, codec: if hdr { Codec::H265Hdr } else { Codec::H265 } }
     }
 
     #[test]
@@ -445,9 +415,9 @@ mod tests {
         let mut p = ps5(&cfg(1080));
         assert_eq!(p.after(Err(Fail::NewPicture), UP, t), WAIT);
         p.set_picture(pic(720, false, false));
-        assert_eq!(p.attempt(), (lv(720, 10_000), ProtoCodec::H265, true));
+        assert_eq!(p.attempt(), (lv(720, 10_000), Codec::H265, true));
         p.set_picture(pic(1080, true, true));
-        assert_eq!(p.attempt(), (lv(1080, 50_000), ProtoCodec::H265Hdr, true), "the latest request wins");
+        assert_eq!(p.attempt(), (lv(1080, 50_000), Codec::H265Hdr, true), "the latest request wins");
         // Mid-reconnect, with the budget nearly spent: the change still gets its own.
         let mut p = ps5(&cfg(1080));
         assert_eq!(p.after(lost(), UP, t), WAIT);
@@ -464,9 +434,9 @@ mod tests {
         assert_eq!(p.after(rejected(), None, t), FALLBACK);
         assert_eq!(p.after(rejected(), None, t), FALLBACK);
         assert_eq!(p.after(Err(Fail::StepDown), UP, t), WAIT);
-        assert_eq!(p.attempt(), (lv(1080, 15_000), ProtoCodec::H264, true));
+        assert_eq!(p.attempt(), (lv(1080, 15_000), Codec::H264, true));
         p.set_picture(pic(1440, false, false));
-        assert_eq!(p.attempt(), (lv(1440, 30_000), ProtoCodec::H265, true));
+        assert_eq!(p.attempt(), (lv(1440, 30_000), Codec::H265, true));
         // A config bitrate stays the config's.
         let mut p = ps5(&SessionConfig { bitrate_kbps: Some(12_345), ..cfg(1080) });
         p.set_picture(pic(720, true, false));
@@ -474,7 +444,7 @@ mod tests {
         // HDR on a PS4 is still H.264.
         let mut p = Policy::new(&cfg(1080), Console::Ps4, false);
         p.set_picture(pic(1080, false, true));
-        assert_eq!(p.attempt().1, ProtoCodec::H264);
+        assert_eq!(p.attempt().1, Codec::H264);
     }
 
     #[test]
@@ -484,19 +454,19 @@ mod tests {
         assert_eq!(p.after(Err(Fail::NewPicture), UP, t), WAIT);
         p.set_picture(pic(1440, false, true));
         assert_eq!(p.after(rejected(), None, t), FALLBACK);
-        assert_eq!(p.attempt(), (lv(1080, 30_000), ProtoCodec::H265Hdr, true));
+        assert_eq!(p.attempt(), (lv(1080, 30_000), Codec::H265Hdr, true));
         assert_eq!(p.after(Err(Fail::NoVideo), None, t), Next::End(Err(SessionError::Other("no video from the console".into()))));
         let mut p = ps5(&cfg(1080));
         assert_eq!(p.after(Err(Fail::NewPicture), UP, t), WAIT);
         p.set_picture(pic(1080, false, true));
         assert_eq!(p.after(rejected(), None, t), FALLBACK);
-        assert_eq!(p.attempt().1, ProtoCodec::H264);
+        assert_eq!(p.attempt().1, Codec::H264);
         // Other failures of the change are still reconnect tries.
         assert_eq!(p.after(Err(Fail::Err(SessionError::Unreachable)), None, t), WAIT);
         // Once it streamed, a refusal on a later reconnect is a try again, not a fallback.
         assert_eq!(p.after(lost(), UP, t), WAIT);
         assert_eq!(p.after(rejected(), None, t), WAIT);
-        assert_eq!(p.attempt().1, ProtoCodec::H264);
+        assert_eq!(p.attempt().1, Codec::H264);
     }
 
     #[test]
