@@ -137,7 +137,8 @@ impl Policy {
             self.person_waiting = false;
         }
         match r {
-            Ok(()) | Err(Fail::Stopped) => return Next::End(Ok(())),
+            Ok(()) => return Next::End(Ok(())),
+            Err(f @ Fail::Stopped) => return Next::End(f.end()),
             // Asked for: a deliberate restart with its own budget, like a step.
             Err(Fail::NewPicture) => self.recon.step_restart(),
             Err(Fail::StepDown) => {
@@ -149,16 +150,12 @@ impl Policy {
                     self.level = to;
                 }
             }
-            Err(Fail::Passcode) => {
-                return Next::End(Err(SessionError::Other(
-                    "The console asked for its login passcode while reconnecting. Connect again to enter it.".into(),
-                )));
-            }
+            Err(f @ Fail::Passcode) => return Next::End(f.end()),
             // Someone else's session took the console: not ours to fight for.
-            Err(Fail::Err(SessionError::Busy)) => return Next::End(Err(SessionError::Busy)),
+            Err(f @ Fail::Err(SessionError::Busy)) => return Next::End(f.end()),
             // Local, and the same on every try: ends even mid-reconnect, with the error it
             // always ended with before the stream.
-            Err(Fail::Fatal(e)) => return Next::End(Err(SessionError::Other(e))),
+            Err(f @ Fail::Fatal(_)) => return Next::End(f.end()),
             // A lowered level stays: the drop may have been the same bad link.
             Err(Fail::Err(SessionError::ConnectionLost)) if up_for.is_some() => log!(self.v, "link dropped; reconnecting"),
             // Mid-reconnect, any failure (no route yet, a timed-out handshake) is worth the
@@ -167,7 +164,7 @@ impl Policy {
             Err(f) if self.recon.active() && !(self.person_waiting && matches!(f, Fail::Rejected(_) | Fail::NoVideo)) => {
                 log!(self.v, "reconnect try failed: {}", f.why())
             }
-            Err(Fail::Err(e)) => return Next::End(Err(e)),
+            Err(f @ Fail::Err(_)) => return Next::End(f.end()),
             // Above 1080p (1440p, 2160p) refused or silent: restart at 1080p with no event;
             // Streaming reports it. A PS5 Pro refuses both (live runs 2026-11-26 and 2026-11-27).
             Err(f @ (Fail::Rejected(_) | Fail::NoVideo)) if self.level.height > 1080 => {
@@ -180,8 +177,7 @@ impl Policy {
                 self.codec = ProtoCodec::H264;
                 return Next::Fallback(FALLBACK_WAIT);
             }
-            Err(Fail::Rejected(e)) => return Next::End(Err(SessionError::Other(e))),
-            Err(Fail::NoVideo) => return Next::End(Err(SessionError::Other("no video from the console".into()))),
+            Err(f @ (Fail::Rejected(_) | Fail::NoVideo)) => return Next::End(f.end()),
         }
         // A drop, or a quality step: a new session after the console's refusal window.
         match self.recon.next(now) {

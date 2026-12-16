@@ -100,9 +100,25 @@ impl Fail {
         match self {
             Fail::Err(e) => e.to_string(),
             Fail::Rejected(e) | Fail::Fatal(e) => e.clone(),
-            Fail::NoVideo => "no video within 3 s".into(),
+            Fail::NoVideo => format!("no video within {} s", NO_VIDEO_US / SECOND_US),
             Fail::Stopped | Fail::StepDown | Fail::NewPicture | Fail::Passcode => "ended early".into(),
         }
+    }
+
+    /// How this failure ends the session when nothing retries it: a stop ends it cleanly,
+    /// everything else with the error the person sees. The only `Fail -> SessionError` mapping.
+    pub(crate) fn end(self) -> Result<(), SessionError> {
+        Err(match self {
+            Fail::Stopped => return Ok(()),
+            Fail::Err(e) => e,
+            Fail::Rejected(e) | Fail::Fatal(e) => SessionError::Other(e),
+            Fail::NoVideo => SessionError::Other("no video from the console".into()),
+            // A restart the session could not make.
+            Fail::StepDown | Fail::NewPicture => SessionError::ConnectionLost,
+            Fail::Passcode => SessionError::Other(
+                "The console asked for its login passcode while reconnecting. Connect again to enter it.".into(),
+            ),
+        })
     }
 }
 
@@ -434,11 +450,7 @@ pub(crate) fn run(
 fn session(cx: &mut Ctx<'_>, reach: &mut dyn Reach) -> Result<(), SessionError> {
     cx.console = match reach.find(cx) {
         Ok(console) => console,
-        Err(Fail::Stopped) => return Ok(()),
-        Err(Fail::Err(e)) => return Err(e),
-        Err(Fail::Rejected(e) | Fail::Fatal(e)) => return Err(SessionError::Other(e)),
-        Err(Fail::NoVideo) => return Err(SessionError::Other("no video".into())),
-        Err(Fail::StepDown | Fail::NewPicture | Fail::Passcode) => unreachable!("find() never returns these"),
+        Err(f) => return f.end(),
     };
     cx.inner.console.set(cx.console);
     let cfg = cx.cfg;
@@ -456,7 +468,7 @@ fn session(cx: &mut Ctx<'_>, reach: &mut dyn Reach) -> Result<(), SessionError> 
         cx.ask_passcode = policy.ask_passcode();
         let r = attempt(cx, reach, level, codec, retry);
         if !reach.can_restart() {
-            return reach::psn::one_attempt_end(r);
+            return r.or_else(Fail::end);
         }
         let up_for = cx.streaming_at.map(|t| t.elapsed());
         match policy.after(r, up_for, Instant::now()) {
