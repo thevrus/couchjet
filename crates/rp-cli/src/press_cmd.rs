@@ -128,8 +128,8 @@ pub fn run(ip: IpAddr, regist: &str, o: &Opts) -> Result<(), Fail> {
     if let Some(out) = o.screenshot {
         screenshot_cmd::check_out(out, o.force)?;
     }
-    let h = headless::open(ip, regist)?;
-    let r = sequence(&h, o);
+    let mut h = headless::open(ip, regist)?;
+    let r = sequence(&mut h, o);
     if r.is_err() {
         // Whatever stopped the run, never leave a button held on the console.
         h.set_controller(&ControllerState::default());
@@ -145,7 +145,7 @@ pub fn run(ip: IpAddr, regist: &str, o: &Opts) -> Result<(), Fail> {
 }
 
 /// The presses, then the still when asked for.
-fn sequence(h: &headless::Headless, o: &Opts) -> Result<Option<Vec<u8>>, Fail> {
+fn sequence(h: &mut headless::Headless, o: &Opts) -> Result<Option<Vec<u8>>, Fail> {
     h.pump(SETTLE)?;
     for (i, b) in o.buttons.iter().enumerate() {
         h.set_controller(&pressed(*b));

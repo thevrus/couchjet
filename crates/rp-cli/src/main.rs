@@ -5,6 +5,7 @@ mod atomic_file;
 mod consoles;
 mod headless;
 mod hevc_refs;
+mod live;
 mod named_cmd;
 mod passcode_prompt;
 mod play_cmd;
@@ -12,6 +13,7 @@ mod press_cmd;
 mod psn_cmd;
 mod rest_cmd;
 mod screenshot_cmd;
+mod session;
 mod status_cmd;
 mod stream_cmd;
 

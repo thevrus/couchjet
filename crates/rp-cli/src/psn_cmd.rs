@@ -5,6 +5,7 @@
 
 use crate::args::{Fail, plain};
 use crate::consoles;
+use crate::session::interrupt;
 use rp_core::{RegistFile, RemoteLink};
 use rp_psn::Account;
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -95,6 +96,7 @@ pub fn register(args: &[&str]) -> Result<(), Fail> {
     if !opts.replace {
         refuse_existing(&dir, opts.name)?;
     }
+    // Killed outright, the process would leave its PSN session open on Sony's side.
     interrupt::install();
     let link = link(opts.name, &interrupt::HIT)?;
     eprintln!("registering with the console");
@@ -183,34 +185,6 @@ pub fn link(name: &str, stop: &'static AtomicBool) -> Result<RemoteLink, String>
         // Owns the PSN session: it is left when whoever holds the link drops it.
         punch_data: Box::new(move |stop| remote.punch(stop).map(|p| p.socket).map_err(|e| e.to_string())),
     })
-}
-
-/// Ctrl-C during a PSN run. Killed outright, the process would leave its PSN session open on
-/// Sony's side. Instead the first Ctrl-C asks for a normal stop, which leaves the session. A
-/// second one ends the process the usual way.
-pub mod interrupt {
-    use std::sync::atomic::AtomicBool;
-
-    pub static HIT: AtomicBool = AtomicBool::new(false);
-
-    /// Only async-signal-safe work: an atomic store and `signal`.
-    #[cfg(unix)]
-    extern "C" fn on_sigint(_: libc::c_int) {
-        HIT.store(true, std::sync::atomic::Ordering::Relaxed);
-        // SAFETY: `signal` with a valid signal number and the default disposition.
-        unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
-    }
-
-    #[cfg(unix)]
-    pub fn install() {
-        let handler = on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        // SAFETY: `on_sigint` is a valid handler for the life of the process.
-        unsafe { libc::signal(libc::SIGINT, handler) };
-    }
-
-    /// Elsewhere Ctrl-C ends the process at once.
-    #[cfg(not(unix))]
-    pub fn install() {}
 }
 
 fn code_hint(e: rp_psn::Error) -> String {

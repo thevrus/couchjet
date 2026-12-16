@@ -114,7 +114,7 @@ pub fn run(ip: IpAddr, regist: &str, o: &Opts, json: bool) -> Result<(), Fail> {
         return Err("screenshot needs macOS".to_string().into());
     }
     check_out(o.out, o.force)?;
-    let h = headless::open(ip, regist)?;
+    let mut h = headless::open(ip, regist)?;
     let shot = h.still(Duration::from_millis(o.wait_ms));
     let app = h.app.clone();
     h.close();

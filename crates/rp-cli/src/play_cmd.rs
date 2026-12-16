@@ -21,8 +21,9 @@ pub use mac::{run, run_psn};
 #[cfg(target_os = "macos")]
 mod mac {
     use crate::app_window;
-    use crate::psn_cmd::{self, interrupt};
-    use crate::stream_cmd;
+    use crate::live::{self, LiveOpts};
+    use crate::psn_cmd;
+    use crate::session::{CliEvents, Run, interrupt};
     use rp_core::{RegistFile, Report, Session};
     use rp_media::SinkStats;
     use rp_media::apple::VtMetalSink;
@@ -34,32 +35,32 @@ mod mac {
     pub fn run(ip: &str, regist_path: &str, rest: &[&str]) -> Result<(), String> {
         let ip: IpAddr = ip.parse().map_err(|e| format!("bad ip: {e}"))?;
         let regist = RegistFile::load(regist_path.as_ref())?;
-        let opts = stream_cmd::parse_opts(rest, false)?;
-        show(opts, None, move |sink, events, opts| {
-            let cfg = stream_cmd::config(ip, &regist, opts);
-            Session::start_with(cfg, events, Box::new(sink), stream_cmd::tuning(opts, play_report()))
+        let opts = live::parse(rest)?;
+        show(opts, move |sink, events, opts| {
+            let cfg = live::config(ip, &regist, opts);
+            Session::start_with(cfg, events, Box::new(sink), live::tuning(opts, play_report()))
         })
     }
 
     /// The console is found and reached through PSN before the window opens: that takes a
     /// few seconds, and what goes wrong there is said in the terminal.
     pub fn run_psn(name: &str, rest: &[&str]) -> Result<(), String> {
-        let opts = stream_cmd::parse_opts(rest, false)?;
+        let opts = live::parse(rest)?;
+        // Killed outright, the process would leave its PSN session open on Sony's side.
         interrupt::install();
         let link = psn_cmd::link(name, &interrupt::HIT)?;
-        show(opts, Some(&interrupt::HIT), move |sink, events, opts| {
+        show(opts, move |sink, events, opts| {
             // The keys come from the console during the session; none are stored.
-            let cfg = stream_cmd::config_with_keys(IpAddr::V4(*link.peer.ip()), [0; 16], [0; 16], opts);
-            Session::start_remote(cfg, link, events, Box::new(sink), stream_cmd::tuning(opts, play_report()))
+            let cfg = live::config_with_keys(IpAddr::V4(*link.peer.ip()), [0; 16], [0; 16], opts);
+            Session::start_remote(cfg, link, events, Box::new(sink), live::tuning(opts, play_report()))
         })
     }
 
-    /// The window, with the session `start` makes drawing into it. Setting `interrupted`
-    /// quits like Cmd+Q.
+    /// The window, with the session `start` makes drawing into it. Ctrl-C, once `interrupt`
+    /// is installed, quits like Cmd+Q.
     fn show(
-        opts: stream_cmd::Opts,
-        interrupted: Option<&'static AtomicBool>,
-        start: impl FnOnce(VtMetalSink, Arc<stream_cmd::CliEvents>, &stream_cmd::Opts) -> Session + Send + 'static,
+        opts: LiveOpts,
+        start: impl FnOnce(VtMetalSink, Arc<CliEvents>, &LiveOpts) -> Session + Send + 'static,
     ) -> Result<(), String> {
         let window = app_window::Window::new()?;
         // SAFETY: `layer_ptr` is the window's live CAMetalLayer; the sink retains it.
@@ -72,28 +73,13 @@ mod mac {
             thread::Builder::new()
                 .name("rp-play".into())
                 .spawn(move || {
-                    let (events, rx) = stream_cmd::events();
-                    let session = start(sink, events, &opts);
-                    let r = stream_cmd::drive(&session, &rx, opts.seconds, &quit);
+                    let mut run = Run::start(|events| start(sink, events, &opts));
+                    let r = live::drive(&mut run, opts.seconds, &quit);
                     done.store(true, Relaxed);
                     r
                 })
                 .map_err(|e| format!("spawn: {e}"))?
         };
-        if let Some(interrupted) = interrupted {
-            let (quit, done) = (quit.clone(), done.clone());
-            // The handler can only set a flag; this carries it to the session.
-            let _ = thread::Builder::new().name("rp-interrupt".into()).spawn(move || {
-                while !done.load(Relaxed) {
-                    if interrupted.load(Relaxed) {
-                        eprintln!("interrupted; stopping (Ctrl-C again to quit at once)");
-                        quit.store(true, Relaxed);
-                        break;
-                    }
-                    thread::sleep(std::time::Duration::from_millis(100));
-                }
-            });
-        }
         window.run(quit, done);
         driver.join().map_err(|_| "driver thread panicked".to_string())?
     }
