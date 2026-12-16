@@ -10,9 +10,12 @@
 //!   is what selects the Wi-Fi access category there (`<sys/socket.h>`).
 
 pub mod discovery;
+mod path;
+
+pub use path::{AtomicLink, Link, on_physical_lan, tunnel_interface};
 
 use std::io;
-use std::net::{IpAddr, UdpSocket};
+use std::net::UdpSocket;
 
 /// DSCP AF41 (RFC 8325 maps it to Wi-Fi WMM video, AC_VI).
 pub const STREAM_DSCP: u8 = 34;
@@ -35,26 +38,14 @@ pub fn mark_stream_socket(sock: &UdpSocket) -> io::Result<()> {
 /// `<sys/socket.h>`: `SO_NET_SERVICE_TYPE 0x1116`, `NET_SERVICE_TYPE_VI 3` (interactive video).
 #[cfg(target_vendor = "apple")]
 fn set_service_type(sock: &UdpSocket) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
     const SO_NET_SERVICE_TYPE: libc::c_int = 0x1116;
     const NET_SERVICE_TYPE_VI: libc::c_int = 3;
-    let val = NET_SERVICE_TYPE_VI;
-    // SAFETY: valid fd borrowed from `sock`; `val` outlives the call and the
-    // length matches its type.
-    let rc = unsafe {
-        libc::setsockopt(
-            sock.as_raw_fd(),
-            libc::SOL_SOCKET,
-            SO_NET_SERVICE_TYPE,
-            (&raw const val).cast(),
-            size_of::<libc::c_int>() as libc::socklen_t,
-        )
-    };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    setsockopt_int(
+        sock,
+        libc::SOL_SOCKET,
+        SO_NET_SERVICE_TYPE,
+        NET_SERVICE_TYPE_VI,
+    )
 }
 
 #[cfg(not(target_vendor = "apple"))]
@@ -65,15 +56,30 @@ fn set_service_type(_sock: &UdpSocket) -> io::Result<()> {
 // socket2 0.6.5 has no IPV6_TCLASS setter (only `set_recv_tclass_v6`), so use libc.
 #[cfg(unix)]
 fn set_tclass_v6(sock: &UdpSocket) -> io::Result<()> {
+    setsockopt_int(
+        sock,
+        libc::IPPROTO_IPV6,
+        libc::IPV6_TCLASS,
+        libc::c_int::from(TOS_BYTE),
+    )
+}
+
+/// `setsockopt(2)` with an `int` value.
+#[cfg(unix)]
+fn setsockopt_int(
+    sock: &UdpSocket,
+    level: libc::c_int,
+    name: libc::c_int,
+    val: libc::c_int,
+) -> io::Result<()> {
     use std::os::fd::AsRawFd;
-    let val = libc::c_int::from(TOS_BYTE);
-    // SAFETY: valid fd borrowed from `sock`; `val` outlives the call and the
-    // length matches its type.
+    // SAFETY: valid fd borrowed from `sock`; `val` outlives the call and the length matches its
+    // type.
     let rc = unsafe {
         libc::setsockopt(
             sock.as_raw_fd(),
-            libc::IPPROTO_IPV6,
-            libc::IPV6_TCLASS,
+            level,
+            name,
             (&raw const val).cast(),
             size_of::<libc::c_int>() as libc::socklen_t,
         )
@@ -127,7 +133,6 @@ pub fn set_dont_fragment(sock: &UdpSocket, on: bool) -> io::Result<()> {
 mod df {
     use std::io;
     use std::net::UdpSocket;
-    use std::os::fd::AsRawFd;
 
     #[cfg(target_vendor = "apple")]
     const V4: (libc::c_int, libc::c_int) = (libc::IPPROTO_IP, libc::IP_DONTFRAG);
@@ -168,22 +173,7 @@ mod df {
         (level, name): (libc::c_int, libc::c_int),
         val: libc::c_int,
     ) -> io::Result<()> {
-        // SAFETY: valid fd borrowed from `sock`; `val` outlives the call and the length matches
-        // its type.
-        let rc = unsafe {
-            libc::setsockopt(
-                sock.as_raw_fd(),
-                level,
-                name,
-                (&raw const val).cast(),
-                size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
+        super::setsockopt_int(sock, level, name, val)
     }
 }
 
@@ -244,109 +234,6 @@ mod df {
     }
 }
 
-/// The VPN interface `sock`'s traffic leaves through, e.g. `"utun4"`; `None` when it goes
-/// out a physical link. Asks for the route of this socket, not whether a VPN is on: a split
-/// tunnel that leaves the home network alone carries nothing of the stream. `sock` must be
-/// connected, so its local address is the one the OS chose for the peer.
-pub fn tunnel_interface(sock: &UdpSocket) -> Option<String> {
-    let local = sock.local_addr().ok()?.ip();
-    let name = ifaddrs::list().into_iter().find(|a| a.ip == local)?.name;
-    is_tunnel(&name).then_some(name)
-}
-
-/// Whether `peer` sits on the subnet of a physical (non-VPN) interface of this device. A
-/// console that does is reachable without the VPN; one reached only through a tunnel (a
-/// WireGuard or Tailscale link back home) needs it. A home subnet that matches the local
-/// one (both 192.168.1.0/24) reads as on the LAN; nothing here tells the two apart.
-pub fn on_physical_lan(peer: IpAddr) -> bool {
-    ifaddrs::list()
-        .iter()
-        .any(|a| !is_tunnel(&a.name) && a.mask.is_some_and(|m| !m.is_unspecified() && same_subnet(a.ip, peer, m)))
-}
-
-fn same_subnet(a: IpAddr, b: IpAddr, mask: IpAddr) -> bool {
-    match (a, b, mask) {
-        (IpAddr::V4(a), IpAddr::V4(b), IpAddr::V4(m)) => a.to_bits() & m.to_bits() == b.to_bits() & m.to_bits(),
-        (IpAddr::V6(a), IpAddr::V6(b), IpAddr::V6(m)) => a.to_bits() & m.to_bits() == b.to_bits() & m.to_bits(),
-        _ => false,
-    }
-}
-
-/// Interface names VPNs use: `utun` (Network Extension, WireGuard and Tailscale on Apple),
-/// `ipsec` and `ppp` (built-in IKEv2/L2TP), `tun`/`tap` (OpenVPN), `wg`, `tailscale`.
-fn is_tunnel(name: &str) -> bool {
-    ["utun", "ipsec", "ppp", "tun", "tap", "wg", "tailscale"].iter().any(|p| name.starts_with(p))
-}
-
-/// One address of one interface.
-struct IfAddr {
-    name: String,
-    ip: IpAddr,
-    mask: Option<IpAddr>,
-}
-
-#[cfg(unix)]
-mod ifaddrs {
-    use super::IfAddr;
-    use std::ffi::CStr;
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-
-    /// Every IPv4/IPv6 address of every interface, from `getifaddrs(3)`.
-    pub(super) fn list() -> Vec<IfAddr> {
-        let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-        // SAFETY: `head` is a valid out-pointer; on success the list is freed below.
-        if unsafe { libc::getifaddrs(&mut head) } != 0 {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        let mut cur = head;
-        while !cur.is_null() {
-            // SAFETY: `cur` is a node of the list `getifaddrs` returned, still alive.
-            let ifa = unsafe { &*cur };
-            // SAFETY: `ifa_addr` and `ifa_netmask` are null or point at a sockaddr of their
-            // `sa_family`; `ifa_name` is a NUL-terminated string owned by the list.
-            if let Some(ip) = unsafe { addr(ifa.ifa_addr) } {
-                let name = unsafe { CStr::from_ptr(ifa.ifa_name) }.to_string_lossy().into_owned();
-                out.push(IfAddr { name, ip, mask: unsafe { addr(ifa.ifa_netmask) } });
-            }
-            cur = ifa.ifa_next;
-        }
-        // SAFETY: `head` came from a successful `getifaddrs` and is freed once.
-        unsafe { libc::freeifaddrs(head) };
-        out
-    }
-
-    /// # Safety
-    /// `sa` is null or points at a valid sockaddr whose size matches its `sa_family`.
-    unsafe fn addr(sa: *const libc::sockaddr) -> Option<IpAddr> {
-        if sa.is_null() {
-            return None;
-        }
-        // SAFETY: the caller guarantees `sa` is valid for its family.
-        unsafe {
-            match i32::from((*sa).sa_family) {
-                libc::AF_INET => {
-                    let sin = &*sa.cast::<libc::sockaddr_in>();
-                    Some(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)).into())
-                }
-                libc::AF_INET6 => {
-                    let sin6 = &*sa.cast::<libc::sockaddr_in6>();
-                    Some(Ipv6Addr::from(sin6.sin6_addr.s6_addr).into())
-                }
-                _ => None,
-            }
-        }
-    }
-}
-
-/// Windows: not detected yet (`GetAdaptersAddresses` would do it).
-#[cfg(not(unix))]
-mod ifaddrs {
-    pub(super) fn list() -> Vec<super::IfAddr> {
-        Vec::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,38 +241,6 @@ mod tests {
     #[test]
     fn dscp_is_af41() {
         assert_eq!(TOS_BYTE, 0x88);
-    }
-
-    #[test]
-    fn vpn_names_are_tunnels_and_links_are_not() {
-        for name in ["utun4", "ipsec0", "ppp0", "tun0", "tap1", "wg0", "tailscale0"] {
-            assert!(is_tunnel(name), "{name}");
-        }
-        for name in ["en0", "en7", "lo0", "bridge100", "awdl0", "eth0", "wlan0"] {
-            assert!(!is_tunnel(name), "{name}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn loopback_is_found_and_is_no_tunnel() {
-        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-        sock.connect(sock.local_addr().unwrap()).unwrap();
-        let local = sock.local_addr().unwrap().ip();
-        let lo = ifaddrs::list().into_iter().find(|a| a.ip == local).expect("loopback interface");
-        assert!(lo.name.starts_with("lo"), "{}", lo.name);
-        assert_eq!(tunnel_interface(&sock), None);
-        assert!(on_physical_lan("127.0.0.2".parse().unwrap()));
-    }
-
-    #[test]
-    fn subnet_match_uses_the_mask() {
-        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
-        let m24 = ip("255.255.255.0");
-        assert!(same_subnet(ip("192.168.1.20"), ip("192.168.1.30"), m24));
-        assert!(!same_subnet(ip("192.168.1.20"), ip("192.168.2.30"), m24));
-        assert!(!same_subnet(ip("192.168.1.20"), ip("fe80::1"), m24));
-        assert!(same_subnet(ip("fe80::1"), ip("fe80::2"), ip("ffff:ffff:ffff:ffff::")));
     }
 
     #[test]

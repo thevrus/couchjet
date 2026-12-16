@@ -2,39 +2,7 @@
 //! of the real stream (loss, frame-arrival jitter). See docs/feature-specs.md §2.
 //! Thresholds are first guesses, to be tuned on real networks.
 
-/// How the client reaches the network, as the platform shell reports it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Link {
-    #[default]
-    Unknown = 0,
-    Wired = 1,
-    WiFi = 2,
-}
-
-impl Link {
-    fn from_u8(v: u8) -> Self {
-        match v {
-            1 => Link::Wired,
-            2 => Link::WiFi,
-            _ => Link::Unknown,
-        }
-    }
-}
-
-/// The latest [`Link`] the shell reported, readable from any thread without a lock.
-#[derive(Default)]
-pub(crate) struct LinkCell(std::sync::atomic::AtomicU8);
-
-impl LinkCell {
-    pub(crate) fn set(&self, link: Link) {
-        self.0.store(link as u8, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    pub(crate) fn get(&self) -> Link {
-        Link::from_u8(self.0.load(std::sync::atomic::Ordering::Relaxed))
-    }
-}
+pub use rp_net::Link;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grade {

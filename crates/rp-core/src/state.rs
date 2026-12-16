@@ -6,7 +6,7 @@
 use crate::events::EventQueue;
 use crate::input::InputLine;
 use crate::mic::{MicLine, MicState};
-use crate::netcheck::{Link, LinkCell};
+use crate::netcheck::Link;
 use crate::{CtrlCmd, Picture, SessionError, SessionEvent, lock, passcode};
 use rp_proto::target::Console;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +26,7 @@ pub(crate) struct Inner {
     /// The DualSense haptics switch and strength, for the session's `HapticsOut`.
     haptics: rp_audio::HapticsControl,
     /// Set by the shell for the verdict text.
-    link: LinkCell,
+    link: rp_net::AtomicLink,
     console: ConsoleCell,
     /// The console's login passcode request and the person's answer.
     passcode: passcode::Exchange,
@@ -49,7 +49,7 @@ impl Inner {
             visible: Visibility::default(),
             audio,
             haptics: rp_audio::HapticsControl::default(),
-            link: LinkCell::default(),
+            link: rp_net::AtomicLink::default(),
             console: ConsoleCell::default(),
             passcode: passcode::Exchange::default(),
             picture: PictureSlot::default(),
