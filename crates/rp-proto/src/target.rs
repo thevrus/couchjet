@@ -28,6 +28,15 @@ impl Console {
         }
     }
 
+    /// The far corner of the touchpad grid touch positions are scaled to: DualShock 4 on a PS4,
+    /// DualSense on a PS5.
+    pub fn touchpad_max(self) -> (u16, u16) {
+        match self {
+            Console::Ps4 => (1920, 942),
+            Console::Ps5 => (1919, 1079),
+        }
+    }
+
     /// The target a session init starts from: the newest generation of the model. A console on
     /// other firmware answers with its own `RP-Version`, and the request is sent again.
     pub fn newest_target(self) -> Target {

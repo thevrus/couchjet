@@ -895,10 +895,8 @@ fn flip(y: i16) -> i16 {
 /// The far corner of the console's touchpad grid, which touch positions are scaled to:
 /// DualShock 4 on a PS4, DualSense on a PS5 (picked by the console's target).
 fn touch_max(console: Console) -> (f32, f32) {
-    match console {
-        Console::Ps4 => (1920.0, 942.0),
-        Console::Ps5 => (1919.0, 1079.0),
-    }
+    let (x, y) = console.touchpad_max();
+    (f32::from(x), f32::from(y))
 }
 
 /// Per-stream controller state the app doesn't send: touch ids and the fused pose.

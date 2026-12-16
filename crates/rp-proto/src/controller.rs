@@ -12,27 +12,115 @@
 // Controller state
 // ---------------------------------------------------------------------------------------------
 
-pub const BUTTON_CROSS: u32 = 1 << 0;
-pub const BUTTON_MOON: u32 = 1 << 1;
-pub const BUTTON_BOX: u32 = 1 << 2;
-pub const BUTTON_PYRAMID: u32 = 1 << 3;
-pub const BUTTON_DPAD_LEFT: u32 = 1 << 4;
-pub const BUTTON_DPAD_RIGHT: u32 = 1 << 5;
-pub const BUTTON_DPAD_UP: u32 = 1 << 6;
-pub const BUTTON_DPAD_DOWN: u32 = 1 << 7;
-pub const BUTTON_L1: u32 = 1 << 8;
-pub const BUTTON_R1: u32 = 1 << 9;
-pub const BUTTON_L3: u32 = 1 << 10;
-pub const BUTTON_R3: u32 = 1 << 11;
-pub const BUTTON_OPTIONS: u32 = 1 << 12;
-pub const BUTTON_SHARE: u32 = 1 << 13;
-pub const BUTTON_TOUCHPAD: u32 = 1 << 14;
-pub const BUTTON_PS: u32 = 1 << 15;
+/// The controller's buttons: the one place their wire bits and names are defined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Button {
+    Cross,
+    Circle,
+    Square,
+    Triangle,
+    Left,
+    Right,
+    Up,
+    Down,
+    L1,
+    R1,
+    L3,
+    R3,
+    Options,
+    Create,
+    Touchpad,
+    Ps,
+    L2,
+    R2,
+}
+
+impl Button {
+    pub const ALL: [Button; 18] = [Button::Cross, Button::Circle, Button::Square, Button::Triangle, Button::Left, Button::Right, Button::Up, Button::Down, Button::L1, Button::R1, Button::L3, Button::R3, Button::Options, Button::Create, Button::Touchpad, Button::Ps, Button::L2, Button::R2];
+
+    /// The bit in [`ControllerState::buttons`]. The triggers are analog: their ids (bits 16 and 17)
+    /// only name them in [`HistoryEvent::button`] and are never set in `buttons`.
+    pub const fn bit(self) -> u32 {
+        match self {
+            Button::Cross => 1 << 0,
+            Button::Circle => 1 << 1,
+            Button::Square => 1 << 2,
+            Button::Triangle => 1 << 3,
+            Button::Left => 1 << 4,
+            Button::Right => 1 << 5,
+            Button::Up => 1 << 6,
+            Button::Down => 1 << 7,
+            Button::L1 => 1 << 8,
+            Button::R1 => 1 << 9,
+            Button::L3 => 1 << 10,
+            Button::R3 => 1 << 11,
+            Button::Options => 1 << 12,
+            Button::Create => 1 << 13,
+            Button::Touchpad => 1 << 14,
+            Button::Ps => 1 << 15,
+            Button::L2 => 1 << 16,
+            Button::R2 => 1 << 17,
+        }
+    }
+
+    pub fn is_trigger(self) -> bool {
+        matches!(self, Button::L2 | Button::R2)
+    }
+
+    /// Lower-case name, as typed on the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Button::Cross => "cross",
+            Button::Circle => "circle",
+            Button::Square => "square",
+            Button::Triangle => "triangle",
+            Button::Left => "left",
+            Button::Right => "right",
+            Button::Up => "up",
+            Button::Down => "down",
+            Button::L1 => "l1",
+            Button::R1 => "r1",
+            Button::L3 => "l3",
+            Button::R3 => "r3",
+            Button::Options => "options",
+            Button::Create => "create",
+            Button::Touchpad => "touchpad",
+            Button::Ps => "ps",
+            Button::L2 => "l2",
+            Button::R2 => "r2",
+        }
+    }
+
+    /// The button with this [`Self::name`]; `share` is accepted for [`Button::Create`].
+    pub fn from_name(name: &str) -> Option<Button> {
+        if name == "share" {
+            return Some(Button::Create);
+        }
+        Button::ALL.into_iter().find(|b| b.name() == name)
+    }
+}
+
+pub const BUTTON_CROSS: u32 = Button::Cross.bit();
+pub const BUTTON_MOON: u32 = Button::Circle.bit();
+pub const BUTTON_BOX: u32 = Button::Square.bit();
+pub const BUTTON_PYRAMID: u32 = Button::Triangle.bit();
+pub const BUTTON_DPAD_LEFT: u32 = Button::Left.bit();
+pub const BUTTON_DPAD_RIGHT: u32 = Button::Right.bit();
+pub const BUTTON_DPAD_UP: u32 = Button::Up.bit();
+pub const BUTTON_DPAD_DOWN: u32 = Button::Down.bit();
+pub const BUTTON_L1: u32 = Button::L1.bit();
+pub const BUTTON_R1: u32 = Button::R1.bit();
+pub const BUTTON_L3: u32 = Button::L3.bit();
+pub const BUTTON_R3: u32 = Button::R3.bit();
+pub const BUTTON_OPTIONS: u32 = Button::Options.bit();
+pub const BUTTON_SHARE: u32 = Button::Create.bit();
+pub const BUTTON_TOUCHPAD: u32 = Button::Touchpad.bit();
+pub const BUTTON_PS: u32 = Button::Ps.bit();
 /// Number of digital buttons in `buttons`.
 pub const BUTTONS_COUNT: u32 = 16;
 /// Analog trigger ids for [`HistoryEvent::button`]; never set in `buttons`.
-pub const ANALOG_BUTTON_L2: u32 = 1 << 16;
-pub const ANALOG_BUTTON_R2: u32 = 1 << 17;
+pub const ANALOG_BUTTON_L2: u32 = Button::L2.bit();
+pub const ANALOG_BUTTON_R2: u32 = Button::R2.bit();
 
 /// Maximum simultaneous touches.
 pub const TOUCHES_MAX: usize = 2;
@@ -741,6 +829,19 @@ impl Iterator for Poll<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buttons_have_distinct_wire_bits_and_names() {
+        assert_eq!((Button::Cross.bit(), Button::Ps.bit(), Button::R2.bit()), (1, 1 << 15, 1 << 17));
+        let mut seen = 0;
+        for b in Button::ALL {
+            assert_eq!(seen & b.bit(), 0, "{b:?}");
+            seen |= b.bit();
+            assert_eq!(Button::from_name(b.name()), Some(b));
+        }
+        assert_eq!(Button::from_name("share"), Some(Button::Create));
+        assert_eq!(Button::from_name("start"), None);
+    }
     use crate::packet::KeyState;
 
     // ---- key state ----
