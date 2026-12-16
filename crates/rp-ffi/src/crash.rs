@@ -9,9 +9,43 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static PATH: OnceLock<PathBuf> = OnceLock::new();
 
+/// One recorded panic, as [`keep_panics`] wrote it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PanicRecord {
+    /// Unix seconds.
+    pub at: u64,
+    pub thread: String,
+    pub location: String,
+    pub message: String,
+}
+
+/// The last panic `keep_panics` recorded, read back from its file, or `None` when no panic was
+/// recorded (or `keep_panics` was never called). The format is Rust's to keep: the app never
+/// parses the file itself.
+#[uniffi::export]
+pub fn last_panic() -> Option<PanicRecord> {
+    let text = std::fs::read_to_string(PATH.get()?).ok()?;
+    let mut record = PanicRecord { at: 0, thread: String::new(), location: String::new(), message: String::new() };
+    let mut seen = false;
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else { continue };
+        match key {
+            "at" => {
+                record.at = value.parse().unwrap_or(0);
+                seen = true;
+            }
+            "thread" => record.thread = value.to_owned(),
+            "location" => record.location = value.to_owned(),
+            "message" => record.message = value.to_owned(),
+            _ => {}
+        }
+    }
+    seen.then_some(record)
+}
+
 /// From now on a panic in the engine overwrites `path` with a few `key=value` lines (`at`, Unix
-/// seconds; `thread`; `location`; `message`) before the process ends. The app reads the file
-/// itself, and the next panic replaces it. A build that unwinds (tests, a debug build) records
+/// seconds; `thread`; `location`; `message`) before the process ends. [`last_panic`] reads it
+/// back, and the next panic replaces it. A build that unwinds (tests, a debug build) records
 /// a panic the app survived too. Only the first call counts.
 #[uniffi::export]
 pub fn keep_panics(path: String) {

@@ -13,24 +13,36 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// A PS5 linked to the signed-in account. It need not be on, or anywhere near.
+/// A console linked to the signed-in account. It need not be on, or anywhere near.
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PsnLinkedConsole {
     /// Names the console to `EngineStream::start_remote`. Not a credential, but it is the
-    /// console's own id: keep it in memory only, out of logs and saved settings.
+    /// console's own id: keep it in memory only, out of logs and saved settings. For the
+    /// account's main PS4 it is [`MAIN_PS4_ID`]: PSN lists no PS4s and gives one no id.
     pub id: String,
     /// The console's name as set on the console; the same name discovery reports on the LAN.
     /// The name is all that ties the two together, and names are not unique: a friend's
-    /// console of the same name that this device paired looks the same as this one.
+    /// console of the same name that this device paired looks the same as this one. The main
+    /// PS4 has no name PSN knows, so it reads simply "PS4".
     pub name: String,
     /// Remote Play is turned on in the console's settings.
     pub remote_play: bool,
+    /// The console is a PS5 (not a PS4): gates HDR asks and the failure wording.
+    pub is_ps5: bool,
 }
+
+/// The `id` of the account's main PS4 in `psn_consoles` and `start_remote`/`pair_console_psn`.
+/// PSN lists no PS4s, so there is no device id to hand the app; this says "the primary PS4".
+pub(crate) const MAIN_PS4_ID: &str = "ps4-main";
 
 /// The id stays out of logs.
 impl std::fmt::Debug for PsnLinkedConsole {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PsnLinkedConsole").field("name", &self.name).field("remote_play", &self.remote_play).finish_non_exhaustive()
+        f.debug_struct("PsnLinkedConsole")
+            .field("name", &self.name)
+            .field("remote_play", &self.remote_play)
+            .field("is_ps5", &self.is_ps5)
+            .finish_non_exhaustive()
     }
 }
 
@@ -97,14 +109,42 @@ pub(crate) fn account() -> Account {
     }
 }
 
-/// The PS5s linked to the signed-in account, as PSN lists them.
+/// The consoles linked to the signed-in account, as PSN lists them, plus the account's main
+/// PS4 last: PSN lists no PS4s, so it comes from rp-psn's `PsnConsole::main_ps4` under
+/// [`MAIN_PS4_ID`]. Playing it wakes it (rp-psn asks PSN to); it is not checked against a live
+/// PS4 yet.
 #[uniffi::export]
 pub fn psn_consoles() -> Result<Vec<PsnLinkedConsole>, PsnError> {
     let consoles = account().consoles().map_err(|e| match failure(&e, Stage::Account) {
         EngineFailure::SignInNeeded => PsnError::SignInNeeded,
         _ => PsnError::Unavailable,
     })?;
-    Ok(consoles.into_iter().map(|c| PsnLinkedConsole { id: c.duid, name: c.name, remote_play: c.remote_play }).collect())
+    let mut out: Vec<PsnLinkedConsole> = consoles
+        .into_iter()
+        .map(|c| PsnLinkedConsole { id: c.duid, name: c.name, remote_play: c.remote_play, is_ps5: c.platform == rp_psn::Platform::Ps5 })
+        .collect();
+    let ps4 = PsnConsole::main_ps4();
+    out.push(PsnLinkedConsole { id: MAIN_PS4_ID.to_owned(), name: ps4.name, remote_play: ps4.remote_play, is_ps5: false });
+    Ok(out)
+}
+
+/// Who signed in, from the kept sign-in alone (no request): the account to pair with and the
+/// PSN name to show. `None` when no sign-in is kept. The sign-in's one owner is the token
+/// store, so the app keeps no copy of its own.
+#[uniffi::export]
+pub fn psn_account() -> Option<crate::pairing::PsnAccount> {
+    let who = account().saved_account().ok().flatten()?;
+    Some(crate::pairing::PsnAccount { account_id: who.account_id, online_id: who.online_id, kept: true })
+}
+
+/// Forgets the kept sign-in in the token store, so play over the internet asks to sign in
+/// again. A token refresh still answering for an earlier call is not saved back (rp-psn).
+#[uniffi::export]
+pub fn psn_sign_out() -> Result<(), PsnError> {
+    account().sign_out().map_err(|e| match failure(&e, Stage::Account) {
+        EngineFailure::SignInNeeded => PsnError::SignInNeeded,
+        _ => PsnError::Unavailable,
+    })
 }
 
 /// PSN sessions this process has open or is opening. One is counted from before PSN is asked
@@ -208,12 +248,12 @@ fn detail(e: &rp_psn::Error, stage: Stage) -> String {
     }
 }
 
-/// The console `id` names among the account's, if it can be played.
+/// The console `id` names among the account's, if it can be played. [`MAIN_PS4_ID`] names the
+/// account's main PS4, which is not in the account's list: callers that need an owned console
+/// check for it first (see `link`).
 pub(crate) fn pick<'a>(consoles: &'a [PsnConsole], id: &str) -> Result<&'a PsnConsole, EngineFailure> {
     rp_psn::playable(consoles, rp_psn::ConsoleRef::Duid(id)).map_err(|e| match e {
-        rp_psn::NotPlayable::NotLinked => {
-            EngineFailure::Other { message: "This PlayStation is no longer linked to your PlayStation Network account.".into() }
-        }
+        rp_psn::NotPlayable::NotLinked => EngineFailure::NotLinked,
         rp_psn::NotPlayable::RemotePlayOff(_) => EngineFailure::RemotePlayOff,
     })
 }
@@ -254,6 +294,10 @@ pub(crate) fn link(
     path_found: &dyn Fn(bool),
 ) -> Result<RemoteLink, Option<EngineFailure>> {
     let consoles = account().consoles().map_err(|e| failure(&e, Stage::Account))?;
+    if id == MAIN_PS4_ID {
+        let ps4 = PsnConsole::main_ps4();
+        return link_to(&ps4, stop, finding_path, path_found);
+    }
     link_to(pick(&consoles, id)?, stop, finding_path, path_found)
 }
 
@@ -390,12 +434,12 @@ mod tests {
         assert_eq!(pick(&list, "AA01").unwrap().duid, "aa01");
         assert_eq!(pick(&list, "bb02"), Err(EngineFailure::RemotePlayOff));
         // Unlinked since the app listed it.
-        assert!(matches!(pick(&list, "cc03"), Err(EngineFailure::Other { .. })));
+        assert_eq!(pick(&list, "cc03"), Err(EngineFailure::NotLinked));
     }
 
     #[test]
     fn the_console_id_stays_out_of_debug_output() {
-        let c = PsnLinkedConsole { id: "00aa11bb".into(), name: "Den".into(), remote_play: true };
+        let c = PsnLinkedConsole { id: "00aa11bb".into(), name: "Den".into(), remote_play: true, is_ps5: true };
         let text = format!("{c:?}");
         assert!(text.contains("Den") && !text.contains("00aa11bb"), "{text}");
     }

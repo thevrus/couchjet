@@ -14,6 +14,7 @@ mod nat;
 mod orientation;
 mod pairing;
 mod remote;
+mod summary;
 
 use rp_core as core;
 use rp_proto::target::Console;
@@ -22,18 +23,23 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// What the app asks for. Keys are the 16-byte values from registration.
-#[derive(Clone, uniffi::Record)]
-pub struct EngineConfig {
-    pub host: String,
-    pub regist_key: Vec<u8>,
-    pub rp_key: Vec<u8>,
-    /// 360 | 540 | 720 | 1080 | 1440 | 2160 (`rp_core::Height`; above 1080 falls back to
-    /// 1080 if refused).
+/// The stream codecs a console offers. H.265 looks better than H.264 at the same bitrate;
+/// the engine uses H.264 on a PS4 and falls back to it if a PS5 refuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EngineCodec {
+    H264,
+    H265,
+    /// HEVC Main 10 with BT.2020 primaries and the PQ transfer function (HDR10).
+    H265Hdr,
+}
+
+/// The picture a stream is asked for, and its bitrate ask. `height` is rows in
+/// `picture_heights()`; a height above 1080 falls back to 1080 if the console refuses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct EnginePicture {
     pub height: u32,
     pub fps: u32,
-    pub hdr: bool,
-    pub microphone: bool,
+    pub codec: EngineCodec,
     /// More bitrate at 1080p (50 Mbps asked over 15; a PS5 sends about half of what is asked).
     pub high_quality: bool,
     /// Asked bitrate in kbps, over the preset for the size and `high_quality`. `None`: the preset.
@@ -42,21 +48,38 @@ pub struct EngineConfig {
     pub bitrate_kbps: Option<u32>,
 }
 
+/// What the app asks for. Keys are the 16-byte values from registration.
+#[derive(Clone, uniffi::Record)]
+pub struct EngineConfig {
+    pub host: String,
+    pub regist_key: Vec<u8>,
+    pub rp_key: Vec<u8>,
+    pub picture: EnginePicture,
+    pub microphone: bool,
+    /// Android only: show a generated frame between real ones while the game runs at 30 fps.
+    /// On Apple the app sets the equivalent on its video layer, and this is ignored.
+    #[uniffi(default = false)]
+    pub smoother_motion: bool,
+    /// Android only: enlarge the picture with the SGSR pass. On Apple this is ignored (the
+    /// app's own layer flags do the equivalent).
+    #[uniffi(default = false)]
+    pub sharper_picture: bool,
+}
+
 /// What the app asks for when the console is reached over the internet, through PSN. No
 /// address and no keys: PSN finds the console, and the console hands out keys for the session.
 #[derive(Clone, uniffi::Record)]
 pub struct EngineRemoteConfig {
     /// `PsnLinkedConsole::id`, from `psn_consoles`.
     pub console_id: String,
-    /// As in `EngineConfig`.
-    pub height: u32,
-    pub fps: u32,
-    pub hdr: bool,
+    pub picture: EnginePicture,
     pub microphone: bool,
-    pub high_quality: bool,
     /// As in `EngineConfig`.
-    #[uniffi(default = None)]
-    pub bitrate_kbps: Option<u32>,
+    #[uniffi(default = false)]
+    pub smoother_motion: bool,
+    /// As in `EngineConfig`.
+    #[uniffi(default = false)]
+    pub sharper_picture: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
@@ -87,6 +110,22 @@ pub struct EngineStats {
     /// Of `frames_dropped`: dropped on this device (buffers, decoder, display pacing).
     #[uniffi(default = 0)]
     pub frames_dropped_display: u64,
+    /// Android only: how the upscale pass is doing on this stream. `None` off Android.
+    #[uniffi(default = None)]
+    pub upscale: Option<EngineUpscale>,
+}
+
+/// How the Android upscale (SGSR) pass is doing on the playing stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct EngineUpscale {
+    /// The pass is running.
+    pub on: bool,
+    /// It stopped, or could not start, for the rest of this stream.
+    pub failed: bool,
+    /// Of those, because this device can't run it, or not fast enough: remembered until an update.
+    pub unfit: bool,
+    /// GPU time per picture at the 95th percentile over the last few seconds, in µs; `None` until known.
+    pub gpu_us: Option<u32>,
 }
 
 /// How this computer reaches the network, from the platform's path monitor.
@@ -152,6 +191,10 @@ pub enum EngineFailure {
     Busy,
     RemotePlayOff,
     ConnectionLost,
+    /// The console asked for its login passcode and nobody entered it in time.
+    PasscodeNotEntered,
+    /// Over the internet: the console is not, or no longer, linked to the signed-in account.
+    NotLinked,
     /// Over the internet: no PSN sign-in is kept, or Sony ended it. The person signs in again.
     SignInNeeded,
     /// Over the internet: PSN didn't answer, or answered something unexpected. `detail` names
@@ -206,12 +249,10 @@ impl std::fmt::Debug for EngineRemoteConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EngineRemoteConfig")
             .field("console_id", &"<redacted>")
-            .field("height", &self.height)
-            .field("fps", &self.fps)
-            .field("hdr", &self.hdr)
+            .field("picture", &self.picture)
             .field("microphone", &self.microphone)
-            .field("high_quality", &self.high_quality)
-            .field("bitrate_kbps", &self.bitrate_kbps)
+            .field("smoother_motion", &self.smoother_motion)
+            .field("sharper_picture", &self.sharper_picture)
             .finish()
     }
 }
@@ -223,12 +264,10 @@ impl std::fmt::Debug for EngineConfig {
             .field("host", &self.host)
             .field("regist_key", &"<redacted>")
             .field("rp_key", &"<redacted>")
-            .field("height", &self.height)
-            .field("fps", &self.fps)
-            .field("hdr", &self.hdr)
+            .field("picture", &self.picture)
             .field("microphone", &self.microphone)
-            .field("high_quality", &self.high_quality)
-            .field("bitrate_kbps", &self.bitrate_kbps)
+            .field("smoother_motion", &self.smoother_motion)
+            .field("sharper_picture", &self.sharper_picture)
             .finish()
     }
 }
@@ -265,6 +304,15 @@ pub enum FfiError {
     InvalidConfig { message: String },
     #[error("{message}")]
     Refused { message: String },
+    /// A picture height that is not one of `picture_heights()`.
+    #[error("no {height}p stream: use 360|540|720|1080|1440|2160")]
+    BadHeight { height: u32 },
+    /// The passcode handed to `submit_passcode` was not exactly 4 digits.
+    #[error("The passcode is 4 digits (0-9).")]
+    BadPasscode,
+    /// `submit_passcode` while the console is not asking (any more), or the session ended.
+    #[error("The console is not asking for a passcode.")]
+    PasscodeNotAsked,
 }
 
 /// The session of a stream, once there is one: at once on the LAN, after PSN and the hole punch
@@ -344,7 +392,7 @@ impl EngineStream {
     pub fn start(config: EngineConfig, events: Arc<dyn EngineEvents>, video_layer: u64) -> Result<Arc<Self>, FfiError> {
         // First, so that on Android the window reference is always taken over, even when a
         // later step fails.
-        let video = video_sink(video_layer, config.fps)?;
+        let video = video_sink(video_layer, config.picture.fps, config.smoother_motion, config.sharper_picture)?;
         let cfg = core_config(&config)?;
         let mic = mic_encoder(config.microphone)?;
         let last_frame = video.last_frame();
@@ -368,17 +416,9 @@ impl EngineStream {
         events: Arc<dyn EngineEvents>,
         video_layer: u64,
     ) -> Result<Arc<Self>, FfiError> {
-        let video = video_sink(video_layer, config.fps)?;
-        let picture = Picture {
-            height: config.height,
-            fps: config.fps,
-            hdr: config.hdr,
-            microphone: config.microphone,
-            high_quality: config.high_quality,
-            bitrate_kbps: config.bitrate_kbps,
-        };
+        let video = video_sink(video_layer, config.picture.fps, config.smoother_motion, config.sharper_picture)?;
         // The address comes from the hole punch; this one only checks the rest.
-        picture.config(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), [0; 16], [0; 16])?;
+        session_config(config.picture, IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), [0; 16], [0; 16], config.microphone)?;
         let mic = mic_encoder(config.microphone)?;
         let last_frame = video.last_frame();
         let slot = Arc::new(Slot::default());
@@ -392,7 +432,7 @@ impl EngineStream {
                 let path_found = move |same_network| found.on_event(EngineEvent::PathFound { same_network });
                 match remote::link(&config.console_id, &filled.stop, &|| finding.on_event(EngineEvent::FindingPath), &path_found) {
                     // The keys are the console's to hand out in the session.
-                    Ok(link) if !filled.stop.load(Ordering::SeqCst) => match picture.config(IpAddr::V4(*link.peer().ip()), [0; 16], [0; 16]) {
+                    Ok(link) if !filled.stop.load(Ordering::SeqCst) => match session_config(config.picture, IpAddr::V4(*link.peer().ip()), [0; 16], [0; 16], config.microphone) {
                         Ok(cfg) => {
                             filled.set(core::Session::start_remote(cfg, link, Arc::new(Bridge(events.clone())), video, tuning(events)));
                         }
@@ -479,15 +519,16 @@ impl EngineStream {
         session.set_controller(&state);
     }
 
-    /// Restarts the stream at a new size, quality or HDR inside this session: `Reconnecting`,
+    /// Restarts the stream at a new size, quality or codec inside this session: `Reconnecting`,
     /// then (after the console's refusal window, 10-14 s) `Streaming` at what the console gave.
     /// Audio, mic and events carry on; a passcode request is asked. `Refused` once the session
-    /// has ended or for a height not in `rp_core::Height`. Never blocks.
-    pub fn change_picture(&self, height: u32, high_quality: bool, hdr: bool) -> Result<(), FfiError> {
-        let height = core::Height::try_from(height).map_err(|e| FfiError::Refused { message: e.to_string() })?;
+    /// has ended; `BadHeight` for a height not in `picture_heights()`. The picture's fps and
+    /// bitrate ask do not apply mid-session. Never blocks.
+    pub fn change_picture(&self, picture: EnginePicture) -> Result<(), FfiError> {
+        let height = core::Height::try_from(picture.height).map_err(|_| FfiError::BadHeight { height: picture.height })?;
         self.slot
             .running()?
-            .change_picture(core::Picture { height, high_quality, codec: codec(hdr) })
+            .change_picture(core::Picture { height, high_quality: picture.high_quality, codec: codec_of(picture.codec) })
             .map_err(|e| FfiError::Refused { message: failure_message(&e) })
     }
 
@@ -496,10 +537,14 @@ impl EngineStream {
         self.slot.running()?.rest().map_err(|e| FfiError::Refused { message: failure_message(&e) })
     }
 
-    /// Answers `PasscodeNeeded`: exactly 4 digits 0-9. `Refused` when the console is not
-    /// asking or the input is not 4 digits; the message never contains the input. Never blocks.
+    /// Answers `PasscodeNeeded`: exactly 4 digits 0-9. `BadPasscode` when the input is not
+    /// 4 digits, `PasscodeNotAsked` when the console is not asking; the input is never in the
+    /// error. Never blocks.
     pub fn submit_passcode(&self, passcode: String) -> Result<(), FfiError> {
-        self.slot.running()?.submit_passcode(&passcode).map_err(|e| FfiError::Refused { message: e.to_string() })
+        self.slot.running()?.submit_passcode(&passcode).map_err(|e| match e {
+            core::PasscodeError::Malformed => FfiError::BadPasscode,
+            core::PasscodeError::NotAsking => FfiError::PasscodeNotAsked,
+        })
     }
 
     /// The newest decoded picture as an SDR sRGB JPEG (longest side at most 1920 px, HDR
@@ -542,8 +587,10 @@ fn tuning(events: Arc<dyn EngineEvents>) -> core::Tuning {
 }
 
 /// Presents into the `CAMetalLayer` at `layer`, or decodes without showing when it is 0.
+/// `smoother_motion` and `sharper_picture` are Android-only config fields; on Apple the app
+/// sets the equivalents on its video layer.
 #[cfg(target_vendor = "apple")]
-fn video_sink(layer: u64, _fps: u32) -> Result<Box<dyn core::VideoSink + Send>, FfiError> {
+fn video_sink(layer: u64, _fps: u32, _smoother_motion: bool, _sharper_picture: bool) -> Result<Box<dyn core::VideoSink + Send>, FfiError> {
     use rp_media::apple::VtMetalSink;
     if layer == 0 {
         return Ok(Box::new(VtMetalSink::headless()));
@@ -577,7 +624,7 @@ pub fn set_picture_in_picture_renderer(renderer: u64) {
 /// over that reference), or decodes without showing when it is 0. `fps` is the stream's rate,
 /// which the display is asked to match.
 #[cfg(target_os = "android")]
-fn video_sink(layer: u64, fps: u32) -> Result<Box<dyn core::VideoSink + Send>, FfiError> {
+fn video_sink(layer: u64, fps: u32, smoother_motion: bool, sharper_picture: bool) -> Result<Box<dyn core::VideoSink + Send>, FfiError> {
     use rp_media::android::McSink;
     if layer == 0 {
         return Ok(Box::new(McSink::headless()));
@@ -585,14 +632,14 @@ fn video_sink(layer: u64, fps: u32) -> Result<Box<dyn core::VideoSink + Send>, F
     // SAFETY: the app passes a window reference from `fromSurface` and hands it over here.
     let mut sink = unsafe { McSink::with_window(layer as usize as *mut std::ffi::c_void) }
         .map_err(|e| FfiError::InvalidConfig { message: format!("video surface: {e}") })?;
-    sink.set_frame_generation(jni::SMOOTHER_MOTION.load(std::sync::atomic::Ordering::Relaxed));
-    sink.set_upscale(jni::SHARPER_PICTURE.load(std::sync::atomic::Ordering::Relaxed));
+    sink.set_frame_generation(smoother_motion);
+    sink.set_upscale(sharper_picture);
     sink.set_stream_fps(fps);
     Ok(Box::new(sink))
 }
 
 #[cfg(not(any(target_vendor = "apple", target_os = "android")))]
-fn video_sink(_layer: u64, _fps: u32) -> Result<Box<dyn core::VideoSink + Send>, FfiError> {
+fn video_sink(_layer: u64, _fps: u32, _smoother_motion: bool, _sharper_picture: bool) -> Result<Box<dyn core::VideoSink + Send>, FfiError> {
     Err(FfiError::InvalidConfig { message: "video decode is only built for Apple platforms and Android".into() })
 }
 
@@ -602,47 +649,6 @@ fn video_sink(_layer: u64, _fps: u32) -> Result<Box<dyn core::VideoSink + Send>,
 #[cfg(target_os = "android")]
 mod jni {
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-
-    /// The app's "Smoother motion" setting, read when a stream starts. Here and not in
-    /// `EngineConfig` because only Android's sink takes it this way (on Apple the app sets it
-    /// on the video layer), and a new config field would change the Swift bindings too.
-    pub static SMOOTHER_MOTION: AtomicBool = AtomicBool::new(false);
-
-    /// `NativeWindow.smootherMotion(on: Boolean)`: whether streams started from now on show a
-    /// generated frame between real ones while the game runs at 30
-    /// (`rp_media::android::McSink::set_frame_generation`). Off until called.
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_couchjet_android_NativeWindow_smootherMotion(
-        _env: *mut c_void,
-        _this: *mut c_void,
-        on: u8,
-    ) {
-        SMOOTHER_MOTION.store(on != 0, Relaxed);
-    }
-
-    /// The app's "Sharper picture" setting, read when a stream starts, kept here for the same
-    /// reason as [`SMOOTHER_MOTION`].
-    pub static SHARPER_PICTURE: AtomicBool = AtomicBool::new(false);
-
-    /// `NativeWindow.sharperPicture(on: Boolean)`: whether streams started from now on enlarge
-    /// the picture with the SGSR pass (`rp_media::android::McSink::set_upscale`). Off until
-    /// called.
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_couchjet_android_NativeWindow_sharperPicture(
-        _env: *mut c_void,
-        _this: *mut c_void,
-        on: u8,
-    ) {
-        SHARPER_PICTURE.store(on != 0, Relaxed);
-    }
-
-    /// `NativeWindow.upscaleStatus(): Long`: how the stream playing's upscale pass is doing,
-    /// packed as `rp_media::android::upscale_status` says.
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_couchjet_android_NativeWindow_upscaleStatus(_env: *mut c_void, _this: *mut c_void) -> i64 {
-        rp_media::android::upscale_status() as i64
-    }
 
     /// `NativeWindow.fromSurface(surface: Surface): Long`. 0 when `surface` is not valid.
     #[unsafe(no_mangle)]
@@ -769,24 +775,7 @@ fn convert(event: core::SessionEvent) -> EngineEvent {
         E::Reconnecting => EngineEvent::Reconnecting,
         E::PasscodeNeeded { wrong } => EngineEvent::PasscodeNeeded { wrong },
         E::NetCheck(c) => EngineEvent::NetCheck { check: net_check(&c) },
-        E::Stats(s) => EngineEvent::Stats {
-            stats: EngineStats {
-                rtt_ms: s.rtt_ms,
-                fps_net: s.fps_net,
-                fps_presented: s.fps_presented,
-                fps_generated: s.fps_generated,
-                mbps: s.mbps,
-                loss_pct: s.loss_pct,
-                frames_dropped: s.frames_dropped,
-                assembly_ms: s.assembly_ms,
-                decode_ms: s.decode_ms,
-                glass_ms: s.glass_ms,
-                framegen_behind: s.framegen_behind,
-                frames_lost_network: s.frames_lost_network,
-                frames_late: s.frames_late,
-                frames_dropped_display: s.frames_dropped_display,
-            },
-        },
+        E::Stats(s) => EngineEvent::Stats { stats: EngineStats::from(s) },
         E::Rumble(r) => {
             let (low, high) = r.levels();
             EngineEvent::Rumble { low, high }
@@ -818,15 +807,53 @@ fn failure(e: core::SessionError) -> EngineFailure {
         S::Busy => EngineFailure::Busy,
         S::RemotePlayOff => EngineFailure::RemotePlayOff,
         S::ConnectionLost => EngineFailure::ConnectionLost,
+        S::PasscodeNotEntered => EngineFailure::PasscodeNotEntered,
         S::Other(message) => EngineFailure::Other { message },
     }
 }
 
 fn failure_message(e: &core::SessionError) -> String {
-    match e {
-        core::SessionError::Other(m) => m.clone(),
-        other => format!("{other:?}"),
+    e.to_string()
+}
+
+impl From<core::SessionStats> for EngineStats {
+    fn from(s: core::SessionStats) -> Self {
+        EngineStats {
+            rtt_ms: s.rtt_ms,
+            fps_net: s.fps_net,
+            fps_presented: s.fps_presented,
+            fps_generated: s.fps_generated,
+            mbps: s.mbps,
+            loss_pct: s.loss_pct,
+            frames_dropped: s.frames_dropped,
+            assembly_ms: s.assembly_ms,
+            decode_ms: s.decode_ms,
+            glass_ms: s.glass_ms,
+            framegen_behind: s.framegen_behind,
+            frames_lost_network: s.frames_lost_network,
+            frames_late: s.frames_late,
+            frames_dropped_display: s.frames_dropped_display,
+            upscale: upscale_now(),
+        }
     }
+}
+
+/// How the Android upscale pass is doing now, decoded from the packed word rp-media keeps.
+/// Off Android there is no upscale pass to report.
+#[cfg(target_os = "android")]
+fn upscale_now() -> Option<EngineUpscale> {
+    let packed = rp_media::android::upscale_status();
+    Some(EngineUpscale {
+        on: packed >> 63 != 0,
+        failed: (packed >> 62) & 1 != 0,
+        unfit: (packed >> 61) & 1 != 0,
+        gpu_us: u32::try_from(packed & 0xFFFF_FFFF).ok().filter(|v| *v != 0).map(|v| v - 1),
+    })
+}
+
+#[cfg(not(target_os = "android"))]
+fn upscale_now() -> Option<EngineUpscale> {
+    None
 }
 
 fn key(name: &str, v: &[u8]) -> Result<[u8; 16], FfiError> {
@@ -838,42 +865,30 @@ fn core_config(c: &EngineConfig) -> Result<core::SessionConfig, FfiError> {
         .host
         .parse()
         .map_err(|_| FfiError::InvalidConfig { message: format!("not an IP address: {}", c.host) })?;
-    let picture = Picture { height: c.height, fps: c.fps, hdr: c.hdr, microphone: c.microphone, high_quality: c.high_quality, bitrate_kbps: c.bitrate_kbps };
-    picture.config(host, key("regist_key", &c.regist_key)?, key("rp_key", &c.rp_key)?)
+    session_config(c.picture, host, key("regist_key", &c.regist_key)?, key("rp_key", &c.rp_key)?, c.microphone)
 }
 
-/// What both ways to a console ask for alike.
-#[derive(Clone, Copy)]
-struct Picture {
-    height: u32,
-    fps: u32,
-    hdr: bool,
-    microphone: bool,
-    high_quality: bool,
-    bitrate_kbps: Option<u32>,
+fn session_config(picture: EnginePicture, host: IpAddr, regist_key: [u8; 16], rp_key: [u8; 16], microphone: bool) -> Result<core::SessionConfig, FfiError> {
+    let height = core::Height::try_from(picture.height).map_err(|_| FfiError::BadHeight { height: picture.height })?;
+    Ok(core::SessionConfig {
+        host,
+        regist_key,
+        rp_key,
+        height,
+        fps: picture.fps,
+        codec: codec_of(picture.codec),
+        bitrate_kbps: picture.bitrate_kbps,
+        high_quality: picture.high_quality,
+        microphone,
+    })
 }
 
-impl Picture {
-    fn config(self, host: IpAddr, regist_key: [u8; 16], rp_key: [u8; 16]) -> Result<core::SessionConfig, FfiError> {
-        let height = core::Height::try_from(self.height).map_err(|e| FfiError::InvalidConfig { message: e.to_string() })?;
-        Ok(core::SessionConfig {
-            host,
-            regist_key,
-            rp_key,
-            height,
-            fps: self.fps,
-            codec: codec(self.hdr),
-            bitrate_kbps: self.bitrate_kbps,
-            high_quality: self.high_quality,
-            microphone: self.microphone,
-        })
+fn codec_of(codec: EngineCodec) -> core::Codec {
+    match codec {
+        EngineCodec::H264 => core::Codec::H264,
+        EngineCodec::H265 => core::Codec::H265,
+        EngineCodec::H265Hdr => core::Codec::H265Hdr,
     }
-}
-
-/// H.265 looks better than H.264 at the same bitrate; the engine uses H.264 on a PS4 and falls
-/// back to it if a PS5 refuses.
-fn codec(hdr: bool) -> core::Codec {
-    if hdr { core::Codec::H265Hdr } else { core::Codec::H265 }
 }
 
 /// `v` as `[x, y, z]`, or `idle` unless it has exactly three values.
@@ -952,6 +967,214 @@ fn core_controller(i: &EngineController) -> core::ControllerState {
     }
 }
 
+/// Every stream height the engine accepts, smallest first: the ladder a picture picker offers.
+#[uniffi::export]
+pub fn picture_heights() -> Vec<u32> {
+    core::Height::ALL.iter().map(|h| h.rows()).collect()
+}
+
+/// The picture to ask for to cover `target_rows` of screen: the smallest size that covers it
+/// (downscaling looks better than upscaling), capped at 1080 — the most a console streams; a
+/// PS5 Pro refuses 1440p, and asking costs a failed attempt first. HDR (H.265 HDR) is asked
+/// only when the person wants it, the screen can show it, and the console is a PS5, so `codec`
+/// is `H265Hdr` only then (`H265` otherwise; the engine still falls back to H.264 on a PS4).
+/// `sharpest` asks the higher 1080p bitrate.
+#[uniffi::export]
+pub fn picture_for(target_rows: u32, fps: u32, want_hdr: bool, screen_hdr: bool, is_ps5: bool, sharpest: bool) -> EnginePicture {
+    let height = [540, 720, 1080].into_iter().find(|r| *r >= target_rows).unwrap_or(1080);
+    EnginePicture {
+        height,
+        fps,
+        codec: if want_hdr && screen_hdr && is_ps5 { EngineCodec::H265Hdr } else { EngineCodec::H265 },
+        high_quality: sharpest,
+        bitrate_kbps: None,
+    }
+}
+
+/// What to tell the person a failure means, in one place for every app: plain words, with the
+/// console's name and model where they change the instructions. `over_internet` selects the
+/// dropped-connection wording (an internet session cannot pick up where it left off).
+#[uniffi::export]
+pub fn failure_text(failure: EngineFailure, console_name: String, is_ps5: bool, over_internet: bool) -> String {
+    let name = console_name;
+    match failure {
+        EngineFailure::Unreachable => {
+            format!("{name} isn\u{2019}t answering. Make sure it\u{2019}s plugged in and connected to the internet, then try again.")
+        }
+        EngineFailure::CannotWake => {
+            if is_ps5 {
+                format!("{name} didn\u{2019}t wake up. On your PS5, go to Settings \u{203a}\u{a0}System \u{203a}\u{a0}Power Saving \u{203a}\u{a0}Features Available in Rest Mode, and turn on Stay Connected to the Internet and Enable Turning On PS5 from Network.")
+            } else {
+                format!("{name} didn\u{2019}t wake up. On your PS4, go to Settings \u{203a}\u{a0}Power Saving Settings \u{203a}\u{a0}Set Features Available in Rest Mode, and turn on Stay Connected to the Internet and Enable Turning On PS4 from Network.")
+            }
+        }
+        EngineFailure::Busy => format!("Someone else is playing {name} remotely. When they stop, try again."),
+        EngineFailure::ConnectionLost => {
+            if over_internet {
+                format!("The connection to {name} dropped. Over the internet, a game can\u{2019}t pick up where it left off on its own. Try again to get back in.")
+            } else {
+                format!("The connection to {name} dropped and didn\u{2019}t come back. Moving closer to your Wi-Fi router can help.")
+            }
+        }
+        EngineFailure::RemotePlayOff => {
+            if is_ps5 {
+                format!("Remote Play is turned off on {name}. On your PS5, go to Settings \u{203a}\u{a0}System \u{203a}\u{a0}Remote Play and turn on Enable Remote Play.")
+            } else {
+                format!("Remote Play is turned off on {name}. On your PS4, go to Settings \u{203a}\u{a0}Remote Play Connection Settings and turn on Enable Remote Play.")
+            }
+        }
+        EngineFailure::PasscodeNotEntered => core::SessionError::PasscodeNotEntered.to_string(),
+        EngineFailure::NotLinked => "This PlayStation is no longer linked to your PlayStation Network account.".to_owned(),
+        EngineFailure::SignInNeeded => "Your PlayStation Network sign-in has run out. Sign in again, then try again.".to_owned(),
+        EngineFailure::PsnUnavailable { .. } => {
+            "PlayStation Network isn\u{2019}t answering right now. Check your internet connection and try again in a moment.".to_owned()
+        }
+        EngineFailure::NoPath => {
+            format!("Couldn\u{2019}t find a path to {name} from this network. Some networks, like hotel or office Wi-Fi, don\u{2019}t let games through. Try another network or your phone\u{2019}s hotspot.")
+        }
+        EngineFailure::Other { .. } => format!("{name} stopped the game. Try again. If it keeps happening, restart the console."),
+    }
+}
+
+/// The round trip in plain words: under 10 ms excellent, under 25 good, otherwise fair.
+#[uniffi::export]
+pub fn link_label(rtt_ms: f32) -> String {
+    if rtt_ms < 10.0 {
+        "Excellent".to_owned()
+    } else if rtt_ms < 25.0 {
+        "Good".to_owned()
+    } else {
+        "Fair".to_owned()
+    }
+}
+
+/// The connection in one line: the verdict's advice once it has something to say (a grade below
+/// great, a VPN in the way, or a round trip good enough that the advice names fewer ms), else
+/// the live round trip's label.
+#[uniffi::export]
+pub fn connection_status(check: Option<EngineNetCheck>, rtt_ms: f32) -> String {
+    if let Some(check) = &check
+        && (check.grade != EngineGrade::Great || check.fix == EngineFix::TurnOffVpn || rtt_ms < 10.0)
+    {
+        return check.advice.clone();
+    }
+    link_label(rtt_ms)
+}
+
+/// The notice a verdict earns during play, or `None`: a poor grade, or a VPN in the way.
+/// Fewer pixels help with busy or lossy data, not with a slow answer, so only those fixes
+/// suggest the Light picture (unless the stream already asks for it).
+#[uniffi::export]
+pub fn net_notice(check: EngineNetCheck, running_light: bool) -> Option<String> {
+    if check.fix != EngineFix::TurnOffVpn && check.grade != EngineGrade::Poor {
+        return None;
+    }
+    let suggest_light = matches!(check.fix, EngineFix::WifiBusy | EngineFix::DroppingData | EngineFix::Uneven) && !running_light;
+    Some(if suggest_light {
+        format!("{} Or set Picture to Light.", check.advice)
+    } else {
+        check.advice
+    })
+}
+
+/// What the console actually sends, in one line: "1920 × 1080 · H.265 · HDR".
+#[uniffi::export]
+pub fn video_format_summary(width: u32, height: u32, hevc: bool, hdr: bool) -> String {
+    let mut s = format!("{width} \u{d7} {height} \u{b7} {}", if hevc { "H.265" } else { "H.264" });
+    if hdr {
+        s.push_str(" \u{b7} HDR");
+    }
+    s
+}
+
+/// One pad button. OR the `button_bit` values together for `EngineController.buttons`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EngineButton {
+    Cross,
+    Circle,
+    Square,
+    Triangle,
+    Left,
+    Right,
+    Up,
+    Down,
+    L1,
+    R1,
+    L3,
+    R3,
+    Options,
+    Create,
+    Touchpad,
+    Ps,
+    L2,
+    R2,
+}
+
+/// The wire bit for a button: the one place the bit order is written down for the apps.
+#[uniffi::export]
+pub fn button_bit(button: EngineButton) -> u32 {
+    use rp_proto::controller::Button as B;
+    let button = match button {
+        EngineButton::Cross => B::Cross,
+        EngineButton::Circle => B::Circle,
+        EngineButton::Square => B::Square,
+        EngineButton::Triangle => B::Triangle,
+        EngineButton::Left => B::Left,
+        EngineButton::Right => B::Right,
+        EngineButton::Up => B::Up,
+        EngineButton::Down => B::Down,
+        EngineButton::L1 => B::L1,
+        EngineButton::R1 => B::R1,
+        EngineButton::L3 => B::L3,
+        EngineButton::R3 => B::R3,
+        EngineButton::Options => B::Options,
+        EngineButton::Create => B::Create,
+        EngineButton::Touchpad => B::Touchpad,
+        EngineButton::Ps => B::Ps,
+        EngineButton::L2 => B::L2,
+        EngineButton::R2 => B::R2,
+    };
+    button.bit()
+}
+
+/// The far corner of the console's touchpad grid, `[x, y]`, which normalized touch positions
+/// are scaled to: DualShock 4 on a PS4, DualSense on a PS5.
+#[uniffi::export]
+pub fn console_touchpad_max(is_ps5: bool) -> Vec<u16> {
+    let (x, y) = if is_ps5 { Console::Ps5 } else { Console::Ps4 }.touchpad_max();
+    vec![x, y]
+}
+
+/// Whether two console names are one name: case, accents and the curly apostrophe are ignored,
+/// so the console's "Ann’s PS5" is the "ann's ps5" someone typed.
+#[uniffi::export]
+pub fn same_console_name(a: String, b: String) -> bool {
+    rp_proto::discovery::same_console_name(&a, &b)
+}
+
+/// Where pairing files live (`$XDG_CONFIG_HOME/rp` or `~/.config/rp`), or `None` when neither
+/// variable names a home. The apps build their keys directory from this, never a literal path.
+#[uniffi::export]
+pub fn config_dir() -> Option<String> {
+    core::config_dir().map(|p| p.to_string_lossy().into_owned())
+}
+
+/// The list id of a console added by address, until discovery tells its own.
+#[uniffi::export]
+pub fn manual_console_id(address: String) -> String {
+    format!("manual-{address}")
+}
+
+/// The list id of a console known only from the PSN account: a digest of its account id (which
+/// stays out of saved settings and logs), never that id itself.
+#[uniffi::export]
+pub fn internet_only_id(internet_id: String) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(internet_id.as_bytes());
+    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    format!("psn-{hex}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -969,12 +1192,10 @@ mod tests {
             host: "192.0.2.1".into(),
             regist_key: vec![0; 16],
             rp_key: vec![0; 16],
-            height: 1080,
-            fps: 60,
-            hdr: false,
+            picture: EnginePicture { height: 1080, fps: 60, codec: EngineCodec::H265, high_quality: false, bitrate_kbps: None },
             microphone: true,
-            high_quality: false,
-            bitrate_kbps: None,
+            smoother_motion: false,
+            sharper_picture: false,
         }
     }
 
@@ -984,10 +1205,14 @@ mod tests {
         for bad in [
             EngineConfig { host: "nope".into(), ..config() },
             EngineConfig { rp_key: vec![0; 15], ..config() },
-            EngineConfig { height: 900, ..config() },
         ] {
             assert!(matches!(EngineStream::start(bad, rec.clone(), 0), Err(FfiError::InvalidConfig { .. })));
         }
+        let bad_height = EngineConfig {
+            picture: EnginePicture { height: 900, ..config().picture },
+            ..config()
+        };
+        assert!(matches!(EngineStream::start(bad_height, rec, 0), Err(FfiError::BadHeight { height: 900 })));
     }
 
     /// 192.0.2.1 is TEST-NET-1: never answers, so the session can only end by `stop`.
@@ -1030,7 +1255,7 @@ mod tests {
 
         let rec = Arc::new(Recorder::default());
         let cfg = core_config(&config()).unwrap();
-        slot.set(core::Session::start(cfg, Arc::new(Bridge(rec.clone())), video_sink(0, 60).unwrap()));
+        slot.set(core::Session::start(cfg, Arc::new(Bridge(rec.clone())), video_sink(0, 60, false, false).unwrap()));
 
         assert_eq!(*seen.lock().unwrap(), [1, 2]);
         // 192.0.2.1 never answers: only the stop can have ended it.
@@ -1057,13 +1282,50 @@ mod tests {
         assert_eq!((check.grade, check.fix, check.advice.as_str()), (EngineGrade::Poor, EngineFix::WifiBusy, "Wi-Fi is busy"));
     }
 
+    /// Every `SessionStats` field reaches `EngineStats`: a new field on either side fails here
+    /// (the `From` literal and this test must both name it) instead of being dropped silently.
     #[test]
-    fn converts_the_dropped_frame_split() {
-        let s = core::SessionStats { frames_dropped: 7, frames_lost_network: 1, frames_late: 2, frames_dropped_display: 4, ..Default::default() };
+    fn every_stats_field_crosses() {
+        let s = core::SessionStats {
+            rtt_ms: 1.0,
+            fps_net: 2.0,
+            fps_presented: 3.0,
+            fps_generated: 4.0,
+            mbps: 5.0,
+            loss_pct: 6.0,
+            frames_dropped: 7,
+            frames_lost_network: 8,
+            frames_late: 9,
+            frames_dropped_display: 10,
+            assembly_ms: 11.0,
+            decode_ms: 12.0,
+            glass_ms: 13.0,
+            framegen_behind: true,
+        };
         let EngineEvent::Stats { stats } = convert(core::SessionEvent::Stats(s)) else { panic!("not stats") };
         assert_eq!(
-            (stats.frames_dropped, stats.frames_lost_network, stats.frames_late, stats.frames_dropped_display),
-            (7, 1, 2, 4)
+            (
+                stats.rtt_ms,
+                stats.fps_net,
+                stats.fps_presented,
+                stats.fps_generated,
+                stats.mbps,
+                stats.loss_pct,
+                stats.frames_dropped,
+                stats.frames_lost_network,
+            ),
+            (1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7, 8)
+        );
+        assert_eq!(
+            (
+                stats.frames_late,
+                stats.frames_dropped_display,
+                stats.assembly_ms,
+                stats.decode_ms,
+                stats.glass_ms,
+                stats.framegen_behind,
+            ),
+            (9, 10, 11.0, 12.0, 13.0, true)
         );
     }
 
@@ -1120,7 +1382,13 @@ mod tests {
 
     #[test]
     fn debug_hides_the_console_id() {
-        let cfg = EngineRemoteConfig { console_id: "00aa11bb".into(), height: 1080, fps: 60, hdr: false, microphone: false, high_quality: false, bitrate_kbps: None };
+        let cfg = EngineRemoteConfig {
+            console_id: "00aa11bb".into(),
+            picture: EnginePicture { height: 1080, fps: 60, codec: EngineCodec::H265, high_quality: false, bitrate_kbps: None },
+            microphone: false,
+            smoother_motion: false,
+            sharper_picture: false,
+        };
         let text = format!("{cfg:?}");
         assert!(text.contains("<redacted>") && !text.contains("00aa11bb"), "{text}");
     }
@@ -1170,6 +1438,69 @@ mod tests {
         pad.apply(&[touch(0, -3.0, f32::NAN), touch(7, 0.5, 0.5)], Console::Ps5, &mut out);
         assert_eq!((out.touches[0].x, out.touches[0].y), (0, 0));
         assert!(!out.touches[1].active, "slots past the second finger are ignored");
+    }
+
+    #[test]
+    fn picture_for_caps_at_1080_and_gates_hdr() {
+        // Above 1080 asks for 1080: a PS5 Pro refuses 1440p.
+        assert_eq!(picture_for(4000, 60, false, false, true, false).height, 1080);
+        assert_eq!(picture_for(700, 60, false, false, true, false).height, 720);
+        assert_eq!(picture_for(100, 60, false, false, true, false).height, 540);
+        // HDR only when wanted, shown, and on a PS5.
+        assert_eq!(picture_for(1080, 60, true, true, true, false).codec, EngineCodec::H265Hdr);
+        assert_eq!(picture_for(1080, 60, true, true, false, false).codec, EngineCodec::H265);
+        assert_eq!(picture_for(1080, 60, true, false, true, false).codec, EngineCodec::H265);
+        assert_eq!(picture_for(1080, 60, false, true, true, true).codec, EngineCodec::H265);
+        assert!(picture_for(1080, 60, false, false, true, true).high_quality);
+        assert_eq!(picture_heights(), [360, 540, 720, 1080, 1440, 2160]);
+    }
+
+    #[test]
+    fn failure_text_says_it_once_for_both_models() {
+        let ps5 = failure_text(EngineFailure::CannotWake, "Den".into(), true, false);
+        let ps4 = failure_text(EngineFailure::CannotWake, "Den".into(), false, false);
+        assert!(ps5.contains("On your PS5") && ps5.contains("Turning On PS5 from Network"), "{ps5}");
+        assert!(ps4.contains("On your PS4") && ps4.contains("Turning On PS4 from Network"), "{ps4}");
+        assert!(failure_text(EngineFailure::PasscodeNotEntered, "Den".into(), true, false).contains("login passcode"));
+        assert!(failure_text(EngineFailure::NotLinked, "Den".into(), true, true).contains("no longer linked"));
+        let lan = failure_text(EngineFailure::ConnectionLost, "Den".into(), true, false);
+        let wan = failure_text(EngineFailure::ConnectionLost, "Den".into(), true, true);
+        assert!(lan.contains("Moving closer") && wan.contains("Over the internet"), "{lan} / {wan}");
+    }
+
+    #[test]
+    fn every_button_bit_is_the_protocol_bit() {
+        use rp_proto::controller::Button as B;
+        let pairs = [
+            (EngineButton::Cross, B::Cross),
+            (EngineButton::Circle, B::Circle),
+            (EngineButton::Square, B::Square),
+            (EngineButton::Triangle, B::Triangle),
+            (EngineButton::Left, B::Left),
+            (EngineButton::Right, B::Right),
+            (EngineButton::Up, B::Up),
+            (EngineButton::Down, B::Down),
+            (EngineButton::L1, B::L1),
+            (EngineButton::R1, B::R1),
+            (EngineButton::L3, B::L3),
+            (EngineButton::R3, B::R3),
+            (EngineButton::Options, B::Options),
+            (EngineButton::Create, B::Create),
+            (EngineButton::Touchpad, B::Touchpad),
+            (EngineButton::Ps, B::Ps),
+            (EngineButton::L2, B::L2),
+            (EngineButton::R2, B::R2),
+        ];
+        for (engine, proto) in pairs {
+            assert_eq!(button_bit(engine), proto.bit(), "{engine:?}");
+        }
+    }
+
+    #[test]
+    fn the_internet_only_id_is_a_stable_digest() {
+        // sha256("abc") begins ba7816bf8f01cfea: the id the apps have always derived.
+        assert_eq!(internet_only_id("abc".into()), "psn-ba7816bf8f01cfea");
+        assert_eq!(manual_console_id("192.168.1.20".into()), "manual-192.168.1.20");
     }
 
     #[test]

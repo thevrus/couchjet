@@ -162,9 +162,12 @@ impl From<EngineFailure> for PsnPairingError {
             EngineFailure::Unreachable => Self::Unreachable,
             EngineFailure::NoPath => Self::NoPath,
             EngineFailure::RemotePlayOff => Self::RemotePlayOff,
-            EngineFailure::Other { .. } | EngineFailure::CannotWake | EngineFailure::Busy | EngineFailure::ConnectionLost => {
-                Self::Other { detail: "the PSN session failed".into() }
-            }
+            EngineFailure::NotLinked => Self::NotLinked,
+            EngineFailure::Other { .. }
+            | EngineFailure::CannotWake
+            | EngineFailure::Busy
+            | EngineFailure::ConnectionLost
+            | EngineFailure::PasscodeNotEntered => Self::Other { detail: "the PSN session failed".into() },
         }
     }
 }
@@ -174,14 +177,17 @@ impl From<SessionError> for PsnPairingError {
         match e {
             SessionError::Unreachable => Self::Unreachable,
             SessionError::RemotePlayOff => Self::RemotePlayOff,
-            SessionError::Other(_) | SessionError::CannotWake | SessionError::Busy | SessionError::ConnectionLost => {
-                Self::Other { detail: "registration failed".into() }
-            }
+            SessionError::Other(_)
+            | SessionError::CannotWake
+            | SessionError::Busy
+            | SessionError::ConnectionLost
+            | SessionError::PasscodeNotEntered => Self::Other { detail: "registration failed".into() },
         }
     }
 }
 
-/// Pairs with the PS5 `console_id` names (a `PsnLinkedConsole` id) through the signed-in PSN
+/// Pairs with the console `console_id` names (a `PsnLinkedConsole` id, the main PS4 included)
+/// through the signed-in PSN
 /// account, without a PIN: a PSN session and a hole punch, then the same registration a PIN
 /// pairing does, keyed by the session instead of the PIN. The keys are saved as PIN pairing
 /// saves them (`<keys_dir>/<mac>.regist`), so play on the home network reads them unchanged.
@@ -196,14 +202,21 @@ impl From<SessionError> for PsnPairingError {
 pub fn pair_console_psn(console_id: String, keys_dir: String) -> Result<PairedConsole, PsnPairingError> {
     let _running = one_at_a_time()?;
     let consoles = crate::remote::account().consoles().map_err(|e| failure(&e, Stage::Account))?;
-    let console = rp_psn::playable(&consoles, rp_psn::ConsoleRef::Duid(&console_id)).map_err(|e| match e {
-        rp_psn::NotPlayable::NotLinked => PsnPairingError::NotLinked,
-        rp_psn::NotPlayable::RemotePlayOff(_) => PsnPairingError::RemotePlayOff,
-    })?;
+    // The account's main PS4 (`psn_consoles` last entry) is not in PSN's list to pick from.
+    let console = if console_id == crate::remote::MAIN_PS4_ID {
+        rp_psn::PsnConsole::main_ps4()
+    } else {
+        rp_psn::playable(&consoles, rp_psn::ConsoleRef::Duid(&console_id))
+            .map_err(|e| match e {
+                rp_psn::NotPlayable::NotLinked => PsnPairingError::NotLinked,
+                rp_psn::NotPlayable::RemotePlayOff(_) => PsnPairingError::RemotePlayOff,
+            })?
+            .clone()
+    };
     // Never set: the app keeps its setup sheet open until this returns.
     let stop = AtomicBool::new(false);
     register_and_save(Path::new(&keys_dir), &console.name, || {
-        let link = crate::remote::link_to(console, &stop, &|| {}, &|_| {})
+        let link = crate::remote::link_to(&console, &stop, &|| {}, &|_| {})
             .map_err(|e| e.map_or_else(|| PsnPairingError::Other { detail: "stopped".into() }, Into::into))?;
         Ok(rp_core::register_remote(link, &stop)?)
     })
