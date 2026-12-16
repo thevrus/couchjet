@@ -31,3 +31,4 @@ Note: main checkout has uncommitted edits in apps/apple (Controllers, Library, Q
 | W4 Rust cleanup (deferred items) | couchjet-w4 untangle/w4 | reason/opus medium | DONE, merged (steps 3-5 finished in resumed session) |
 | gates after W2c | - | bg shell b6tcn2mqg | HARNESS_GATES: PASS (test,lint,typecheck,build,swifttest) |
 | gates after W4 merge | - | foreground | HARNESS_GATES: PASS (test,lint,typecheck,build,swifttest) |
+| Wave 3 (rp-ffi + apps + PS4 internet) | couchjet-untangle direct | this session | DONE, gates PASS; gradle compile+unit tests pass |
