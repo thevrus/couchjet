@@ -379,21 +379,15 @@ private final class EventRelay: EngineEvents, Sendable {
                 rtt_ms=\(s.rttMs, privacy: .public) mbps=\(s.mbps, privacy: .public) loss_pct=\(s.lossPct, privacy: .public) \
                 framegen_behind=\(s.framegenBehind, privacy: .public)
                 """)
-            continuation.yield(.stats(StreamStats(
-                rttMs: Double(s.rttMs), fps: Int(s.fpsPresented.rounded()), mbps: Double(s.mbps),
-                fpsNet: Int(s.fpsNet.rounded()), fpsGenerated: Int(s.fpsGenerated.rounded()), lossPct: Double(s.lossPct), framesDropped: s.framesDropped,
-                framesLostNetwork: s.framesLostNetwork, framesLate: s.framesLate, framesDroppedDisplay: s.framesDroppedDisplay,
-                receiveMs: Double(s.assemblyMs), decodeMs: Double(s.decodeMs), displayMs: Double(s.glassMs),
-                framegenBehind: s.framegenBehind)))
-        case let .netCheck(engine):
-            let check = Self.netCheck(engine)
+            continuation.yield(.stats(s))
+        case let .netCheck(check):
             streamLog.info("net check: \(check.advice, privacy: .public)")
             continuation.yield(.netCheck(check))
         case let .diagnostics(lines):
             for line in lines { streamLog.info("\(line, privacy: .public)") }
         case let .rumble(low, high): continuation.yield(.rumble(low: low, high: high))
         case let .triggers(left, right):
-            continuation.yield(.triggers(left: Self.effect(left), right: Self.effect(right)))
+            continuation.yield(.triggers(left: left, right: right))
         case let .ended(failure):
             if let failure {
                 continuation.finish(throwing: Self.error(failure, console, overInternet: overInternet))
@@ -439,36 +433,6 @@ private final class EventRelay: EngineEvents, Sendable {
                 log.end(how, for: id)
                 log.note("ended: \(how)", for: id)
             }
-        }
-    }
-
-    static func netCheck(_ engine: EngineNetCheck) -> NetCheck {
-        let grade: NetCheck.Grade = switch engine.grade {
-        case .great: .great
-        case .ok: .ok
-        case .poor: .poor
-        }
-        let fix: NetCheck.Fix = switch engine.fix {
-        case .none: .nothing
-        case .wifiBusy: .wifiBusy
-        case .droppingData: .droppingData
-        case .uneven: .uneven
-        case .slowOnWifi: .slowOnWifi
-        case .slowNetwork: .slowNetwork
-        case .useCable: .useCable
-        case .turnOffVpn: .turnOffVpn
-        }
-        return NetCheck(grade: grade, fix: fix, advice: engine.advice)
-    }
-
-    static func effect(_ t: EngineTrigger) -> TriggerEffect {
-        switch t {
-        case .off: .off
-        case let .feedback(start, strength): .feedback(start: start, strength: strength)
-        case let .feedbackZones(strengths): .feedbackZones(strengths)
-        case let .weapon(start, end, strength): .weapon(start: start, end: end, strength: strength)
-        case let .vibration(start, amplitude, frequency): .vibration(start: start, amplitude: amplitude, frequency: frequency)
-        case let .vibrationZones(amplitudes, frequency): .vibrationZones(amplitudes: amplitudes, frequency: frequency)
         }
     }
 

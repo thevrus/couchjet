@@ -399,12 +399,12 @@ private struct ConnectionSection: View {
     }
 
     /// What the engine measured on this console's latest stream; it outranks the quick check.
-    private var verdict: NetCheck? {
+    private var verdict: EngineNetCheck? {
         console.state == .unreachable || !console.isPaired ? nil : library.verdicts[console.id]
     }
 }
 
-private extension NetCheck {
+private extension EngineNetCheck {
     /// The quick check's scale, so the page shows one set of words and bars.
     var quality: LinkInfo.Quality {
         switch grade {
@@ -416,7 +416,7 @@ private extension NetCheck {
 
     /// The engine's one fix, when it has one; a great or plainly good verdict has nothing to fix.
     var fixAdvice: String? {
-        fix == .nothing ? nil : advice
+        fix == .none ? nil : advice
     }
 }
 

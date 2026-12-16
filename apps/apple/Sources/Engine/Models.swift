@@ -267,30 +267,22 @@ struct InternetConsole: Hashable, Sendable {
     var remotePlay: Bool
 }
 
-struct StreamStats: Sendable, Equatable {
-    var rttMs: Double = 0
-    var fps: Int = 0
-    var mbps: Double = 0
-    /// Frames arriving from the console, per second; `fps` is what reaches the screen.
-    var fpsNet: Int = 0
-    /// Of `fps`, the frames made between real ones (smoother motion); 0 when it is off.
-    var fpsGenerated: Int = 0
-    var lossPct: Double = 0
-    /// Since the stream started: the sum of the three causes below.
-    var framesDropped: UInt64 = 0
-    /// Of `framesDropped`: never fully arrived, or held back because they predict from one that didn't.
-    var framesLostNetwork: UInt64 = 0
-    /// Of `framesDropped`: replaced by a newer frame before the display took them (frames arrived bunched).
-    var framesLate: UInt64 = 0
-    /// Of `framesDropped`: dropped on this device (buffers, decoder, display pacing).
-    var framesDroppedDisplay: UInt64 = 0
-    /// Per-frame averages: collecting a frame's packets, decoding it, decoded to on screen.
-    var receiveMs: Double = 0
-    var decodeMs: Double = 0
-    var displayMs: Double = 0
-    /// Smoother motion is paused: this computer makes the extra frames too slowly. The engine
-    /// turns it back on after about ten seconds of keeping up.
-    var framegenBehind = false
+extension EngineStats {
+    /// Frames reaching the screen per second, rounded as the HUD shows it.
+    var fps: Int { Int(fpsPresented.rounded()) }
+    /// Frames arriving from the console per second, rounded.
+    var fpsNetRounded: Int { Int(fpsNet.rounded()) }
+    /// Of `fps`, the frames made between real ones (smoother motion), rounded.
+    var fpsGeneratedRounded: Int { Int(fpsGenerated.rounded()) }
+    /// Collecting a frame's packets, in ms (the engine's `assemblyMs`).
+    var receiveMs: Double { Double(assemblyMs) }
+    /// Decoded to on screen, in ms (the engine's `glassMs`).
+    var displayMs: Double { Double(glassMs) }
+
+    /// No stream yet: every counter and rate at zero.
+    static let zero = EngineStats(
+        rttMs: 0, fpsNet: 0, fpsPresented: 0, fpsGenerated: 0, mbps: 0, lossPct: 0,
+        framesDropped: 0, assemblyMs: 0, decodeMs: 0, glassMs: 0, framegenBehind: false)
 }
 
 /// What the console actually sends, which may be less than what was asked for.
@@ -303,46 +295,6 @@ struct VideoFormat: Sendable, Equatable {
 
     var summary: String {
         "\(width) × \(height) · \(hevc ? "H.265" : "H.264")" + (hdr ? " · HDR" : "")
-    }
-}
-
-/// The engine's connection verdict, measured once per stream start.
-struct NetCheck: Sendable, Equatable {
-    enum Grade: Sendable { case great, ok, poor }
-    /// The one change that would help most; `nothing` for a great or plainly good link.
-    enum Fix: Sendable { case nothing, wifiBusy, droppingData, uneven, slowOnWifi, slowNetwork, useCable, turnOffVpn }
-    var grade: Grade
-    var fix: Fix
-    /// One plain sentence from the engine, shown as is ("Great: wired, 2 ms").
-    var advice: String
-
-    /// The verdict as the engine reports it, for `SessionSummary.measured` (which reads only
-    /// the grade, the fix and the advice).
-    var engineNetCheck: EngineNetCheck {
-        let grade: EngineGrade = switch grade { case .great: .great; case .ok: .ok; case .poor: .poor }
-        let fix: EngineFix = switch fix {
-        case .nothing: .none
-        case .wifiBusy: .wifiBusy
-        case .droppingData: .droppingData
-        case .uneven: .uneven
-        case .slowOnWifi: .slowOnWifi
-        case .slowNetwork: .slowNetwork
-        case .useCable: .useCable
-        case .turnOffVpn: .turnOffVpn
-        }
-        return EngineNetCheck(grade: grade, fix: fix, advice: advice, rttMs: nil, mtu: 0, lossPct: 0, jitterMs: 0)
-    }
-}
-
-extension StreamStats {
-    /// The stats as the engine reports them, for `SessionSummary.addStats`.
-    var engineStats: EngineStats {
-        EngineStats(
-            rttMs: Float(rttMs), fpsNet: Float(fpsNet), fpsPresented: Float(fps), fpsGenerated: Float(fpsGenerated),
-            mbps: Float(mbps), lossPct: Float(lossPct), framesDropped: framesDropped,
-            assemblyMs: Float(receiveMs), decodeMs: Float(decodeMs), glassMs: Float(displayMs),
-            framegenBehind: framegenBehind, framesLostNetwork: framesLostNetwork,
-            framesLate: framesLate, framesDroppedDisplay: framesDroppedDisplay, upscale: nil)
     }
 }
 
@@ -408,17 +360,6 @@ struct StreamOptions: Sendable, Equatable {
     }
 }
 
-/// DualSense adaptive-trigger effect sent by the game. Positions and strengths are 0...1.
-enum TriggerEffect: Sendable, Equatable {
-    case off
-    case feedback(start: Float, strength: Float)
-    case weapon(start: Float, end: Float, strength: Float)
-    case vibration(start: Float, amplitude: Float, frequency: Float)
-    /// One resistance per trigger position (10), for effects that aren't a single run.
-    case feedbackZones([Float])
-    /// One amplitude per trigger position (10).
-    case vibrationZones(amplitudes: [Float], frequency: Float)
-}
 
 /// How a game reaches the console, said in the game's bar and its details.
 enum PlayRoute: Equatable, Sendable {
@@ -459,12 +400,12 @@ enum SessionEvent: Sendable {
     /// The console asks for its 4-digit login passcode before it starts; answer with
     /// `submitPasscode`. `wrong`: the last one was refused. Again on every wrong passcode.
     case passcodeNeeded(wrong: Bool)
-    case stats(StreamStats)
+    case stats(EngineStats)
     /// About 6 s after the picture starts; the engine measures once per stream.
-    case netCheck(NetCheck)
+    case netCheck(EngineNetCheck)
     /// Controller rumble from the game, 0...1 per motor.
     case rumble(low: Float, high: Float)
-    case triggers(left: TriggerEffect, right: TriggerEffect)
+    case triggers(left: EngineTrigger, right: EngineTrigger)
 }
 
 enum EngineError: LocalizedError, Equatable {

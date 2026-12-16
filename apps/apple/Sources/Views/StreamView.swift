@@ -279,7 +279,7 @@ struct StreamView: View {
             if quickMenuOpen, let console {
                 QuickMenu(consoleName: console.name, playingSince: playingSince,
                           stats: session.stats, picture: session.format?.summary,
-                          status: [connectionStatus(session.netCheck, rttMs: session.stats.rttMs), session.route?.title]
+                          status: [connectionStatus(check: session.netCheck, rttMs: session.stats.rttMs), session.route?.title]
                               .compactMap { $0 }.joined(separator: " · "),
                           pad: controllers.primary, micMuted: hasMic ? session.micMuted : nil,
                           soundMuted: soundMuted, quality: runningQuality,
@@ -379,11 +379,8 @@ struct StreamView: View {
         // bring the bar up: the bar over the game costs the picture a frame.
         .onChange(of: session.netCheck) { _, check in
             guard let check, session.phase == .streaming else { return }
-            if check.fix == .turnOffVpn || check.grade == .poor {
+            if let text = netNotice(check: check, runningLight: runningQuality == .light) {
                 let symbol = check.fix == .turnOffVpn ? "network.badge.shield.half.filled" : "wifi.exclamationmark"
-                // Fewer pixels help with lost data and jitter, not with a slow answer.
-                let suggestLight = [.wifiBusy, .droppingData, .uneven].contains(check.fix) && runningQuality != .light
-                let text = check.advice + (suggestLight ? " Or set Picture to \(StreamQuality.light.title)." : "")
                 let notice = Toast(symbol: symbol, text: text)
                 // The quick menu shows the advice too, but it may be closed before it's read:
                 // the notice waits and comes up when the menu closes.
@@ -1526,9 +1523,9 @@ struct WindowReader: PlatformViewWrapper {
 }
 
 private struct HUD: View {
-    let stats: StreamStats
+    let stats: EngineStats
     /// The engine's verdict; until it lands the label grades the round trip alone.
-    let netCheck: NetCheck?
+    let netCheck: EngineNetCheck?
     /// Home network or internet: the status icon says which, the details say it in words.
     let route: PlayRoute?
     let consoleName: String
@@ -1564,7 +1561,7 @@ private struct HUD: View {
 
     private var statusText: String {
         if turningOff { return "Turning off…" }
-        return notice ?? connectionStatus(netCheck, rttMs: stats.rttMs)
+        return notice ?? connectionStatus(check: netCheck, rttMs: stats.rttMs)
     }
 
     private var statusIcon: String {
@@ -1722,18 +1719,13 @@ enum BatteryGlyph {
     }
 }
 
-/// The verdict's advice; a great verdict gives way to the live grade once the round trip slips.
-private func connectionStatus(_ check: NetCheck?, rttMs: Double) -> String {
-    let live = LinkInfo.Quality(rttMs: rttMs)
-    if let check, check.grade != .great || check.fix == .turnOffVpn || live == .excellent { return check.advice }
-    return live.label
-}
+
 
 /// Everything about the stream in one glance, opened from the status in the bar.
 /// Plain labels on the left, values on the right, like a Mac's Get Info panel.
 private struct StreamDetails: View {
-    let stats: StreamStats
-    let netCheck: NetCheck?
+    let stats: EngineStats
+    let netCheck: EngineNetCheck?
     let route: PlayRoute?
     let picture: String
     let quality: StreamQuality
@@ -1766,14 +1758,14 @@ private struct StreamDetails: View {
                 LabeledContent("Delay") {
                     if measured {
                         let delay = Text("\(stats.rttMs.formatted(.number.precision(.fractionLength(0)))) ms").monospacedDigit()
-                        let grade = Text(LinkInfo.Quality(rttMs: stats.rttMs).label).foregroundStyle(.tertiary)
+                        let grade = Text(LinkInfo.Quality(rttMs: Double(stats.rttMs)).label).foregroundStyle(.tertiary)
                         Text("\(delay)  \(grade)")
                     } else {
                         Text("–")
                     }
                 }
                 LabeledContent("Frame rate", value: !measured ? "–"
-                    : stats.fpsGenerated > 0 ? "\(stats.fps) fps · \(stats.fpsGenerated) made smoother"
+                    : stats.fpsGeneratedRounded > 0 ? "\(stats.fps) fps · \(stats.fpsGeneratedRounded) made smoother"
                     : "\(stats.fps) fps")
                 LabeledContent("Data", value: measured ? "\(stats.mbps.formatted(.number.precision(.fractionLength(1)))) Mbps" : "–")
             } footer: {

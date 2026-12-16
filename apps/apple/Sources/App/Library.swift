@@ -49,8 +49,8 @@ final class Library {
     /// The engine's verdict from each console's latest session in this run of the app: measured
     /// on the real stream, so the console's page prefers it to the quick check. Not kept between
     /// launches, where a different network would make it wrong.
-    private(set) var verdicts: [Console.ID: NetCheck] = [:]
-    func remember(_ check: NetCheck, for id: Console.ID) { verdicts[id] = check }
+    private(set) var verdicts: [Console.ID: EngineNetCheck] = [:]
+    func remember(_ check: EngineNetCheck, for id: Console.ID) { verdicts[id] = check }
     /// Each console's last game in this run of the app, summed up for its page.
     private(set) var lastGames: [Console.ID: SessionSummary] = [:]
     func remember(_ game: SessionSummary, for id: Console.ID) { lastGames[id] = game }
@@ -618,8 +618,8 @@ final class StreamSession {
     static let frameSaveInterval: Duration = .seconds(60)
 
     private(set) var phase: Phase = .connecting
-    private(set) var stats = StreamStats()
-    private(set) var netCheck: NetCheck?
+    private(set) var stats: EngineStats = .zero
+    private(set) var netCheck: EngineNetCheck?
     /// This game so far, added up from the stats; saved to the library when it ends.
     private(set) var summary = SessionSummary()
     /// A Picture change is restarting the stream: its reconnect is no dropped link.
@@ -653,7 +653,7 @@ final class StreamSession {
     func run(_ console: Console, options: StreamOptions, library: Library) async {
         phase = console.state == .resting ? .waking : .connecting
         micMuted = false
-        stats = StreamStats()
+        stats = .zero
         netCheck = nil
         summary = SessionSummary()
         changingPicture = false
@@ -809,10 +809,10 @@ final class StreamSession {
                     passcode = .asking(wrong: wrong)
                 case .stats(let s):
                     stats = s
-                    if phase == .streaming { summary.addStats(stats: s.engineStats) }
+                    if phase == .streaming { summary.addStats(stats: s) }
                 case .netCheck(let c):
                     netCheck = c
-                    summary.measured(check: c.engineNetCheck)
+                    summary.measured(check: c)
                     library.remember(c, for: console.id)
                 case .format(let f): format = f
                 case .rumble, .triggers: onFeedback?(event)

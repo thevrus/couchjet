@@ -109,7 +109,7 @@ final class Controllers {
     @ObservationIgnored private var rumbleRetryAt = ContinuousClock.now
     @ObservationIgnored private var rumbleFailures = 0
     /// The game's current trigger effects, re-applied when the app becomes active again.
-    private var lastTriggers: (TriggerEffect, TriggerEffect)?
+    private var lastTriggers: (EngineTrigger, EngineTrigger)?
 
     init() {
         for name in [Notification.Name.GCControllerDidConnect, .GCControllerDidDisconnect] {
@@ -715,7 +715,7 @@ final class Controllers {
         }
     }
 
-    private static func set(_ trigger: GCDualSenseAdaptiveTrigger, _ effect: TriggerEffect) {
+    private static func set(_ trigger: GCDualSenseAdaptiveTrigger, _ effect: EngineTrigger) {
         switch effect {
         case .off:
             trigger.setModeOff()

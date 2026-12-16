@@ -190,10 +190,10 @@ struct MockEngine: RemotePlayEngine {
                         // COUCHJET_MOCK_NET=poor shows the bad-network verdict, =vpn the VPN one.
                         if !checked, ContinuousClock.now - started > .seconds(6) {
                             checked = true
-                            let check: NetCheck = switch ProcessInfo.processInfo.environment["COUCHJET_MOCK_NET"] {
-                            case "poor": NetCheck(grade: .poor, fix: .wifiBusy, advice: "Wi-Fi is busy: move closer to the router or use 5 GHz.")
-                            case "vpn": NetCheck(grade: .great, fix: .turnOffVpn, advice: "A VPN is carrying the stream: turn it off for less lag.")
-                            default: NetCheck(grade: .great, fix: .nothing, advice: "Great: wired, \(Int(base.rounded())) ms")
+                            let check: EngineNetCheck = switch ProcessInfo.processInfo.environment["COUCHJET_MOCK_NET"] {
+                            case "poor": EngineNetCheck(grade: .poor, fix: .wifiBusy, advice: "Wi-Fi is busy: move closer to the router or use 5 GHz.", rttMs: nil, mtu: 0, lossPct: 0, jitterMs: 0)
+                            case "vpn": EngineNetCheck(grade: .great, fix: .turnOffVpn, advice: "A VPN is carrying the stream: turn it off for less lag.", rttMs: nil, mtu: 0, lossPct: 0, jitterMs: 0)
+                            default: EngineNetCheck(grade: .great, fix: .none, advice: "Great: wired, \(Int(base.rounded())) ms", rttMs: nil, mtu: 0, lossPct: 0, jitterMs: 0)
                             }
                             continuation.yield(.netCheck(check))
                         }
@@ -214,13 +214,13 @@ struct MockEngine: RemotePlayEngine {
                                 width: options.resolution * 16 / 9, height: options.resolution, hevc: true, hdr: options.hdr)))
                             continuation.yield(.streaming)
                         }
-                        continuation.yield(.stats(StreamStats(
-                            rttMs: base + Double.random(in: -0.6...0.9),
-                            fps: Int.random(in: 0..<10) == 0 ? 59 : 60,
-                            mbps: Double.random(in: 24...31),
-                            fpsNet: 60, lossPct: 0, framesDropped: 3, framesLostNetwork: 1, framesLate: 1, framesDroppedDisplay: 1,
-                            receiveMs: Double.random(in: 1.6...2.4), decodeMs: Double.random(in: 2.8...3.6),
-                            displayMs: Double.random(in: 6.5...9))))
+                        continuation.yield(.stats(EngineStats(
+                            rttMs: Float(base + Double.random(in: -0.6...0.9)),
+                            fpsNet: 60, fpsPresented: Int.random(in: 0..<10) == 0 ? 59 : 60, fpsGenerated: 0,
+                            mbps: Float(Double.random(in: 24...31)), lossPct: 0, framesDropped: 3,
+                            assemblyMs: Float(Double.random(in: 1.6...2.4)), decodeMs: Float(Double.random(in: 2.8...3.6)),
+                            glassMs: Float(Double.random(in: 6.5...9)), framegenBehind: false,
+                            framesLostNetwork: 1, framesLate: 1, framesDroppedDisplay: 1)))
                         try await Task.sleep(for: .milliseconds(500))
                     }
                 } catch is CancellationError {

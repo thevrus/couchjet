@@ -77,8 +77,8 @@ private func until(_ condition: @MainActor () -> Bool) async {
     }
 }
 
-private let good = NetCheck(grade: .great, fix: .nothing, advice: "Great: wired, 2 ms")
-private let busy = NetCheck(grade: .poor, fix: .wifiBusy, advice: "Wi-Fi is busy: move closer to the router or use 5 GHz.")
+private let good = EngineNetCheck(grade: .great, fix: .none, advice: "Great: wired, 2 ms", rttMs: nil, mtu: 0, lossPct: 0, jitterMs: 0)
+private let busy = EngineNetCheck(grade: .poor, fix: .wifiBusy, advice: "Wi-Fi is busy: move closer to the router or use 5 GHz.", rttMs: nil, mtu: 0, lossPct: 0, jitterMs: 0)
 
 @MainActor
 struct StreamSessionTests {
@@ -113,22 +113,22 @@ struct StreamSessionTests {
     /// Stats count only while the picture is up; the game lands on the console's page when it ends.
     @Test func theGameIsSummedWhileStreamingAndKeptForTheConsolePage() async {
         let h = await Harness()
-        let second = StreamStats(rttMs: 20, fps: 60)
+        let second = EngineStats(rttMs: 20, fpsNet: 0, fpsPresented: 60, fpsGenerated: 0, mbps: 0, lossPct: 0, framesDropped: 0, assemblyMs: 0, decodeMs: 0, glassMs: 0, framegenBehind: false)
         await h.send(.connecting)
         await h.send(.stats(second))
         await h.send(.streaming)
         await h.send(.netCheck(busy))
-        for _ in 0..<SessionSummary.minimumSeconds { await h.send(.stats(second)) }
+        for _ in 0..<10 { await h.send(.stats(second)) }
         await h.send(.reconnecting)
         await h.send(.stats(second))
-        #expect(h.session.summary.reconnects == 1)
+        #expect(h.session.summary.line().contains("1 reconnect"))
         #expect(h.library.lastGames[h.console.id] == nil)
 
         h.engine.end()
         await until { h.session.phase == .ended }
         let game = h.library.lastGames[h.console.id]
-        #expect(game?.line == "10 s · 20 ms average delay · no frames dropped · 1 reconnect")
-        #expect(game?.cause == busy.advice)
+        #expect(game?.line() == "10 s · 20 ms average delay · no frames dropped · 1 reconnect")
+        #expect(game?.cause() == busy.advice)
     }
 
     /// A Picture change reports as reconnecting: the summary must not count it as a dropped link.
@@ -139,9 +139,9 @@ struct StreamSessionTests {
         #expect(await h.session.changePicture(StreamOptions(resolution: 720), console: h.console.id, library: h.library))
         await h.send(.reconnecting)
         await h.send(.streaming)
-        #expect(h.session.summary.reconnects == 0)
+        #expect(!h.session.summary.line().contains(" reconnect"))
         await h.send(.reconnecting)
-        #expect(h.session.summary.reconnects == 1)
+        #expect(h.session.summary.line().contains("1 reconnect"))
         h.engine.end()
     }
 

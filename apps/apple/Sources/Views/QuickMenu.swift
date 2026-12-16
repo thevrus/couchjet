@@ -6,7 +6,7 @@ import SwiftUI
 struct QuickMenu: View {
     let consoleName: String
     let playingSince: Date?
-    let stats: StreamStats
+    let stats: EngineStats
     /// "1920 × 1080 · H.265 · HDR"; nil until the console has said.
     let picture: String?
     /// The connection in plain words, as the stream bar says it.
@@ -257,7 +257,7 @@ private struct StreamReadout: View {
 
     let consoleName: String
     let playingSince: Date?
-    let stats: StreamStats
+    let stats: EngineStats
     let picture: String?
     let status: String
     /// The status line is reporting something that went wrong.
@@ -290,8 +290,8 @@ private struct StreamReadout: View {
             HStack(alignment: .top, spacing: 8) {
                 headline("Frame rate", "\(stats.fps)", "fps")
                 // The engine reports an unknown round trip as 0.
-                headline("Delay", stats.rttMs > 0 ? number(stats.rttMs, 0) : "–", "ms")
-                headline("Data", number(stats.mbps, 1), "Mbps")
+                headline("Delay", stats.rttMs > 0 ? number(Double(stats.rttMs), 0) : "–", "ms")
+                headline("Data", number(Double(stats.mbps), 1), "Mbps")
             }
             .padding(.horizontal, Self.inset)
             .padding(.vertical, 16)
@@ -347,7 +347,7 @@ private struct StreamReadout: View {
         // One hue in three strengths: the order says which is which, left to right.
         let stages: [(name: String, ms: Double, ink: Color)] = [
             ("Receive", stats.receiveMs, .white),
-            ("Prepare", stats.decodeMs, .white.opacity(contrast == .increased ? 0.85 : 0.6)),
+            ("Prepare", Double(stats.decodeMs), .white.opacity(contrast == .increased ? 0.85 : 0.6)),
             ("Display", stats.displayMs, .white.opacity(contrast == .increased ? 0.6 : 0.32)),
         ]
         let total = stages.reduce(0) { $0 + $1.ms }
@@ -388,11 +388,11 @@ private struct StreamReadout: View {
     private var table: some View {
         VStack(spacing: 9) {
             row("Picture", picture ?? "–")
-            row("Sent by console", measured ? "\(stats.fpsNet) fps" : "–")
-            if measured, stats.fpsGenerated > 0 {
-                row("Made smoother", "\(stats.fpsGenerated) fps")
+            row("Sent by console", measured ? "\(stats.fpsNetRounded) fps" : "–")
+            if measured, stats.fpsGeneratedRounded > 0 {
+                row("Made smoother", "\(stats.fpsGeneratedRounded) fps")
             }
-            row("Data lost", measured ? "\(number(stats.lossPct, 1))%" : "–")
+            row("Data lost", measured ? "\(number(Double(stats.lossPct), 1))%" : "–")
             row("Frames not shown", measured ? stats.framesDropped.formatted() : "–")
             row("Lost on network", measured ? stats.framesLostNetwork.formatted() : "–")
             row("Arrived late", measured ? stats.framesLate.formatted() : "–")
