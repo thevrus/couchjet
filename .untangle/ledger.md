@@ -28,5 +28,6 @@ Note: main checkout has uncommitted edits in apps/apple (Controllers, Library, Q
 | W2b rp-core R5/R6/R7 (+carried) | couchjet-w2b untangle/w2b | reason/opus medium | DONE, merged |
 | gates on refactor/untangle after W2a | - | bg shell bj96i7tgz | HARNESS_GATES: PASS (test,lint,typecheck,build,swifttest) |
 | W2c rp-core R9/R10/R11 + carried | couchjet-w2c untangle/w2c | reason/opus medium | DONE, merged |
-| W4 Rust cleanup (deferred items) | couchjet-w4 untangle/w4 | reason/opus medium | sent (agent a5b8f61a453dc5b87) |
+| W4 Rust cleanup (deferred items) | couchjet-w4 untangle/w4 | reason/opus medium | DONE, merged (steps 3-5 finished in resumed session) |
 | gates after W2c | - | bg shell b6tcn2mqg | HARNESS_GATES: PASS (test,lint,typecheck,build,swifttest) |
+| gates after W4 merge | - | foreground | HARNESS_GATES: PASS (test,lint,typecheck,build,swifttest) |

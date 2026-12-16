@@ -84,3 +84,8 @@ Each root fix below solves the per-area fixes nested beneath it.
   New dep: unicode-normalization in rp-core (CI checks advisories only).
   Carried to W3: export config_dir, same_console_name, internet_only_id/manual_id, subnets/path_to, target_text; apps drop sameName/~/.config/rp/localSubnets/VPN.swift. rp-psn playable name match ASCII-only (needs matcher lower). Tests wave: side-file-on-failure branch lost its test.
   Ownership: rp-sys owner undecided (AGENTS.md crate list).
+- W4 merged (deferred Rust cleanup, finished after the rate-limit cut-off: step 3 verified and committed as found, steps 4-5 done in the resumed session).
+  Step 3: same_console_name moves rp-core -> rp-proto::discovery (unicode-normalization dep follows); rp-psn playable uses it (name match no longer ASCII-only). rp-core's re-export removed.
+  Step 4: every hand-rolled poison-tolerant lock now calls rp_sys::lock (rp-cli x6, rp-ffi x3 + new rp-sys dep, rp-media latency/android-framegen/windows-mailbox; latency's and mailbox's own lock() methods deleted). Condvar waits keep their own handling; rp-proto takion lock_local stays so the sans-IO crate gains no platform dependency.
+  Step 5: rp-proto files grouped console/ control/ media/ keys/ pad/ via #[path] in lib.rs — module tree and all rp_proto::<module> paths unchanged (folder modules were tried first and rejected: they renamed every path, broke deslop allow matches, and tripped shallow-module/module-cycle). wide-directory allow entry removed; takion long-file entry repointed to media/takion.rs; session doc link fixed to crate::rpcrypt::RpCrypt::init_auth (broken since W4 step 2).
+  Merged tree: HARNESS_GATES: PASS (test,lint,typecheck,build,swifttest); deslop ok.
