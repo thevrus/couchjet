@@ -54,7 +54,7 @@
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -83,6 +83,7 @@ use objc2_video_toolbox::{
 };
 
 use crate::annexb::{self, ParamSets};
+use crate::counters::SinkCounters;
 use crate::{Codec, Error, LastFrame, PixelFormat, Result, SinkStats, VideoFormat, VideoSink};
 
 mod framegen;
@@ -543,7 +544,7 @@ impl VideoSink for VtMetalSink {
         if !matches!(result, Ok(false) | Err(Error::NotConfigured)) {
             let counters = &self.shared.counters;
             let took = entered.elapsed().as_micros() as u64;
-            Counters::record(&counters.last_submit_us, &counters.submit_us_sum, took);
+            SinkCounters::record(&counters.last_submit_us, &counters.submit_us_sum, took);
             counters.max_submit_us.fetch_max(took, Relaxed);
         }
         result.map(|_| ())
@@ -554,13 +555,21 @@ impl VideoSink for VtMetalSink {
     }
 
     fn stats(&self) -> SinkStats {
-        let mut stats = self.shared.counters.snapshot(self.shared.us(Instant::now()));
-        if let Some(flight) = &self.shared.flight {
-            let policy = flight.snapshot();
-            stats.layer_probes = policy.probes;
-            stats.layer_recoveries = policy.recoveries;
+        let counters = &self.shared.counters;
+        let now_us = self.shared.us(Instant::now());
+        let (layer_probes, layer_recoveries) = self.shared.flight.as_ref().map_or((0, 0), |f| {
+            let policy = f.snapshot();
+            (policy.probes, policy.recoveries)
+        });
+        let window = &counters.claim_to_shown;
+        SinkStats {
+            claim_shown_p10_us: window.percentile_us(now_us, 10),
+            claim_shown_p50_us: window.percentile_us(now_us, 50),
+            claim_shown_p90_us: window.percentile_us(now_us, 90),
+            layer_probes,
+            layer_recoveries,
+            ..counters.snapshot()
         }
-        stats
     }
 
     fn set_presenting(&mut self, on: bool) {
@@ -590,7 +599,7 @@ impl VideoSink for VtMetalSink {
         if let Some(why) = applied.evicted_reason() {
             // A held generated frame given up on hiding, or a held frame older than the kept
             // one on showing (`Settling`).
-            shared.counters.skips.add(why);
+            shared.counters.skip(why);
         }
         if let Some(mut frame) = applied.show {
             // Shown late on purpose: presented, but kept out of the latency sums.
@@ -753,126 +762,22 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The shared [`SinkCounters`] and the two the Apple sink has besides.
 #[derive(Default)]
 struct Counters {
-    submitted: AtomicU64,
-    decoded: AtomicU64,
-    presented: AtomicU64,
-    dropped_waiting_idr: AtomicU64,
-    dropped_by_decoder: AtomicU64,
-    /// Frames not drawn, by reason; `dropped_no_drawable` is their real-frame sum.
-    skips: crate::skip::SkipCounters,
-    /// [`SinkStats::max_claim_to_shown_us`].
-    max_claim_to_shown_us: AtomicU64,
-    /// The same time per one-second window: [`SinkStats::claim_shown_p50_us`], `p90` and `p10`.
+    sink: SinkCounters,
+    /// The claim-to-shown time per one-second window: [`SinkStats::claim_shown_p50_us`],
+    /// `p90` and `p10`.
     claim_to_shown: crate::latency::LatencyHistogram,
-    dropped_superseded: AtomicU64,
-    /// Decoded frames frame generation forgets when it hands presenting back (a frame or two
-    /// each time). Reported as superseded, but kept apart from `dropped_superseded` because
-    /// the picture-filter governor reads that one: these are the cost of switching, not a
-    /// sign that the GPU is behind.
-    dropped_handover: AtomicU64,
-    /// [`SinkStats::framegen_uncounted`].
-    framegen_uncounted: AtomicU64,
-    /// [`SinkStats::framegen_left_out`].
-    framegen_left_out: AtomicU64,
-    /// [`SinkStats::replaced_held`].
-    replaced_held: AtomicU64,
-    skipped_hidden: AtomicU64,
-    display_ticks: AtomicU64,
-    /// [`SinkStats::frames_generated`].
-    generated: AtomicU64,
-    /// [`SinkStats::framegen_behind`].
-    framegen_behind: AtomicBool,
-    decode_errors: AtomicU64,
     /// Subset of `decode_errors` that was counted by the output callback.
     callback_errors: AtomicU64,
-    sessions: AtomicU64,
-    input_buffers: AtomicU64,
-    last_submit_us: AtomicU64,
-    submit_us_sum: AtomicU64,
-    max_submit_us: AtomicU64,
-    last_decode_us: AtomicU64,
-    decode_us_sum: AtomicU64,
-    last_present_us: AtomicU64,
-    present_us_sum: AtomicU64,
-    last_total_us: AtomicU64,
-    total_us_sum: AtomicU64,
-    on_glass: AtomicU64,
-    glass_unreported: AtomicU64,
-    last_glass_us: AtomicU64,
-    glass_us_sum: AtomicU64,
-    max_drawable_wait_us: AtomicU64,
-    width: AtomicU32,
-    height: AtomicU32,
-    pixel_format: AtomicU32,
 }
 
-impl Counters {
-    /// The counters at `now_us` (µs since the sink's epoch), for the windowed percentiles.
-    fn snapshot(&self, now_us: u64) -> SinkStats {
-        let dropped_waiting_idr = self.dropped_waiting_idr.load(Relaxed);
-        let dropped_by_decoder = self.dropped_by_decoder.load(Relaxed);
-        let skips = self.skips.snapshot();
-        let dropped_no_drawable = skips.real_drops();
-        let dropped_superseded =
-            self.dropped_superseded.load(Relaxed) + self.dropped_handover.load(Relaxed);
-        SinkStats {
-            frames_submitted: self.submitted.load(Relaxed),
-            frames_decoded: self.decoded.load(Relaxed),
-            frames_presented: self.presented.load(Relaxed),
-            frames_dropped: dropped_waiting_idr
-                + dropped_by_decoder
-                + dropped_no_drawable
-                + dropped_superseded,
-            dropped_waiting_idr,
-            dropped_by_decoder,
-            dropped_no_drawable,
-            skips,
-            max_claim_to_shown_us: self.max_claim_to_shown_us.load(Relaxed),
-            claim_shown_p10_us: self.claim_to_shown.percentile_us(now_us, 10),
-            claim_shown_p50_us: self.claim_to_shown.percentile_us(now_us, 50),
-            claim_shown_p90_us: self.claim_to_shown.percentile_us(now_us, 90),
-            dropped_superseded,
-            dropped_handover: self.dropped_handover.load(Relaxed),
-            framegen_uncounted: self.framegen_uncounted.load(Relaxed),
-            framegen_left_out: self.framegen_left_out.load(Relaxed),
-            replaced_held: self.replaced_held.load(Relaxed),
-            skipped_hidden: self.skipped_hidden.load(Relaxed),
-            display_ticks: self.display_ticks.load(Relaxed),
-            frames_generated: self.generated.load(Relaxed),
-            framegen_behind: self.framegen_behind.load(Relaxed),
-            decode_errors: self.decode_errors.load(Relaxed),
-            frame_copies: 0,
-            software_decode_samples: 0,
-            gpu_copies: 0,
-            layer_probes: 0,
-            layer_recoveries: 0,
-            sessions_created: self.sessions.load(Relaxed),
-            input_buffers: self.input_buffers.load(Relaxed),
-            last_submit_us: self.last_submit_us.load(Relaxed),
-            submit_us_sum: self.submit_us_sum.load(Relaxed),
-            max_submit_us: self.max_submit_us.load(Relaxed),
-            last_decode_us: self.last_decode_us.load(Relaxed),
-            decode_us_sum: self.decode_us_sum.load(Relaxed),
-            last_present_us: self.last_present_us.load(Relaxed),
-            present_us_sum: self.present_us_sum.load(Relaxed),
-            last_total_us: self.last_total_us.load(Relaxed),
-            total_us_sum: self.total_us_sum.load(Relaxed),
-            frames_on_glass: self.on_glass.load(Relaxed),
-            frames_glass_unreported: self.glass_unreported.load(Relaxed),
-            last_glass_us: self.last_glass_us.load(Relaxed),
-            glass_us_sum: self.glass_us_sum.load(Relaxed),
-            max_drawable_wait_us: self.max_drawable_wait_us.load(Relaxed),
-            width: self.width.load(Relaxed),
-            height: self.height.load(Relaxed),
-            pixel_format: self.pixel_format.load(Relaxed),
-        }
-    }
+impl std::ops::Deref for Counters {
+    type Target = SinkCounters;
 
-    fn record(last: &AtomicU64, sum: &AtomicU64, value: u64) {
-        last.store(value, Relaxed);
-        sum.fetch_add(value, Relaxed);
+    fn deref(&self) -> &SinkCounters {
+        &self.sink
     }
 }
 
@@ -980,20 +885,20 @@ unsafe fn decoded(
     };
 
     counters.decoded.fetch_add(1, Relaxed);
-    Counters::record(
+    SinkCounters::record(
         &counters.last_decode_us,
         &counters.decode_us_sum,
         (decoded_us & REFCON_TIME_MASK).wrapping_sub(submit_us) & REFCON_TIME_MASK,
     );
     counters
         .width
-        .store(CVPixelBufferGetWidth(image) as u32, Relaxed);
+        .store(CVPixelBufferGetWidth(image) as u64, Relaxed);
     counters
         .height
-        .store(CVPixelBufferGetHeight(image) as u32, Relaxed);
+        .store(CVPixelBufferGetHeight(image) as u64, Relaxed);
     counters
         .pixel_format
-        .store(CVPixelBufferGetPixelFormatType(image), Relaxed);
+        .store(u64::from(CVPixelBufferGetPixelFormatType(image)), Relaxed);
     if irap {
         shared.irap_decoded(idr_generation);
     }
@@ -1037,7 +942,7 @@ unsafe fn decoded(
         }
     };
     match frame {
-        None => Counters::record(
+        None => SinkCounters::record(
             &counters.last_total_us,
             &counters.total_us_sum,
             decoded_us.saturating_sub(arrival_us),

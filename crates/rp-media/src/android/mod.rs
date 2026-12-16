@@ -48,7 +48,8 @@ use ndk::media_error::MediaError;
 use ndk::native_window::{FrameRateCompatibility, NativeWindow};
 
 use crate::annexb::ParamSets;
-use crate::decode::{Counters, Step, annexb_input_au, fourcc, step};
+use crate::counters::SinkCounters;
+use crate::decode::{Step, annexb_input_au, fourcc, step};
 use crate::{Codec, ColorSpace, Error, Result, SinkStats, VideoFormat, VideoSink};
 
 /// How long `submit` waits for a free input buffer before dropping the frame: one frame interval
@@ -126,7 +127,7 @@ const IN_FLIGHT: usize = 32;
 
 struct Shared {
     epoch: Instant,
-    counters: Counters,
+    counters: SinkCounters,
     need_idr: AtomicBool,
     presenting: AtomicBool,
     /// Set by the output thread when the end-of-stream buffer from [`McSink::flush`] came out.
@@ -379,11 +380,11 @@ fn drain(codec: &MediaCodec, stop: &AtomicBool, shared: &Shared, render: bool, s
                 let now = shared.us(Instant::now());
                 let pts = b.info().presentation_time_us().max(0) as u64;
                 log_decoded(pts);
-                Counters::add(&c.decoded);
+                SinkCounters::add(&c.decoded);
                 if software {
-                    Counters::add(&c.software_decode_samples);
+                    SinkCounters::add(&c.software_decode_samples);
                 }
-                Counters::record(&c.last_decode_us, &c.decode_us_sum, now.saturating_sub(pts));
+                SinkCounters::record(&c.last_decode_us, &c.decode_us_sum, now.saturating_sub(pts));
                 dead = false;
                 if !render {
                     // Headless: nothing is superseded, every frame counts as decoded.
@@ -392,7 +393,7 @@ fn drain(codec: &MediaCodec, stop: &AtomicBool, shared: &Shared, render: bool, s
                 }
                 if let Some((older, _)) = pending.replace((b, pts)) {
                     let _ = codec.release_output_buffer(older, false);
-                    Counters::add(&c.dropped_superseded);
+                    SinkCounters::add(&c.dropped_superseded);
                 }
                 timeout = Duration::ZERO; // anything newer already out?
             }
@@ -414,7 +415,7 @@ fn drain(codec: &MediaCodec, stop: &AtomicBool, shared: &Shared, render: bool, s
                 // The codec failed; `submit` sees the next queue fail too and the session starts
                 // over at an IDR. Counted once, then back off instead of spinning on a dead codec.
                 if !dead {
-                    Counters::add(&c.decode_errors);
+                    SinkCounters::add(&c.decode_errors);
                     shared.need_idr.store(true, Relaxed);
                     dead = true;
                 }
@@ -434,7 +435,7 @@ fn show(codec: &MediaCodec, shared: &Shared, buf: OutputBuffer<'_>, pts: u64, re
     let c = &shared.counters;
     let visible = render && shared.presenting.load(Relaxed);
     if render && !visible {
-        Counters::add(&c.skipped_hidden);
+        SinkCounters::add(&c.skipped_hidden);
     }
     let released = if visible {
         // Show at the next vsync: an explicit `now` on the monotonic clock, instead of the
@@ -446,18 +447,18 @@ fn show(codec: &MediaCodec, shared: &Shared, buf: OutputBuffer<'_>, pts: u64, re
         codec.release_output_buffer(buf, false)
     };
     if released.is_err() {
-        Counters::add(&c.decode_errors);
+        SinkCounters::add(&c.decode_errors);
         return;
     }
     let now = shared.us(Instant::now());
     let lag = shared.lag(pts).unwrap_or(0);
     if visible {
-        Counters::add(&c.presented);
-        Counters::record(&c.last_present_us, &c.present_us_sum, now.saturating_sub(pts));
+        SinkCounters::add(&c.presented);
+        SinkCounters::record(&c.last_present_us, &c.present_us_sum, now.saturating_sub(pts));
     }
     if visible || !render {
         // Presented, or decoded for a headless sink: `arrival` → now.
-        Counters::record(&c.last_total_us, &c.total_us_sum, now.saturating_sub(pts) + lag);
+        SinkCounters::record(&c.last_total_us, &c.total_us_sum, now.saturating_sub(pts) + lag);
     }
 }
 
@@ -514,7 +515,7 @@ impl McSink {
             window,
             shared: Arc::new(Shared {
                 epoch: Instant::now(),
-                counters: Counters::default(),
+                counters: SinkCounters::default(),
                 need_idr: AtomicBool::new(false),
                 presenting: AtomicBool::new(true),
                 eos: AtomicBool::new(false),
@@ -671,7 +672,7 @@ impl McSink {
         };
         shared.publish(gl::UpscaleState::default());
         let c = &self.shared.counters;
-        Counters::add(&c.sessions);
+        SinkCounters::add(&c.sessions);
         c.width.store(format.width.into(), Relaxed);
         c.height.store(format.height.into(), Relaxed);
         c.pixel_format.store(fourcc(format.pixel_format()).into(), Relaxed);
@@ -706,8 +707,8 @@ impl McSink {
                     self.stream = Some(new);
                 }
                 Err(e) => {
-                    Counters::add(&c.submitted);
-                    Counters::add(&c.decode_errors);
+                    SinkCounters::add(&c.submitted);
+                    SinkCounters::add(&c.decode_errors);
                     self.need_idr();
                     return Err(e);
                 }
@@ -719,18 +720,18 @@ impl McSink {
         match step(self.waiting_idr, &info) {
             Step::Skip => return Ok(false),
             Step::DropWaitingIdr => {
-                Counters::add(&c.submitted);
-                Counters::add(&c.dropped_waiting_idr);
+                SinkCounters::add(&c.submitted);
+                SinkCounters::add(&c.dropped_waiting_idr);
                 return Ok(true);
             }
-            Step::Decode => Counters::add(&c.submitted),
+            Step::Decode => SinkCounters::add(&c.submitted),
         }
         if self.session.is_none() {
             let format = self.stream.unwrap_or(format);
             match self.open(&format) {
                 Ok(s) => self.session = Some(s),
                 Err(e) => {
-                    Counters::add(&c.decode_errors);
+                    SinkCounters::add(&c.decode_errors);
                     self.need_idr();
                     return Err(e);
                 }
@@ -752,12 +753,12 @@ impl McSink {
             Ok(false) => {
                 // No input buffer free in time: this frame is lost and with it the reference
                 // chain, so wait for the next IDR.
-                Counters::add(&c.dropped_by_decoder);
+                SinkCounters::add(&c.dropped_by_decoder);
                 self.need_idr();
                 Ok(true)
             }
             Err(e) => {
-                Counters::add(&c.decode_errors);
+                SinkCounters::add(&c.decode_errors);
                 // The codec's state is unknown now: a fresh one at the next IDR.
                 self.session = None;
                 self.need_idr();
@@ -822,7 +823,7 @@ impl VideoSink for McSink {
         if !matches!(result, Ok(false) | Err(Error::NotConfigured)) {
             let c = &self.shared.counters;
             let took = entered.elapsed().as_micros() as u64;
-            Counters::record(&c.last_submit_us, &c.submit_us_sum, took);
+            SinkCounters::record(&c.last_submit_us, &c.submit_us_sum, took);
             c.max_submit_us.fetch_max(took, Relaxed);
         }
         result.map(|_| ())

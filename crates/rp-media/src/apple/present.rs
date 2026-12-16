@@ -39,9 +39,10 @@ use objc2_quartz_core::{
 
 use super::ledger::DrawableLedger;
 use super::policy::{Decision, Event, FrameId, Kind, PresentPolicy, Snapshot, Step, Us};
-use super::{Counters, Frame, FrameTimes, Shared, interactive_qos, lock};
+use super::{Frame, FrameTimes, Shared, interactive_qos, lock};
 use crate::skip::Skip;
 use crate::color::YuvToRgb;
+use crate::counters::SinkCounters;
 use crate::{ColorSpace, Error, PixelFormat, Result, VideoFormat};
 
 /// Diagnostic override for the swap-queue depth (`2` or `3`, see [`DrawableLedger::depth`]),
@@ -735,7 +736,7 @@ impl Presenter {
         shared: &Shared,
     ) -> std::result::Result<(), Skip> {
         let counters = &shared.counters;
-        let drops = counters.skips.real_drops() + counters.dropped_superseded.load(Relaxed);
+        let drops = counters.dropped_no_drawable.load(Relaxed) + counters.dropped_superseded.load(Relaxed);
         // (deband, cubic chroma): what the layer asks for, unless the governor is resting them.
         let asked = (
             self.deband_forced || layer_flag(&self.layer, ns_string!("rpDeband")),
@@ -866,12 +867,12 @@ impl Presenter {
         let presented_us = shared.us(Instant::now()) + (wait.max(0.0) * 1e6) as u64;
         counters.presented.fetch_add(1, Relaxed);
         if times.timed {
-            Counters::record(
+            SinkCounters::record(
                 &counters.last_present_us,
                 &counters.present_us_sum,
                 presented_us.saturating_sub(times.decoded_us),
             );
-            Counters::record(
+            SinkCounters::record(
                 &counters.last_total_us,
                 &counters.total_us_sum,
                 presented_us.saturating_sub(times.arrival_us),
@@ -1065,7 +1066,7 @@ impl Flight {
             .max_drawable_wait_us
             .fetch_max(queued.elapsed().as_micros() as u64, Relaxed);
         if let Decision::Skip(why) = step.decision {
-            shared.counters.skips.add(why);
+            shared.counters.skip(why);
         }
         drawable.filter(|_| step.decision == Decision::Draw { id })
     }
@@ -1202,7 +1203,7 @@ fn give_up(shared: &Shared, frame: &Frame, why: Skip) {
         .counters
         .max_drawable_wait_us
         .fetch_max(waited, Relaxed);
-    shared.counters.skips.add(why);
+    shared.counters.skip(why);
 }
 
 /// Draws the frame in `slot`, which holds a drawable claim; the policy gives the claim back if
@@ -1323,7 +1324,7 @@ fn presented_handler(flight: &Arc<Flight>, shared: &Shared) -> PresentedBlock {
                 let decoded_us = flight.decoded_at[slot].load(Relaxed);
                 counters.on_glass.fetch_add(1, Relaxed);
                 if decoded_us != 0 {
-                    Counters::record(
+                    SinkCounters::record(
                         &counters.last_glass_us,
                         &counters.glass_us_sum,
                         shown_us.saturating_sub(decoded_us),
@@ -1604,7 +1605,7 @@ fn on_display_tick(shared: &Shared, update: &CAMetalDisplayLinkUpdate) {
     if let Err(reason) =
         lock(presenter).render(&drawable, &frame.image, frame.times, claimed_us, shared)
     {
-        counters.skips.add(reason);
+        counters.skip(reason);
     }
 }
 

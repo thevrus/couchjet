@@ -24,6 +24,7 @@ use std::time::Instant;
 
 pub mod annexb;
 pub mod color;
+mod counters;
 pub mod dedup;
 pub mod latency;
 pub mod motion;
@@ -234,6 +235,56 @@ pub trait LastFrame: Send + Sync {
     fn jpeg(&self) -> Option<Vec<u8>>;
 }
 
+/// Declares [`SinkStats`] from one table: each field with how a per-interval report treats
+/// it. `sum` fields count up from the sink's start, and [`SinkStats::since`] subtracts them;
+/// `now` fields (last values, running maxima, windowed percentiles, flags and the format)
+/// carry over. A field without a kind does not compile.
+macro_rules! sink_stats {
+    (@since sum, $now:expr, $before:expr) => {
+        Cumulative::since(&$now, &$before)
+    };
+    (@since now, $now:expr, $before:expr) => {
+        $now
+    };
+    ($(#[$outer:meta])* pub struct $name:ident {
+        $($(#[$doc:meta])* $kind:ident $field:ident: $ty:ty,)*
+    }) => {
+        $(#[$outer])*
+        pub struct $name {
+            $($(#[$doc])* pub $field: $ty,)*
+        }
+
+        impl $name {
+            /// Counters and sums accumulated since `earlier` (for per-interval reporting).
+            /// `last_*`, `max_*`, the `claim_shown_p*` percentiles, the flags and the format
+            /// fields keep their current values.
+            pub fn since(&self, earlier: &$name) -> $name {
+                $name {
+                    $($field: sink_stats!(@since $kind, self.$field, earlier.$field),)*
+                }
+            }
+        }
+    };
+}
+
+/// A counter that a per-interval report shows as the difference to an earlier value.
+trait Cumulative {
+    fn since(&self, earlier: &Self) -> Self;
+}
+
+impl Cumulative for u64 {
+    fn since(&self, earlier: &u64) -> u64 {
+        self.saturating_sub(*earlier)
+    }
+}
+
+impl Cumulative for skip::SkipCounts {
+    fn since(&self, earlier: &skip::SkipCounts) -> skip::SkipCounts {
+        skip::SkipCounts::since(self, earlier)
+    }
+}
+
+sink_stats! {
 /// Counters and timings of a sink. Counters are deterministic for a given input (ADR-6);
 /// microsecond fields are wall-clock measurements.
 ///
@@ -242,124 +293,125 @@ pub trait LastFrame: Send + Sync {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SinkStats {
     /// Access units passed to `submit` while configured.
-    pub frames_submitted: u64,
+    sum frames_submitted: u64,
     /// Frames the decoder returned.
-    pub frames_decoded: u64,
+    sum frames_decoded: u64,
     /// Frames handed to the compositor. Always 0 for a headless sink.
-    pub frames_presented: u64,
+    sum frames_presented: u64,
     /// `dropped_waiting_idr + dropped_by_decoder + dropped_no_drawable + dropped_superseded`.
-    pub frames_dropped: u64,
+    sum frames_dropped: u64,
     /// Non-IDR frames dropped while the sink needed an IDR.
-    pub dropped_waiting_idr: u64,
+    sum dropped_waiting_idr: u64,
     /// Frames the decoder skipped without reporting an error.
-    pub dropped_by_decoder: u64,
+    sum dropped_by_decoder: u64,
     /// Decoded frames not shown because no drawable was free in time (or the presenter was busy).
-    /// On Apple this is `skips.real_drops()`: every reason but `GeneratedLate`.
-    pub dropped_no_drawable: u64,
+    /// On Apple this is `skips.real_drops()`.
+    sum dropped_no_drawable: u64,
     /// Decoded frames replaced by a newer one before the display asked for a picture. Expected
     /// whenever the stream outruns the display, or the window is hidden.
-    pub dropped_superseded: u64,
+    sum dropped_superseded: u64,
     /// The part of `dropped_superseded` frame generation forgets when it hands presenting back
     /// (Apple; 0 elsewhere).
-    pub dropped_handover: u64,
+    sum dropped_handover: u64,
     /// Frames on their way through frame generation that were left out and counted nowhere
     /// else: generated frames turned away or not shown while hidden, frames of an earlier
     /// queue, frames in the queue when the sink stopped (Apple; 0 elsewhere). Not part of
     /// `frames_dropped`.
-    pub framegen_uncounted: u64,
+    sum framegen_uncounted: u64,
     /// Repeats of the picture before (a 30 fps game sends each picture twice) that frame
     /// generation left out on purpose, to give their slot to a generated frame (Apple; 0
     /// elsewhere). Decoded and never presented, but no picture is lost: the repeat shows what
     /// the frame before it showed. Not part of `frames_dropped`. Where no generated frame took
     /// the slot (a still picture or a cut, see `pace`), `frames_presented` falls short of
     /// `frames_decoded` by this much.
-    pub framegen_left_out: u64,
+    sum framegen_left_out: u64,
     /// Decoded frames held for a drawable and replaced there by a newer one (Apple; 0
     /// elsewhere). Already part of `frames_dropped`, under `skip_pool_full`, or under
     /// `skip_settling` while the window settles: this is the same loss told apart by path.
-    pub replaced_held: u64,
+    sum replaced_held: u64,
     /// Frames decoded but not drawn while [`VideoSink::set_presenting`] was off. Not part of
     /// `frames_dropped`: nobody could have seen them.
-    pub skipped_hidden: u64,
+    sum skipped_hidden: u64,
     /// Frames the decoder rejected, at submit or in its output callback.
-    pub decode_errors: u64,
+    sum decode_errors: u64,
     /// CPU copies of decoded pixel data. 0 by construction: planes reach the GPU as
     /// IOSurface-backed textures.
-    pub frame_copies: u64,
+    sum frame_copies: u64,
     /// Decoded frames that came back in system memory instead of a GPU texture: the decoder fell
     /// back to software. Counted and not displayed. 0 on Apple.
-    pub software_decode_samples: u64,
+    sum software_decode_samples: u64,
     /// GPU-to-GPU copies of decoded frames (the decoder ignored the bind-flag hint). 0 on Apple.
-    pub gpu_copies: u64,
+    sum gpu_copies: u64,
     /// Decoder sessions created (1 + the number of format changes and recoveries).
-    pub sessions_created: u64,
+    sum sessions_created: u64,
     /// Input buffers allocated for compressed data. Stays small and stops growing once warm:
     /// buffers are recycled, not allocated per frame.
-    pub input_buffers: u64,
+    sum input_buffers: u64,
 
     /// Time the caller spent inside `submit`: last call, sum over `frames_submitted`, and the
     /// longest call.
-    pub last_submit_us: u64,
-    pub submit_us_sum: u64,
-    pub max_submit_us: u64,
+    now last_submit_us: u64,
+    sum submit_us_sum: u64,
+    now max_submit_us: u64,
     /// `submit` entered → decoded, last frame and sum over `frames_decoded`.
-    pub last_decode_us: u64,
-    pub decode_us_sum: u64,
+    now last_decode_us: u64,
+    sum decode_us_sum: u64,
     /// decoded → presented, last frame and sum over `frames_presented`.
-    pub last_present_us: u64,
-    pub present_us_sum: u64,
+    now last_present_us: u64,
+    sum present_us_sum: u64,
     /// `arrival` → presented (headless: `arrival` → decoded), last frame and sum.
-    pub last_total_us: u64,
-    pub total_us_sum: u64,
+    now last_total_us: u64,
+    sum total_us_sum: u64,
     /// decoded → on glass, for the frames the compositor reported a display time for.
-    pub frames_on_glass: u64,
+    sum frames_on_glass: u64,
     /// Presented frames for which the system reported no display time: handed over, but not
     /// confirmed on screen (on macOS this is what a fully covered window produces).
     /// `frames_presented - frames_on_glass - frames_glass_unreported` got no report at all.
-    pub frames_glass_unreported: u64,
-    pub last_glass_us: u64,
-    pub glass_us_sum: u64,
+    sum frames_glass_unreported: u64,
+    now last_glass_us: u64,
+    sum glass_us_sum: u64,
     /// Longest wait for a drawable so far.
-    pub max_drawable_wait_us: u64,
+    now max_drawable_wait_us: u64,
     /// Frames not drawn, by reason (Apple; all 0 elsewhere). See [`skip::Skip`].
-    pub skips: skip::SkipCounts,
+    sum skips: skip::SkipCounts,
     /// Longest time so far from a drawable being claimed for a frame to the compositor
     /// reporting it shown, in microseconds (Apple; 0 elsewhere). A running maximum like
     /// `max_drawable_wait_us`: `since` keeps the current value.
-    pub max_claim_to_shown_us: u64,
+    now max_claim_to_shown_us: u64,
     /// 10th percentile, median and 90th percentile of the same time over the frames shown in
     /// the last whole second on the sink's clock (or in the current second while no whole one
     /// has any), in microseconds, to about 1 ms (Apple; 0 elsewhere). Windowed, not
     /// cumulative: a bad stretch shows in the next report and leaves a second later. The
     /// window is not aligned with the report's own interval. `since` keeps the current values.
-    pub claim_shown_p10_us: u64,
-    pub claim_shown_p50_us: u64,
-    pub claim_shown_p90_us: u64,
+    now claim_shown_p10_us: u64,
+    now claim_shown_p50_us: u64,
+    now claim_shown_p90_us: u64,
     /// Tries by the stuck-layer recovery probe to get a drawable. After a `nextDrawable` call
     /// slower than 20 ms the layer is closed and a probe asks again every 500 ms; non-zero means
     /// the layer stalled at least once (zero does not rule out a stall that cleared within 500 ms).
     /// Apple only; 0 elsewhere.
-    pub layer_probes: u64,
+    sum layer_probes: u64,
     /// Times the probe got a drawable and re-opened the layer. A stall cleared some other way
     /// (a frame reported shown, the window becoming visible, a new stream) is not counted.
-    pub layer_recoveries: u64,
+    sum layer_recoveries: u64,
     /// Frames made between two decoded ones that were presented; they are part of
     /// `frames_presented` too. Apple and Android; 0 elsewhere.
-    pub frames_generated: u64,
+    sum frames_generated: u64,
     /// Generated frames are held back because this machine makes them too slowly: set when the
     /// processor is first found too slow, cleared once it has kept up for about ten seconds,
     /// the game stops running at 30, or generated frames are switched off. Apple and Android;
     /// false elsewhere.
-    pub framegen_behind: bool,
+    now framegen_behind: bool,
     /// Display refresh callbacks seen so far, for sinks that present on the display's clock;
     /// 0 for sinks that present as soon as a frame is decoded, and for headless ones.
-    pub display_ticks: u64,
+    sum display_ticks: u64,
 
     /// Size and pixel format (as a FourCC, e.g. `'420v'`) of the last decoded frame; 0 before
     /// the first one.
-    pub width: u32,
-    pub height: u32,
-    pub pixel_format: u32,
+    now width: u32,
+    now height: u32,
+    now pixel_format: u32,
+}
 }
 
 impl SinkStats {
@@ -406,73 +458,46 @@ impl SinkStats {
             .to_be_bytes()
             .map(|b| if b.is_ascii_graphic() { b as char } else { '?' })
     }
+}
 
-    /// Counters and sums accumulated since `earlier` (for per-interval reporting). `last_*`,
-    /// `max_*`, the `claim_shown_p*` percentiles and the format fields keep their current
-    /// values.
-    pub fn since(&self, earlier: &SinkStats) -> SinkStats {
-        SinkStats {
-            frames_submitted: self
-                .frames_submitted
-                .saturating_sub(earlier.frames_submitted),
-            frames_decoded: self.frames_decoded.saturating_sub(earlier.frames_decoded),
-            frames_presented: self
-                .frames_presented
-                .saturating_sub(earlier.frames_presented),
-            frames_dropped: self.frames_dropped.saturating_sub(earlier.frames_dropped),
-            dropped_waiting_idr: self
-                .dropped_waiting_idr
-                .saturating_sub(earlier.dropped_waiting_idr),
-            dropped_by_decoder: self
-                .dropped_by_decoder
-                .saturating_sub(earlier.dropped_by_decoder),
-            dropped_no_drawable: self
-                .dropped_no_drawable
-                .saturating_sub(earlier.dropped_no_drawable),
-            dropped_superseded: self
-                .dropped_superseded
-                .saturating_sub(earlier.dropped_superseded),
-            dropped_handover: self
-                .dropped_handover
-                .saturating_sub(earlier.dropped_handover),
-            framegen_uncounted: self
-                .framegen_uncounted
-                .saturating_sub(earlier.framegen_uncounted),
-            framegen_left_out: self
-                .framegen_left_out
-                .saturating_sub(earlier.framegen_left_out),
-            replaced_held: self.replaced_held.saturating_sub(earlier.replaced_held),
-            skips: self.skips.since(&earlier.skips),
-            skipped_hidden: self.skipped_hidden.saturating_sub(earlier.skipped_hidden),
-            display_ticks: self.display_ticks.saturating_sub(earlier.display_ticks),
-            frames_generated: self
-                .frames_generated
-                .saturating_sub(earlier.frames_generated),
-            decode_errors: self.decode_errors.saturating_sub(earlier.decode_errors),
-            frame_copies: self.frame_copies.saturating_sub(earlier.frame_copies),
-            software_decode_samples: self
-                .software_decode_samples
-                .saturating_sub(earlier.software_decode_samples),
-            gpu_copies: self.gpu_copies.saturating_sub(earlier.gpu_copies),
-            layer_probes: self.layer_probes.saturating_sub(earlier.layer_probes),
-            layer_recoveries: self
-                .layer_recoveries
-                .saturating_sub(earlier.layer_recoveries),
-            sessions_created: self
-                .sessions_created
-                .saturating_sub(earlier.sessions_created),
-            input_buffers: self.input_buffers.saturating_sub(earlier.input_buffers),
-            submit_us_sum: self.submit_us_sum.saturating_sub(earlier.submit_us_sum),
-            decode_us_sum: self.decode_us_sum.saturating_sub(earlier.decode_us_sum),
-            present_us_sum: self.present_us_sum.saturating_sub(earlier.present_us_sum),
-            total_us_sum: self.total_us_sum.saturating_sub(earlier.total_us_sum),
-            frames_on_glass: self.frames_on_glass.saturating_sub(earlier.frames_on_glass),
-            frames_glass_unreported: self
-                .frames_glass_unreported
-                .saturating_sub(earlier.frames_glass_unreported),
-            glass_us_sum: self.glass_us_sum.saturating_sub(earlier.glass_us_sum),
-            ..*self
+impl fmt::Display for SinkStats {
+    /// One log line: `video dec=.. shown=.. dropped=..`, then the skip reasons and the Apple
+    /// and frame-generation counters. Fields are only ever appended, so a reader that splits
+    /// the line by position keeps working: `skip_settling` came after the first skip reasons
+    /// and sits after them.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "video dec={} shown={} dropped={} no_drawable={} superseded={} hidden={} errors={} probes={} recov={}",
+            self.frames_decoded,
+            self.frames_presented,
+            self.frames_dropped,
+            self.dropped_no_drawable,
+            self.dropped_superseded,
+            self.skipped_hidden,
+            self.decode_errors,
+            self.layer_probes,
+            self.layer_recoveries,
+        )?;
+        for (reason, n) in self.skips.iter().filter(|&(r, _)| r != skip::Skip::Settling) {
+            write!(f, " skip_{}={n}", reason.name())?;
         }
+        write!(
+            f,
+            " claim_shown_max_us={} claim_shown_p50_us={} claim_shown_p90_us={} skip_settling={} gen_skip={} handover={} claim_shown_p10_us={} replaced={} left_out={} generated={} on_glass={} glass_unreported={}",
+            self.max_claim_to_shown_us,
+            self.claim_shown_p50_us,
+            self.claim_shown_p90_us,
+            self.skips.get(skip::Skip::Settling),
+            self.framegen_uncounted,
+            self.dropped_handover,
+            self.claim_shown_p10_us,
+            self.replaced_held,
+            self.framegen_left_out,
+            self.frames_generated,
+            self.frames_on_glass,
+            self.frames_glass_unreported,
+        )
     }
 }
 
@@ -511,6 +536,26 @@ mod tests {
             VideoFormat::from_param_sets(Codec::H264, &p),
             Err(Error::InvalidSps(_))
         ));
+    }
+
+    #[test]
+    fn log_line_keeps_its_field_order() {
+        let line = SinkStats::default().to_string();
+        assert!(
+            line.starts_with(
+                "video dec=0 shown=0 dropped=0 no_drawable=0 superseded=0 hidden=0 errors=0 \
+                 probes=0 recov=0 skip_pool_full=0 skip_generated_late=0 "
+            ),
+            "{line}"
+        );
+        assert!(
+            line.ends_with(
+                " skip_commands=0 claim_shown_max_us=0 claim_shown_p50_us=0 claim_shown_p90_us=0 \
+                 skip_settling=0 gen_skip=0 handover=0 claim_shown_p10_us=0 replaced=0 \
+                 left_out=0 generated=0 on_glass=0 glass_unreported=0"
+            ),
+            "{line}"
+        );
     }
 
     #[test]

@@ -61,7 +61,7 @@ use super::gl::{Gl, Held};
 use super::{FLAG_END_OF_STREAM, OUTPUT_WAIT, Shared, monotonic_ns};
 use crate::dedup::Detector;
 use crate::pace::{Arrival, GENERATED_LATE, NotMade, Pacer, Turn};
-use crate::decode::Counters;
+use crate::counters::SinkCounters;
 use crate::{ColorSpace, VideoFormat};
 
 const ENV: &str = "RP_MEDIA_FRAMEGEN";
@@ -300,21 +300,21 @@ pub(super) fn drain(codec: &MediaCodec, stop: &AtomicBool, shared: &Shared, soft
                 let now = shared.us(Instant::now());
                 let pts = b.info().presentation_time_us().max(0) as u64;
                 super::log_decoded(pts);
-                Counters::add(&c.decoded);
+                SinkCounters::add(&c.decoded);
                 if software {
-                    Counters::add(&c.software_decode_samples);
+                    SinkCounters::add(&c.software_decode_samples);
                 }
-                Counters::record(&c.last_decode_us, &c.decode_us_sum, now.saturating_sub(pts));
+                SinkCounters::record(&c.last_decode_us, &c.decode_us_sum, now.saturating_sub(pts));
                 dead = false;
                 // Rendered without a time of its own, the image carries the frame's
                 // presentation time, by which the drawing thread knows it. A hidden picture is
                 // not rendered at all.
                 let visible = shared.presenting.load(Relaxed);
                 if !visible {
-                    Counters::add(&c.skipped_hidden);
+                    SinkCounters::add(&c.skipped_hidden);
                 }
                 if codec.release_output_buffer(b, visible).is_err() {
-                    Counters::add(&c.decode_errors);
+                    SinkCounters::add(&c.decode_errors);
                 }
             }
             Ok(DequeuedOutputBufferInfoResult::TryAgainLater) => {}
@@ -329,7 +329,7 @@ pub(super) fn drain(codec: &MediaCodec, stop: &AtomicBool, shared: &Shared, soft
             Err(_) => {
                 // As in `super::drain`: counted once, then wait instead of spinning.
                 if !dead {
-                    Counters::add(&c.decode_errors);
+                    SinkCounters::add(&c.decode_errors);
                     shared.need_idr.store(true, Relaxed);
                     dead = true;
                 }
@@ -371,8 +371,8 @@ impl Due {
             if now - at > GENERATED_LATE {
                 report.late += 1;
             } else if shared.presenting.load(Relaxed) && gl.swap(at) {
-                Counters::add(&c.presented);
-                Counters::add(&c.generated);
+                SinkCounters::add(&c.presented);
+                SinkCounters::add(&c.generated);
             }
         }
         if let Some((frame, at)) = self.real.take_if(|(_, at)| now >= *at - REAL_EARLY) {
@@ -397,11 +397,11 @@ impl Due {
     /// Frames go straight to the screen again, or a newer frame takes the place of what is
     /// waiting. A real frame is counted like a decoded frame replaced by a newer one. Returns
     /// how many real and generated frames went.
-    fn cancel(&mut self, counters: &Counters) -> (u32, u32) {
+    fn cancel(&mut self, counters: &SinkCounters) -> (u32, u32) {
         let generated = u32::from(self.generated.take().is_some());
         let real = u32::from(self.real.take().is_some());
         if real > 0 {
-            Counters::add(&counters.dropped_superseded);
+            SinkCounters::add(&counters.dropped_superseded);
         }
         (real, generated)
     }
@@ -411,21 +411,21 @@ impl Due {
 fn show(gl: &mut Gl, shared: &Shared, frame: &Held, at: f64) {
     let c = &shared.counters;
     if !shared.presenting.load(Relaxed) {
-        Counters::add(&c.skipped_hidden);
+        SinkCounters::add(&c.skipped_hidden);
         return;
     }
     gl.blit(frame);
     super::log_queued(frame.pts_us, (at * 1e9) as i64);
     if !gl.swap(at) {
         // The window is gone, or would not take the frame.
-        Counters::add(&c.dropped_no_drawable);
+        SinkCounters::add(&c.dropped_no_drawable);
         return;
     }
     let now = shared.us(Instant::now());
     let since = now.saturating_sub(frame.pts_us);
-    Counters::add(&c.presented);
-    Counters::record(&c.last_present_us, &c.present_us_sum, since);
-    Counters::record(&c.last_total_us, &c.total_us_sum, since + shared.lag(frame.pts_us).unwrap_or(0));
+    SinkCounters::add(&c.presented);
+    SinkCounters::record(&c.last_present_us, &c.present_us_sum, since);
+    SinkCounters::record(&c.last_total_us, &c.total_us_sum, since + shared.lag(frame.pts_us).unwrap_or(0));
 }
 
 /// The newest image the reader has, and how many older ones it replaced. `None`: nothing new.
@@ -507,7 +507,7 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
         c.dropped_superseded.fetch_add(replaced, Relaxed);
         report.replaced += replaced as u32;
         let Some(frame) = gl.hold(image).map(Rc::new) else {
-            Counters::add(&c.decode_errors);
+            SinkCounters::add(&c.decode_errors);
             continue;
         };
         if !through {
@@ -537,7 +537,7 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
                 if through {
                     // Decoded and never shown: a generated frame is to have its slot.
                     report.left_out += 1;
-                    Counters::add(&c.framegen_left_out);
+                    SinkCounters::add(&c.framegen_left_out);
                     awaiting = true;
                 }
             }

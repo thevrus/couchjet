@@ -1,11 +1,7 @@
 //! The codec-neutral half of a decoder back end, shared by every platform that feeds an
 //! Annex-B decoder (Media Foundation on Windows, `AMediaCodec` on Android): the access-unit
-//! rewrite, the IDR gate, and the counters behind [`SinkStats`].
+//! rewrite, the IDR gate and the pixel-format FourCC.
 
-use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicU64};
-
-use crate::SinkStats;
 use crate::annexb::{self, AuInfo, ParamSets};
 
 // ---------------------------------------------------------------------------------------------
@@ -72,111 +68,6 @@ pub(crate) fn step(waiting_idr: bool, info: &AuInfo) -> Step {
         Step::Decode
     }
 }
-// ---------------------------------------------------------------------------------------------
-// Counters
-
-/// The atomics behind [`SinkStats`], shared by the decode and present threads.
-#[derive(Default)]
-pub(crate) struct Counters {
-    pub submitted: AtomicU64,
-    pub decoded: AtomicU64,
-    pub presented: AtomicU64,
-    pub dropped_waiting_idr: AtomicU64,
-    pub dropped_by_decoder: AtomicU64,
-    pub dropped_no_drawable: AtomicU64,
-    pub dropped_superseded: AtomicU64,
-    pub skipped_hidden: AtomicU64,
-    pub decode_errors: AtomicU64,
-    pub frame_copies: AtomicU64,
-    pub software_decode_samples: AtomicU64,
-    pub gpu_copies: AtomicU64,
-    pub sessions: AtomicU64,
-    pub input_buffers: AtomicU64,
-    pub last_submit_us: AtomicU64,
-    pub submit_us_sum: AtomicU64,
-    pub max_submit_us: AtomicU64,
-    pub last_decode_us: AtomicU64,
-    pub decode_us_sum: AtomicU64,
-    pub last_present_us: AtomicU64,
-    pub present_us_sum: AtomicU64,
-    pub last_total_us: AtomicU64,
-    pub total_us_sum: AtomicU64,
-    pub max_drawable_wait_us: AtomicU64,
-    /// Generated frames presented, and whether they are held back for being made too slowly.
-    /// Only the Android backend makes any.
-    pub generated: AtomicU64,
-    /// Repeats decoded and never shown because a generated frame took their slot.
-    pub framegen_left_out: AtomicU64,
-    pub framegen_behind: AtomicBool,
-    pub width: AtomicU64,
-    pub height: AtomicU64,
-    pub pixel_format: AtomicU64,
-}
-
-impl Counters {
-    pub fn add(c: &AtomicU64) {
-        c.fetch_add(1, Relaxed);
-    }
-
-    /// Stores `us` as the last value and adds it to the sum.
-    pub fn record(last: &AtomicU64, sum: &AtomicU64, us: u64) {
-        last.store(us, Relaxed);
-        sum.fetch_add(us, Relaxed);
-    }
-
-    pub fn snapshot(&self) -> SinkStats {
-        let g = |c: &AtomicU64| c.load(Relaxed);
-        let dropped_waiting_idr = g(&self.dropped_waiting_idr);
-        let dropped_by_decoder = g(&self.dropped_by_decoder);
-        let dropped_no_drawable = g(&self.dropped_no_drawable);
-        let dropped_superseded = g(&self.dropped_superseded);
-        SinkStats {
-            frames_submitted: g(&self.submitted),
-            frames_decoded: g(&self.decoded),
-            frames_presented: g(&self.presented),
-            frames_dropped: dropped_waiting_idr
-                + dropped_by_decoder
-                + dropped_no_drawable
-                + dropped_superseded,
-            dropped_waiting_idr,
-            dropped_by_decoder,
-            dropped_no_drawable,
-            dropped_superseded,
-            skipped_hidden: g(&self.skipped_hidden),
-            decode_errors: g(&self.decode_errors),
-            frame_copies: g(&self.frame_copies),
-            software_decode_samples: g(&self.software_decode_samples),
-            gpu_copies: g(&self.gpu_copies),
-            sessions_created: g(&self.sessions),
-            input_buffers: g(&self.input_buffers),
-            last_submit_us: g(&self.last_submit_us),
-            submit_us_sum: g(&self.submit_us_sum),
-            max_submit_us: g(&self.max_submit_us),
-            last_decode_us: g(&self.last_decode_us),
-            decode_us_sum: g(&self.decode_us_sum),
-            last_present_us: g(&self.last_present_us),
-            present_us_sum: g(&self.present_us_sum),
-            last_total_us: g(&self.last_total_us),
-            total_us_sum: g(&self.total_us_sum),
-            // No glass-time source yet (PR 3: `GetFrameStatistics`).
-            frames_on_glass: 0,
-            frames_glass_unreported: 0,
-            last_glass_us: 0,
-            glass_us_sum: 0,
-            max_drawable_wait_us: g(&self.max_drawable_wait_us),
-            // Frames are presented as soon as they are drawn, not on a display clock.
-            display_ticks: 0,
-            frames_generated: g(&self.generated),
-            framegen_left_out: g(&self.framegen_left_out),
-            framegen_behind: self.framegen_behind.load(Relaxed),
-            width: g(&self.width) as u32,
-            height: g(&self.height) as u32,
-            pixel_format: g(&self.pixel_format) as u32,
-            ..Default::default()
-        }
-    }
-}
-
 /// FourCC of a decoded pixel format, as `SinkStats::pixel_format` reports it.
 pub(crate) fn fourcc(format: crate::PixelFormat) -> u32 {
     u32::from_be_bytes(match format {
@@ -188,6 +79,7 @@ pub(crate) fn fourcc(format: crate::PixelFormat) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SinkStats;
     use crate::annexb::nals;
 
     const H264_SPS: &[u8] = &[0x67, 0x64, 0x00, 0x2a, 0xac];
@@ -324,20 +216,6 @@ mod tests {
         assert_eq!(step(true, &p), Step::DropWaitingIdr);
         assert_eq!(step(true, &idr), Step::Decode);
         assert_eq!(step(false, &p), Step::Decode);
-    }
-
-    #[test]
-    fn snapshot_sums_drops() {
-        let c = Counters::default();
-        Counters::add(&c.dropped_waiting_idr);
-        Counters::add(&c.dropped_superseded);
-        Counters::add(&c.dropped_superseded);
-        Counters::add(&c.skipped_hidden);
-        Counters::record(&c.last_decode_us, &c.decode_us_sum, 700);
-        Counters::record(&c.last_decode_us, &c.decode_us_sum, 300);
-        let s = c.snapshot();
-        assert_eq!(s.frames_dropped, 3, "skipped_hidden is not a drop");
-        assert_eq!((s.last_decode_us, s.decode_us_sum), (300, 1000));
     }
 
     #[test]

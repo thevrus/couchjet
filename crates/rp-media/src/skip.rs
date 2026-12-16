@@ -29,8 +29,7 @@ pub enum Skip {
     Commands,
     /// Replaced by a newer frame while the window settled (after it was shown again, or a new
     /// stream began) and before any frame reached the glass. Not a drop: the window was not
-    /// showing frames yet. Not part of [`SkipCounts::real_drops`], nor of
-    /// [`SkipCounts::log_fields`].
+    /// showing frames yet. Not part of [`SkipCounts::real_drops`].
     Settling,
 }
 
@@ -81,8 +80,8 @@ impl SkipCounts {
         self.0[reason as usize]
     }
 
-    /// Frames of the stream lost to a drawable shortage: every reason but
-    /// [`Skip::GeneratedLate`]. This is `SinkStats::dropped_no_drawable` on Apple.
+    /// Frames of the stream lost to a drawable shortage: the reasons that are
+    /// [`Skip::is_real_drop`]. This is `SinkStats::dropped_no_drawable` on Apple.
     pub fn real_drops(&self) -> u64 {
         self.iter()
             .filter(|(r, _)| r.is_real_drop())
@@ -102,17 +101,6 @@ impl SkipCounts {
             *n = n.saturating_sub(before);
         }
         out
-    }
-
-    /// `skip_<name>=<count>` for every reason but [`Skip::Settling`], space separated. Settling
-    /// came later and log lines print it at their end, so the existing fields keep their
-    /// places.
-    pub fn log_fields(&self) -> String {
-        self.iter()
-            .filter(|&(r, _)| r != Skip::Settling)
-            .map(|(r, n)| format!("skip_{}={n}", r.name()))
-            .collect::<Vec<_>>()
-            .join(" ")
     }
 }
 
@@ -187,16 +175,5 @@ mod tests {
             (d.get(Skip::PoolFull), d.get(Skip::Texture), d.real_drops()),
             (1, 1, 2)
         );
-    }
-
-    #[test]
-    fn log_fields_name_every_reason_but_settling_in_their_old_order() {
-        let line = SkipCounts::default().log_fields();
-        assert_eq!(line.split(' ').count(), Skip::ALL.len() - 1);
-        assert!(
-            line.starts_with("skip_pool_full=0 skip_generated_late=0 "),
-            "{line}"
-        );
-        assert!(line.ends_with(" skip_commands=0"), "{line}");
     }
 }
