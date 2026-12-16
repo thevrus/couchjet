@@ -40,6 +40,7 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
+use rp_proto::target::Console;
 
 pub use engine::remote::{RemoteLink, register_remote};
 pub use pair::{PairError, Pairing, pair};
@@ -323,11 +324,26 @@ pub(crate) struct Inner {
     pub haptics: rp_audio::HapticsControl,
     /// [`Link`] as u8, set by the shell for the verdict text.
     pub link: AtomicU8,
-    /// Set once discovery says the console is a PS4; see [`Session::console`].
-    pub ps4: AtomicBool,
+    /// The console model, once the reach learned it; see [`Session::console`].
+    pub(crate) console: ConsoleCell,
     /// The console's login passcode request and the person's answer.
     pub passcode: passcode::Exchange,
     pub picture: PictureSlot,
+}
+
+/// The session's console model, written once by the session thread and read from any thread.
+/// A PS5 until the reach learns otherwise.
+#[derive(Default)]
+pub(crate) struct ConsoleCell(AtomicBool);
+
+impl ConsoleCell {
+    pub(crate) fn set(&self, console: Console) {
+        self.0.store(console == Console::Ps4, Ordering::Relaxed);
+    }
+
+    pub(crate) fn get(&self) -> Console {
+        if self.0.load(Ordering::Relaxed) { Console::Ps4 } else { Console::Ps5 }
+    }
 }
 
 impl Inner {
@@ -349,7 +365,7 @@ impl Inner {
             haptics: rp_audio::HapticsControl::default(),
             link: AtomicU8::new(Link::Unknown as u8),
             passcode: passcode::Exchange::default(),
-            ps4: AtomicBool::new(false),
+            console: ConsoleCell::default(),
             picture: PictureSlot::default(),
         }
     }
@@ -486,12 +502,8 @@ impl Session {
 
     /// The console this session streams from: PS5 until discovery says otherwise (before any
     /// input reaches it). Never blocks; any thread.
-    pub fn console(&self) -> rp_proto::target::Console {
-        if self.inner.ps4.load(Ordering::Relaxed) {
-            rp_proto::target::Console::Ps4
-        } else {
-            rp_proto::target::Console::Ps5
-        }
+    pub fn console(&self) -> Console {
+        self.inner.console.get()
     }
 
     /// Game audio mute. Never blocks; any thread.

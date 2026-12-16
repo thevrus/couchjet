@@ -377,7 +377,9 @@ struct Ctx<'a> {
     meter: Meter,
     cmd_rx: Option<Receiver<CtrlCmd>>,
     console: Console,
-    packetizer: MicPacketizer,
+    /// Made by the first stream, for the target the console answered with, and kept across
+    /// streams so the mic frame index runs on.
+    packetizer: Option<MicPacketizer>,
     /// When this attempt's stream came up (Streaming sent).
     streaming_at: Option<Instant>,
     /// A passcode request at login is put to the person; false, it ends the attempt.
@@ -416,7 +418,7 @@ pub(crate) fn run(
                 meter: Meter::default(),
                 cmd_rx: Some(cmd_rx),
                 console: Console::Ps5,
-                packetizer: MicPacketizer::new(Target::Ps5_1),
+                packetizer: None,
                 streaming_at: None,
                 ask_passcode: true,
                 passcode_login: false,
@@ -449,8 +451,7 @@ fn session(cx: &mut Ctx<'_>) -> Result<(), SessionError> {
         Err(Fail::StepDown | Fail::NewPicture | Fail::Passcode) => unreachable!("reach() never returns these"),
     };
     cx.console = host.console();
-    cx.inner.ps4.store(cx.console == Console::Ps4, Ordering::Relaxed);
-    cx.packetizer = MicPacketizer::new(cx.console.newest_target());
+    cx.inner.console.set(cx.console);
     let cfg = cx.cfg;
     let mut policy = Policy::new(cfg, cx.console, cx.v);
     loop {
@@ -1069,7 +1070,7 @@ fn stream(
     let actuators = if cx.tuning.no_audio { HapticsOut::off() } else { HapticsOut::open(cx.inner.haptics.clone()) };
     let mut io = LiveIo::new(
         live_io::Stream { sock: &sock, pipe: cx.pipe, base, path, inner: cx.inner.clone(), v },
-        live_io::Session { audio: &mut *cx.audio, actuators, meter: &mut cx.meter, packetizer: &mut cx.packetizer, streaming_at: &mut cx.streaming_at },
+        live_io::Session { audio: &mut *cx.audio, actuators, meter: &mut cx.meter, packetizer: cx.packetizer.get_or_insert_with(|| MicPacketizer::new(target)), streaming_at: &mut cx.streaming_at },
         input_sock,
     );
     log!(v, "stream: {width}x{height}@{fps} {codec:?} {bitrate} kbps");
