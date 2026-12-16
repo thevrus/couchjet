@@ -1777,6 +1777,7 @@ dependencies = [
  "rp-net",
  "rp-proto",
  "rp-psn",
+ "rp-sys",
 ]
 
 [[package]]
@@ -1819,6 +1820,7 @@ dependencies = [
  "objc2-video-toolbox",
  "rp-media",
  "rp-proto",
+ "rp-sys",
  "windows",
 ]
 
@@ -1867,6 +1869,10 @@ dependencies = [
  "tungstenite",
  "ureq",
 ]
+
+[[package]]
+name = "rp-sys"
+version = "0.1.0"
 
 [[package]]
 name = "rtrb"

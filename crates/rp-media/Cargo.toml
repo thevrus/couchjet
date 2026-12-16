@@ -11,6 +11,7 @@ test-hooks = []
 
 [dependencies]
 rp-proto = { path = "../rp-proto" }
+rp-sys = { path = "../rp-sys" }
 
 [dev-dependencies]
 rp-media = { path = ".", features = ["test-hooks"] }

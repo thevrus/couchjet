@@ -26,7 +26,6 @@ mod netcheck;
 mod pair;
 mod passcode;
 mod pipeline;
-mod qos;
 mod regist_file;
 mod state;
 /// The stream's media half, its seam and its recordings, for `rp-bench`. Not a stable API.
@@ -38,7 +37,8 @@ use mic::MicState;
 use state::Inner;
 use std::fmt;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+pub(crate) use rp_sys::lock;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use rp_proto::target::Console;
 
@@ -53,11 +53,6 @@ pub use rp_proto::stream::Codec;
 pub use passcode::PasscodeError;
 pub use engine::quality::{BadHeight, Height};
 pub use stream::media_rx::MediaKnobs;
-
-/// Locks, keeping the data if a panicking thread poisoned the mutex.
-pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// `Debug` is hand-written so the keys never reach logs.
 #[derive(Clone)]
@@ -344,7 +339,7 @@ impl Session {
             _ => std::thread::Builder::new()
                 .name("rp-session".into())
                 .spawn(move || {
-                    qos::set_current(qos::Qos::UserInteractive);
+                    rp_sys::qos::set_current(rp_sys::qos::Qos::UserInteractive);
                     engine::run(cfg, video, audio, tuning, i, cmd_rx, reach)
                 })
                 .map_err(|e| format!("spawn: {e}")),

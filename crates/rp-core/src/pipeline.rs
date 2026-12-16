@@ -226,7 +226,7 @@ impl Pipeline {
             .name("rp-decode".into())
             .spawn(move || {
                 // It only submits to VideoToolbox, but every frame on screen passes through it.
-                crate::qos::set_current(crate::qos::Qos::UserInteractive);
+                rp_sys::qos::set_current(rp_sys::qos::Qos::UserInteractive);
                 decode_loop(sink, full_rx, free_tx, &sh, &visible)
             })
             .map_err(|e| format!("spawn decode thread: {e}"))?;

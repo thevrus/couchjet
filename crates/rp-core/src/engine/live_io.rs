@@ -227,7 +227,7 @@ fn spawn_input(
     stop: Arc<AtomicBool>,
 ) -> io::Result<JoinHandle<()>> {
     thread::Builder::new().name("rp-input".into()).spawn(move || {
-        crate::qos::set_current(crate::qos::Qos::UserInteractive);
+        rp_sys::qos::set_current(rp_sys::qos::Qos::UserInteractive);
         let now = || us_since(base);
         let mut fs = FeedbackSender::new(version, now());
         // The queue outlives streams: start from where the pad is now, not a replay of presses
