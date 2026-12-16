@@ -1,0 +1,60 @@
+      kept: session, pending
+
+error[field-leak]: `Session::vt` is known outside `Session`: 1 place in 1 module
+  --> crates/rp-media/src/apple/mod.rs:471:1
+  = note: crates/rp-media/src/apple/mod.rs:471:1: `rp_media::apple::VtMetalSink::feed`
+    rp_media::apple::Session
+      vt ◀━━━ 1  rp_media::apple
+      kept: _shared
+
+error[field-leak]: `VtMetalSink::synchronous` is known outside `VtMetalSink`: 1 place in 1 module
+  --> crates/rp-media/examples/play_clip.rs:200:1
+  = note: crates/rp-media/examples/play_clip.rs:200:1: `rp_media::macos::feed`, through `VtMetalSink::set_synchronous_decode`
+    rp_media::apple::VtMetalSink
+      synchronous ◀━━━ 1  rp_media::macos
+      kept: shared, stream, params, session, pool, waiting_idr, present_thread, +1 more
+
+error[field-leak]: `Ctrl::out` is known outside `Ctrl`: 4 places in 2 modules
+  --> crates/rp-core/src/engine.rs:790:1
+  = note: crates/rp-core/src/engine.rs:790:1: `rp_core::engine::login_loop`, through `Ctrl::take_outgoing`
+  = note: crates/rp-core/src/engine.rs:821:1: `rp_core::engine::login_loop`, through `Ctrl::take_outgoing`
+  = note: crates/rp-core/src/engine.rs:891:1: `rp_core::engine::spawn_ctrl`, through `Ctrl::take_outgoing`
+  = note: crates/rp-core/src/engine/remote.rs:366:1: `rp_core::engine::remote::pump`, through `Ctrl::take_outgoing`
+    rp_proto::ctrl::Ctrl
+      out ◀━┳━ 3  rp_core::engine
+            ┗━ 1  rp_core::engine::remote
+      kept: cfg, rpcrypt, counter_local, counter_remote, state, recv, login_pin_requested, +4 more
+
+error[shallow-module]: `rp_proto::ctrl` is shallow: it shows 11 of its 22 functions
+  --> crates/rp-proto/src/ctrl.rs:1:1
+  = note: `Ctrl` shows 9 functions: Ctrl::connect_request, Ctrl::feed, Ctrl::new, Ctrl::new_remote, Ctrl::send_goto_bed, Ctrl::send_login_pin, Ctrl::send_mic_connect, +2 more
+                  7
+    shows  ███████│████ 11
+    hides  ███████│████ 11
+    Ctrl   ███████│██ 9
+
+error[wide-directory]: `crates/rp-cli/src/` is wide: it holds 16 files and directories, more than 15
+  --> crates/rp-cli/src/main.rs:1:1
+  = note: 15 files: app_window.rs, args.rs, consoles.rs, headless.rs, hevc_refs.rs, main.rs, named_cmd.rs, +8 more
+  = note: 1 directory: hevc_refs/
+                         15
+    holds  ███████████████│█ 16
+
+error[wide-directory]: `crates/rp-proto/src/` is wide: it holds 24 files and directories, more than 15
+  --> crates/rp-proto/src/lib.rs:1:1
+  = note: 23 files: av.rs, controller.rs, ctrl.rs, discovery.rs, ecdh.rs, fec.rs, feedback.rs, +16 more
+  = note: 1 directory: hevc/
+                         15
+    holds  ███████████████│█████████ 24
+
+error[long-file]: `crates/rp-media/src/apple/present.rs` is long: it has 2304 lines, more than 2000
+  --> crates/rp-media/src/apple/present.rs:1:1
+                            2000
+    lines  ████████████████████│████ 2304
+
+error[long-file]: `crates/rp-proto/src/takion.rs` is long: it has 2208 lines, more than 2000
+  --> crates/rp-proto/src/takion.rs:1:1
+                            2000
+    lines  ████████████████████│███ 2208
+
+deslop-please: 31 errors, well done!

@@ -1,0 +1,51 @@
+# Untangle decision log
+
+Problems and per-area fixes, with file:line evidence: problems-1..6.md (1 rp-proto, 2 rp-core/rp-net, 3 rp-media/rp-audio,
+4 rp-cli/rp-psn, 5 rp-ffi/apple, 6 android). "p2.F3" means problems-2.md fix F3, including every problem listed under it.
+Each root fix below solves the per-area fixes nested beneath it.
+
+## Root fixes
+
+- R1. One console type answers every PS4/PS5 question. `Target` becomes the only generation value (model plus firmware), with methods for the takion/input/mic versions, request paths, rp version and keys. `discovery::Host::console()` returns it, bools and numeric-order comparisons go away, and the PSN path learns it from rp-psn.
+  - p1.F1, p2.F1 (PSN hard-codes Ps5_1), p4.F10, p6.F6
+- R2. One codec type, in rp-proto, used by rp-core, rp-media, rp-ffi.
+  - p1.F6, p2.F5, p3.F8
+- R3. rp-proto owns the wire: the packet layout in packet.rs only, named DATA channels and flags, one HTTP/C-number parser, ctrl framing, and IO conventions kept out of the sans-IO crate.
+  - p1.F2, p1.F3, p1.F4, p1.F5, p2.F10
+- R4. The reach path is chosen once. `Reach` (LAN, PSN) is one trait in rp-core, with shared session-init, ctrl-config and a single ctrl loop. rp-psn hands back a ready link and owns its error classes, its console pick and STUN.
+  - p2.F1, p4.F3, p4.F4, p6.F4
+- R5. Failures are typed end to end: one `Fail -> SessionError` mapping owned by `Fail`, typed errors over FFI, and the wording in Rust. Apps never match on text.
+  - p2.F2, p5.F2, p6.F1 (wording part), p4.F3 (error classes)
+- R6. One picture/quality table in rp-core (heights, widths, bitrates, the step-down ladder), plus validation and defaults owned by rp-core. rp-cli and rp-ffi and the apps stop re-deriving them.
+  - p2.F3, p4.F2, p5.F3
+- R7. One typed media settings value, parsed once (env and debug.rp.* overrides), carried in config rather than globals.
+  - p2.F4, p3.F3, p5.F8, p6.F3
+- R8. rp-media internals: a counter table per sink, a codec-neutral decode module, one framegen driver, one Android output loop, one audio device sink, and haptics apart from audio. The public surface is narrowed.
+  - p3.F1, p3.F2, p3.F4, p3.F5, p3.F6, p3.F7, p3.F9
+- R9. Session state owners replace the `Inner` pub fields (Lifecycle, MicLine, InputLine, per GLOSSARY).
+  - p2.F7
+- R10. Network facts (VPN, wired, subnet) have one owner, and the platform helpers are shared with rp-media.
+  - p2.F8, p2.F9, p5.F9
+- R11. The console library has one owner in Rust: pairing returns a RegistFile whose format owns the target encoding, name matching and ids live in one Rust fn, the config dir and pairing layout are defined once, one atomic writer, and one save policy.
+  - p2.F6, p4.F5, p4.F6, p4.F7, p5.F4, p5.F7, p6.F5
+- R12. rp-cli has one headless session driver, uses rp-media's window, and drops its help and button-name copies.
+  - p4.F1, p4.F8, p4.F9
+- R13. Session presentation lives in rp-ffi: SessionSummary and the verdict and failure wording.
+  - p5.F5, p6.F1
+- R14. The controller vocabulary (button bits, remap model, chords) is defined in rp-proto and exported over FFI.
+  - p1.F7, p5.F6, p6.F2
+- R15. Apps use FFI types and a session handle directly, not hand copies of the engine API. The crash file format is owned by Rust, and sign-in state has one owner.
+  - p5.F1, p6.F7, p6.F8
+- R16. Shrink the public surfaces (rp-proto wide-directory, shallow modules).
+  - p1.F8, p3.F9
+
+## Waves (each worker in its own worktree branched off refactor/untangle, merged back after gates)
+1. W1a rp-proto: R1 (proto side + callers compile), R2 (proto side), R3, R14 (proto side), R16 (proto).
+   W1b rp-media/rp-audio: R8 (no FFI shape change).
+   W1c rp-cli/rp-psn: R12, the R4 psn side (error classes, STUN, link), R11 atomic writer.
+2. W2 rp-core: R4, R5 (Rust side), R6, R7 (Rust side), R9, R10, R11 (Rust side), R1/R2 consumer side.
+3. W3 rp-ffi + apps: R13, R14, R15, R5/R6/R7/R11 app side. BLOCKED on the uncommitted apps/apple work in the main checkout (asked the user).
+4. Comments, then tests. Then check subagents (step 5), repeating until clean.
+
+## Rulings
+(rejected or deferred findings, one line each, with the reason)
