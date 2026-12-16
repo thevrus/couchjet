@@ -876,7 +876,7 @@ public protocol EngineStreamProtocol: AnyObject, Sendable {
      * Restarts the stream at a new size, quality or HDR inside this session: `Reconnecting`,
      * then (after the console's refusal window, 10-14 s) `Streaming` at what the console gave.
      * Audio, mic and events carry on; a passcode request is asked. `Refused` once the session
-     * has ended or for a height other than 540/720/1080/1440/2160. Never blocks.
+     * has ended or for a height not in `rp_core::Height`. Never blocks.
      */
     func changePicture(height: UInt32, highQuality: Bool, hdr: Bool) throws 
     
@@ -1046,7 +1046,7 @@ public static func startRemote(config: EngineRemoteConfig, events: EngineEvents,
      * Restarts the stream at a new size, quality or HDR inside this session: `Reconnecting`,
      * then (after the console's refusal window, 10-14 s) `Streaming` at what the console gave.
      * Audio, mic and events carry on; a passcode request is asked. `Refused` once the session
-     * has ended or for a height other than 540/720/1080/1440/2160. Never blocks.
+     * has ended or for a height not in `rp_core::Height`. Never blocks.
      */
 open func changePicture(height: UInt32, highQuality: Bool, hdr: Bool)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
@@ -1612,7 +1612,8 @@ public struct EngineConfig: Equatable, Hashable {
     public var registKey: Data
     public var rpKey: Data
     /**
-     * 540 | 720 | 1080 | 1440 (PS5 only; falls back to 1080 if refused).
+     * 360 | 540 | 720 | 1080 | 1440 | 2160 (`rp_core::Height`; above 1080 falls back to
+     * 1080 if refused).
      */
     public var height: UInt32
     public var fps: UInt32
@@ -1632,7 +1633,8 @@ public struct EngineConfig: Equatable, Hashable {
     // declare one manually.
     public init(host: String, registKey: Data, rpKey: Data, 
         /**
-         * 540 | 720 | 1080 | 1440 (PS5 only; falls back to 1080 if refused).
+         * 360 | 540 | 720 | 1080 | 1440 | 2160 (`rp_core::Height`; above 1080 falls back to
+         * 1080 if refused).
          */height: UInt32, fps: UInt32, hdr: Bool, microphone: Bool, 
         /**
          * More bitrate at 1080p (50 Mbps asked over 15; a PS5 sends about half of what is asked).
@@ -1899,7 +1901,7 @@ public struct EngineRemoteConfig: Equatable, Hashable {
      */
     public var consoleId: String
     /**
-     * 540 | 720 | 1080.
+     * As in `EngineConfig`.
      */
     public var height: UInt32
     public var fps: UInt32
@@ -1918,7 +1920,7 @@ public struct EngineRemoteConfig: Equatable, Hashable {
          * `PsnLinkedConsole::id`, from `psn_consoles`.
          */consoleId: String, 
         /**
-         * 540 | 720 | 1080.
+         * As in `EngineConfig`.
          */height: UInt32, fps: UInt32, hdr: Bool, microphone: Bool, highQuality: Bool, 
         /**
          * As in `EngineConfig`.
@@ -4403,7 +4405,8 @@ public func normalizeAccountId(input: String) -> String?  {
 /**
  * Pairs with the console at `host` using the 8-digit code on its screen, then saves the keys
  * as `<keys_dir>/<mac>.regist` (mode 0600 on Unix). An existing file for the same console is
- * renamed to `.regist.bak`, never overwritten.
+ * renamed to `.regist.bak`, never overwritten; keys that cannot go in place are kept in
+ * `<mac>.regist.new`.
  */
 public func pairConsole(host: String, pin: String, accountId: String, keysDir: String)throws  -> PairedConsole  {
     return try  FfiConverterTypePairedConsole_lift(try rustCallWithError(FfiConverterTypePairingError_lift) {
@@ -4547,7 +4550,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_rp_ffi_checksum_func_normalize_account_id() != 50852) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rp_ffi_checksum_func_pair_console() != 57717) {
+    if (uniffi_rp_ffi_checksum_func_pair_console() != 31547) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_pair_console_psn() != 60793) {
@@ -4574,7 +4577,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_rp_ffi_checksum_method_engineevents_on_event() != 10139) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_rp_ffi_checksum_method_enginestream_change_picture() != 44839) {
+    if (uniffi_rp_ffi_checksum_method_enginestream_change_picture() != 22140) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_method_enginestream_last_frame_jpeg() != 57582) {
