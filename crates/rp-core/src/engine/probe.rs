@@ -9,9 +9,6 @@ use std::time::{Duration, Instant};
 /// Cap until the first ping answers. Takion alone would retry its handshake for 15 s; a
 /// console that doesn't answer here should not hold up the stream that long.
 const PROBE_CAP: Duration = Duration::from_secs(8);
-/// [`PROBE_CAP`] on the punched PSN socket, where the console answers at once or not at all
-/// and the connect is already waiting.
-const PSN_FIRST_ANSWER_CAP: Duration = Duration::from_millis(1500);
 /// Cap once pings answer: the MTU search on a slow path with a reduced MTU (500 ms step
 /// timeout, 3 tries per failing step, both directions) needs more than [`PROBE_CAP`].
 const PROBE_CAP_REACHABLE: Duration = Duration::from_secs(20);
@@ -50,12 +47,17 @@ pub(crate) fn run(host: IpAddr, stop: impl Fn() -> bool, abort: &AtomicBool, tag
     outcome(measure_at(SocketAddr::new(host, senkusha::PORT), stop, abort, tag, rng), abort)
 }
 
-/// Runs the probe on a socket the stream will use afterwards: the second hole punched
-/// through PSN, connected to the console, which answers there before the switch to the
-/// stream connection. A console that does not answer within [`PSN_FIRST_ANSWER_CAP`] is
-/// not waited for: the stream has a fallback, and the connect should not stall on it.
-pub(crate) fn run_on(sock: &UdpSocket, stop: impl Fn() -> bool, abort: &AtomicBool, tag: u32, rng: u64) -> Outcome {
-    outcome(measure_on(sock, PSN_FIRST_ANSWER_CAP, stop, abort, tag, rng), abort)
+/// Runs the probe on a connected socket the stream will use afterwards, waiting
+/// `first_answer_cap` for the first ping's answer; `abort` as in [`run`].
+pub(crate) fn run_on(
+    sock: &UdpSocket,
+    first_answer_cap: Duration,
+    stop: impl Fn() -> bool,
+    abort: &AtomicBool,
+    tag: u32,
+    rng: u64,
+) -> Outcome {
+    outcome(measure_on(sock, first_answer_cap, stop, abort, tag, rng), abort)
 }
 
 fn outcome(measured: Result<SenkushaResult, String>, abort: &AtomicBool) -> Outcome {

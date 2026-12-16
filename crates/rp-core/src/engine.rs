@@ -41,9 +41,9 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use crate::stream::SECOND_US;
 use std::time::{Duration, Instant};
 
-const SECOND_US: u64 = 1_000_000;
 /// A size in doubt ([`crate::Height::fallback`]): no video this long after the stream connected
 /// means restart at the fallback.
 const NO_VIDEO_US: u64 = 3 * SECOND_US;

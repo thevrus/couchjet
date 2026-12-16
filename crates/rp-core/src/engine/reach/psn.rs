@@ -43,6 +43,10 @@ const PSN_MTU: u32 = 1400;
 
 /// How long the console has to confirm the switch to the stream connection.
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the probe on the second punched socket waits for the console's first answer. It
+/// answers there at once or not at all, before the switch to the stream connection, and the
+/// stream has a fallback: the connect should not stall on it.
+const PSN_FIRST_ANSWER_CAP: Duration = Duration::from_millis(1500);
 
 /// The PSN session a console is reached through: `rp_psn::Remote`, or a shell's wrapper that
 /// words its failures for a person.
@@ -269,7 +273,7 @@ fn login_punch_switch(
         let punching = scope.spawn(|| {
             let sock = punch(&give_up)?;
             let t = Instant::now();
-            let measured = match probe::run_on(&sock, || inner.stopped(), &give_up, tag, rng) {
+            let measured = match probe::run_on(&sock, PSN_FIRST_ANSWER_CAP, || inner.stopped(), &give_up, tag, rng) {
                 Outcome::Measured(r) => {
                     log!(v, "senkusha on the stream socket: rtt {} us, mtu in {} out {}, {} ms", r.rtt_us, r.mtu_in, r.mtu_out, t.elapsed().as_millis());
                     Some(r)
