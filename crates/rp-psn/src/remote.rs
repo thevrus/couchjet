@@ -194,13 +194,8 @@ impl Remote {
             Ok((session && member).then_some(()))
         })?;
 
-        match remote.console.platform {
-            Platform::Ps5 => remote.signal.start(&remote.created, &remote.console, &data1, &data2)?,
-            Platform::Ps4 => {
-                let online_id = online_id.ok_or(Error::Remote("PSN did not name the account that opened the session"))?;
-                remote.signal.wake_ps4(&remote.created, &online_id, &data1, &data2)?;
-            }
-        }
+        let join = Join::of(&remote.console);
+        join.ask(&remote, online_id, &data1, &data2)?;
         let (mut joined, mut secret) = (false, None);
         let custom_data1 = remote.wait(
             psn_api::SESSION_START_TIMEOUT,
@@ -208,18 +203,7 @@ impl Remote {
             give_up,
             |me, n| {
                 match n {
-                    Notification::MemberCreated { duid: Some(duid) } if duid.eq_ignore_ascii_case(&me.console.duid) => joined = true,
-                    // PSN gives a PS4 no device id before it joins: the first member that
-                    // brings a well-formed one is the console.
-                    Notification::MemberCreated { duid: Some(duid) }
-                        if me.console.platform == Platform::Ps4
-                            && me.console.duid.is_empty()
-                            && duid.len() == 64
-                            && duid.bytes().all(|b| b.is_ascii_hexdigit()) =>
-                    {
-                        me.console.duid = duid.to_ascii_lowercase();
-                        joined = true;
-                    }
+                    Notification::MemberCreated { duid: Some(duid) } if join.is_console(&mut me.console, &duid) => joined = true,
                     Notification::CustomData1(Some(s)) => secret = Some(s),
                     Notification::SessionMessage(Some(m)) if m.action == Action::Offer => me.keep_offer(m),
                     _ => {}
@@ -376,6 +360,51 @@ impl Remote {
             }
         }
         Err(Error::Remote("could not find this network's public address (no STUN server answered)"))
+    }
+}
+
+/// How the console is brought into the session: the one place a PS4 and a PS5 differ.
+enum Join {
+    /// A PS5 from the account's list is asked by its device id.
+    Start,
+    /// PSN wakes the account's primary PS4, which has no device id until it joins.
+    WakePrimaryPs4,
+}
+
+impl Join {
+    fn of(console: &PsnConsole) -> Join {
+        match console.platform {
+            Platform::Ps5 => Join::Start,
+            Platform::Ps4 => Join::WakePrimaryPs4,
+        }
+    }
+
+    /// Asks the console to join. `online_id` is the account's, as PSN named it when the
+    /// session was created.
+    fn ask(&self, remote: &Remote, online_id: Option<String>, data1: &[u8; 16], data2: &[u8; 16]) -> Result<(), Error> {
+        match self {
+            Join::Start => remote.signal.start(&remote.created, &remote.console, data1, data2),
+            Join::WakePrimaryPs4 => {
+                let online_id = online_id.ok_or(Error::Remote("PSN did not name the account that opened the session"))?;
+                remote.signal.wake_ps4(&remote.created, &online_id, data1, data2)
+            }
+        }
+    }
+
+    /// Whether the member that joined with `duid` is the console. A PS4 is known by the first
+    /// well-formed device id that joins, which is then kept as its own.
+    fn is_console(&self, console: &mut PsnConsole, duid: &str) -> bool {
+        if duid.eq_ignore_ascii_case(&console.duid) {
+            return true;
+        }
+        let learn = matches!(self, Join::WakePrimaryPs4)
+            && console.duid.is_empty()
+            && duid.len() == 64
+            && duid.bytes().all(|b| b.is_ascii_hexdigit());
+        if learn {
+            console.duid = duid.to_ascii_lowercase();
+        }
+        learn
     }
 }
 
