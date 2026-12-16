@@ -2,8 +2,14 @@
 //! events, answer the console's passcode request, stop it and wait for the console to hear.
 //! Also the headless preset `rp rest`, `rp screenshot` and `rp press` share, and Ctrl-C.
 
-use crate::passcode_prompt;
-use rp_core::{RegistFile, Session, SessionConfig, SessionEvent, Tuning};
+#[cfg(target_os = "macos")]
+pub mod app_window;
+pub mod headless;
+pub mod live;
+mod passcode_prompt;
+
+use rp_core::{RegistFile, Session, SessionConfig, SessionError, SessionEvent, Tuning};
+use rp_proto::controller::ControllerState;
 use rp_media::{SinkStats, VideoFormat, VideoSink};
 use rp_proto::discovery::{self, Host};
 use std::net::IpAddr;
@@ -89,8 +95,18 @@ impl Run {
         Run { session, rx, passcode: passcode_prompt::Prompt::default() }
     }
 
-    pub fn session(&self) -> &Session {
-        &self.session
+    /// Asks the console to go into rest mode.
+    pub fn rest(&self) -> Result<(), SessionError> {
+        self.session.rest()
+    }
+
+    pub fn set_controller(&self, state: &ControllerState) {
+        self.session.set_controller(state);
+    }
+
+    /// Asks the session to end. `Ended` follows.
+    pub fn stop(&self) {
+        self.session.stop();
     }
 
     /// The next event, or `None` after `wait` without one. A passcode request is answered

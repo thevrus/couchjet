@@ -157,7 +157,7 @@ pub(crate) fn drive(run: &mut Run, seconds: Option<u64>, quit: &AtomicBool) -> R
                 eprintln!("stopping: {why}");
                 stop_logged = true;
             }
-            run.session().stop();
+            run.stop();
         }
     }
 }

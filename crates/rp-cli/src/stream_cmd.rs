@@ -3,7 +3,7 @@
 //! it is given as Annex-B, with the profile header before each profile's frames. Headless, so
 //! no audio. Never prints key material.
 
-use crate::live::{self, LiveOpts};
+use crate::session::live::{self, LiveOpts};
 use crate::session::Run;
 use rp_core::{RegistFile, Report, Session, Tuning};
 use rp_media::{SinkStats, VideoFormat, VideoSink};

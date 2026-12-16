@@ -5,7 +5,7 @@
 
 use crate::args::Fail;
 use crate::atomic_file::{self, Existing};
-use crate::headless;
+use crate::session::headless;
 use serde_json::{Value, json};
 use std::net::IpAddr;
 use std::path::Path;

@@ -33,7 +33,7 @@ pub fn run(ip: &str, regist_path: &str) -> Result<(), String> {
     loop {
         match run.next(Duration::from_millis(50))? {
             Some(SessionEvent::Streaming { .. }) if !asked => {
-                run.session().rest().map_err(|e| e.to_string())?;
+                run.rest().map_err(|e| e.to_string())?;
                 asked = true;
             }
             Some(SessionEvent::Ended { error: Some(_) }) if !asked && state(Duration::from_secs(2)) == Some(HostState::Standby) => {

@@ -3,7 +3,8 @@
 //! `RP_ALLOW_INPUT=1`, because automated input can break PlayStation Network terms.
 
 use crate::args::Fail;
-use crate::{headless, screenshot_cmd};
+use crate::screenshot_cmd;
+use crate::session::headless;
 use rp_proto::controller::*;
 use std::net::IpAddr;
 use std::time::Duration;

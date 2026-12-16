@@ -1,6 +1,5 @@
 # Existing architectural debt suppressed by `deslop-please --allow`.
 # Fixing an entry here never fails CI; new issues not listed here fail.
-module-cycle rp_psn::account,rp_psn::http,rp_psn::remote
 # kept after PresentPolicy PR 6 (which removed spawn_probe/probe_if, not a tie): Shared <-> Flight
 # is 41 ties over 3 modules. Flight, settle, draw_slot and presented_handler read Shared's counters,
 # clock and presenter; Presenter::render and framegen (FrameGen, Slot) take &Shared too. Breaking it
@@ -38,9 +37,7 @@ field-leak rp_proto::ctrl::Ctrl::out
 field-leak rp_proto::ctrl::Ctrl::remote_port
 field-leak rp_proto::rpcrypt::RpCrypt::ambassador
 field-leak rp_proto::rudp::Link::rudp
-field-leak rp_psn::account::Tokens::account_id
 shallow-module rp_proto::ctrl
-shallow-module rp_psn::holepunch
 wide-directory crates/rp-core/src/
 wide-directory crates/rp-proto/src/
 long-file crates/rp-media/src/apple/present.rs

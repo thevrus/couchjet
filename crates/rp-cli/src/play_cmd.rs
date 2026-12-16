@@ -20,8 +20,8 @@ pub use mac::{run, run_psn};
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use crate::app_window;
-    use crate::live::{self, LiveOpts};
+    use crate::session::app_window;
+    use crate::session::live::{self, LiveOpts};
     use crate::psn_cmd;
     use crate::session::{CliEvents, Run, interrupt};
     use rp_core::{RegistFile, Report, Session};

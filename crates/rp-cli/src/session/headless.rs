@@ -85,7 +85,7 @@ pub fn open(ip: IpAddr, regist_path: &str) -> Result<Headless, Fail> {
 
 impl Headless {
     pub fn set_controller(&self, state: &ControllerState) {
-        self.run.session().set_controller(state);
+        self.run.set_controller(state);
     }
 
     /// Waits `d` in slices of at most 100 ms, watching for the session to end and for Ctrl-C.
