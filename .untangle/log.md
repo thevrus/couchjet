@@ -66,3 +66,9 @@ Each root fix below solves the per-area fixes nested beneath it.
 - Wave 1 merged: 903 passed/0 failed/12 ignored, clippy clean, deslop ok with 10 allowed (from 44). Shared::muted kept (AGENTS.md).
 - W1d merged: press_cmd uses rp_proto Button; consoles Entry stores Console (disk format and --json unchanged).
   Ruling (p4.F8, deferred to cleanup): rp-cli session/app_window.rs is the real play window (full screen, 16:9, drawable tracking, Cmd+Q -> quit flag, done timer); rp-media apple/window.rs serves only examples/play_clip.rs. Fix = move the CLI window into rp-media as THE window and have play_clip use it; not a done-poll bolt-on.
+- W2a merged (rp-core R4 + R1/R2 consumers). Bugs fixed: PS4 over PSN treated as PS5 (target, codec, registration, Session::console); PSN path never set console model; rp-ctrl send failure was silent.
+  Ruling: rp-core -> rp-psn dependency accepted (rp-psn 11 commits since Oct vs rp-core 58: depends on less volatile).
+  Ruling: PSN busy retry stays 0 (behaviour unknown in the 10-14 s refusal window).
+  Behaviour/log: ctrl log lines unified "[ms] ctrl ..."; login no longer logs heartbeats; rp-ctrl sends queued cmds before its 20 ms read.
+  Carried to W2b: R5 hand Fail->SessionError in reach::psn::one_attempt_end, session() find-error mapping, register_remote; R6 Tuning::width + height>1080 in stream(); R9 ConsoleCell fold into Lifecycle; probe.rs PSN_FIRST_ANSWER_CAP/run_on -> reach/psn.rs.
+  Merged tree: 903/0/12, clippy clean, deslop ok.
