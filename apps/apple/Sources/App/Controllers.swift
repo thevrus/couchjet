@@ -138,6 +138,22 @@ final class Controllers {
                 if self?.isStreaming == true, self?.playsInBackground == false { self?.releaseInput() }
             }
         })
+        #if os(macOS)
+        menuKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard Self.isMenuKey(event), let window = event.window else { return event }
+            nonisolated(unsafe) let target = window
+            let repeated = event.isARepeat
+            // Only in a game's own window, so F10 in Settings or the library stays theirs. There
+            // it is always taken, even before the game is up, so it never beeps.
+            let inGame = MainActor.assumeIsolated {
+                guard let controls = self?.library?.streamControlsByWindow.values.first(where: { $0.isWindow(target) })
+                else { return false }
+                if !repeated, controls.canQuickMenu { controls.toggleQuickMenu() }
+                return true
+            }
+            return inGame ? nil : event
+        }
+        #endif
         refresh()
         // Battery has no change notification; a slow poll is enough for a percentage.
         bluetoothBattery.onChange = { [weak self] in self?.refresh() }
@@ -148,6 +164,19 @@ final class Controllers {
             }
         }
     }
+
+    #if os(macOS)
+    /// F10 (fn-F10 on a Mac keyboard, where F10 alone is Mute) opens or closes the quick menu,
+    /// beside ⌘K, as the overlay key PC players know. No game key: `KeyboardKey` has no F keys.
+    @ObservationIgnored private var menuKeyMonitor: Any?
+
+    /// F10 with no modifier but the function flag every F key carries.
+    nonisolated static func isMenuKey(_ event: NSEvent) -> Bool {
+        let f10: UInt16 = 0x6D   // kVK_F10
+        return event.keyCode == f10
+            && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+    }
+    #endif
 
     /// Reads the charge GameController can't (Xbox pads over Bluetooth); only started once such a pad shows up.
     private let bluetoothBattery = BluetoothBattery()
@@ -253,6 +282,10 @@ final class Controllers {
                 for pad in self.installed { self.gates[pad, default: ButtonGate()].suppressed = ~0 }
                 if live { PadFocus.shared.hideRing() }
             }
+            // Not where holding Menu is PS: there Menu belongs to `menuAsPS`.
+            if live, self.inputSource == id, !self.homeKeptBySystem.contains(id) {
+                self.watchMenuChord(pressed, on: id)
+            }
             pressed = self.gates[id, default: ButtonGate()].unsuppressed(pressed)
             guard live else {
                 let buttons = Self.consoleButtons(pressed, map: self.buttonMap(for: kind), inGame: false)
@@ -292,6 +325,13 @@ final class Controllers {
     func releaseInput() {
         psHold?.cancel()
         psHold = nil
+        menuChordHold?.cancel()
+        menuChordHold = nil
+        menuChordDown = 0
+        endMenuChordWait()
+        menuChordTapEnd?.cancel()
+        menuChordTapEnd = nil
+        menuChordTap = 0
         psTapEnd?.cancel()
         psTapping = false
         menuHold?.cancel()
@@ -456,6 +496,26 @@ final class Controllers {
     /// A short Menu press is being passed on to the console as Options.
     private var menuTapping = false
     private var menuTapEnd: Task<Void, Never>?
+    /// Create and Options held together this long open or close the quick menu (View and Menu on
+    /// an Xbox pad), as a pad-only player's way in. Pressed within `menuChordWaitTime` of each
+    /// other, neither reaches the console: one pressed alone waits that long before it is sent.
+    private static let menuChordTime = Duration.milliseconds(500)
+    private static let menuChordWaitTime = Duration.milliseconds(80)
+    private static let menuChord = PadButton.options.bit | PadButton.menu.bit
+    /// Runs while the chord is held and hasn't fired yet.
+    private var menuChordHold: Task<Void, Never>?
+    /// The chord's buttons down at the last snapshot.
+    private var menuChordDown: UInt32 = 0
+    /// One of them, just pressed alone, held back while it waits for the other.
+    private var menuChordWait: UInt32 = 0
+    private var menuChordWaitEnd: Task<Void, Never>?
+    /// Let go while it waited: a short press, sent now as a 100 ms tap, as `tap` sends.
+    private var menuChordTap: UInt32 = 0
+    private var menuChordTapEnd: Task<Void, Never>?
+
+    /// Whether holding Create and Options opens the quick menu with the pad driving the game: not
+    /// where holding Menu is PS (`menuAsPS`).
+    var menuChordWorks: Bool { inputSource.map { !homeKeptBySystem.contains($0) } ?? false }
     /// Runs while PS is down in a stream and the hold hasn't fired yet.
     private var psHold: Task<Void, Never>?
     /// A short press is being passed on to the console.
@@ -499,6 +559,66 @@ final class Controllers {
             guard let self, !Task.isCancelled else { return }
             self.psHold = nil
             self.library?.streamControls?.toggleBar()
+        }
+    }
+
+    /// `menuChord` on the source pad's physical buttons. One pressed alone waits briefly
+    /// (`menuChordWait`, left out by `composed`). Both down starts the hold and keeps both from the
+    /// console through the gate until each is let go; letting either go first cancels it. Both
+    /// already held back means this press of the chord has started (or fired).
+    private func watchMenuChord(_ pressed: UInt32, on id: ObjectIdentifier) {
+        let down = pressed & Self.menuChord
+        let pressedNow = down & ~menuChordDown
+        let letGo = menuChordDown & ~down
+        menuChordDown = down
+        if down == Self.menuChord {
+            endMenuChordWait()
+            guard gates[id, default: ButtonGate()].suppressed & Self.menuChord != Self.menuChord else { return }
+            gates[id, default: ButtonGate()].suppressed |= Self.menuChord
+            menuChordHold = Task { [weak self] in
+                try? await Task.sleep(for: Self.menuChordTime)
+                guard let self, !Task.isCancelled else { return }
+                self.menuChordHold = nil
+                // Still the game this pad drives.
+                guard self.isStreaming, self.hasLiveStream, self.inputSource == id else { return }
+                self.library?.streamControls?.toggleQuickMenu()
+            }
+            return
+        }
+        menuChordHold?.cancel()
+        menuChordHold = nil
+        if letGo & menuChordWait != 0 {
+            tapMenuChord(letGo & menuChordWait)
+            menuChordWait &= ~letGo
+        }
+        // A button held over from before the stream stays the gate's, not the wait's.
+        let fresh = pressedNow & ~gates[id, default: ButtonGate()].suppressed
+        guard fresh != 0 else { return }
+        menuChordWait |= fresh
+        menuChordWaitEnd?.cancel()
+        menuChordWaitEnd = Task { [weak self] in
+            try? await Task.sleep(for: Self.menuChordWaitTime)
+            guard let self, !Task.isCancelled else { return }
+            self.endMenuChordWait()
+            self.pushScreenButtons()
+        }
+    }
+
+    private func endMenuChordWait() {
+        menuChordWait = 0
+        menuChordWaitEnd?.cancel()
+        menuChordWaitEnd = nil
+    }
+
+    private func tapMenuChord(_ buttons: UInt32) {
+        menuChordTap |= buttons
+        menuChordTapEnd?.cancel()
+        menuChordTapEnd = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard let self, !Task.isCancelled else { return }
+            self.menuChordTap = 0
+            self.menuChordTapEnd = nil
+            self.pushScreenButtons()
         }
     }
 
@@ -655,7 +775,10 @@ final class Controllers {
     ) -> EngineController {
         let map = buttonMap(for: kind)
         let menuHoldsPS = inputSource.map(homeKeptBySystem.contains) ?? false
-        let mapped = Self.consoleState(pressed, map: map, inGame: true, menuApart: menuHoldsPS)
+        // A Create or Options press waiting to see if it is the quick menu's chord stays back,
+        // and one let go while it waited goes as a tap.
+        let mapped = Self.consoleState(pressed & ~menuChordWait, map: map, inGame: true, menuApart: menuHoldsPS)
+        let chordTap = menuChordTap == 0 ? PadState() : map.state(for: PadButton.all(in: menuChordTap).map(InputSource.pad))
         var state = Self.state(of: pad, buttons: mapped.buttons)
         if psTapping { state.buttons |= Self.psBit }
         let menu = menuHoldsPS
@@ -666,7 +789,7 @@ final class Controllers {
             Self.applyDeadzone(deadzone.left, &state.leftX, &state.leftY)
             Self.applyDeadzone(deadzone.right, &state.rightX, &state.rightY)
         }
-        return keyboardMouse.merged(into: menu.merged(into: mapped.merged(into: state)))
+        return keyboardMouse.merged(into: chordTap.merged(into: menu.merged(into: mapped.merged(into: state))))
     }
 
     private func quickPlay() {
@@ -1027,7 +1150,9 @@ final class Controllers {
                 return event
             }
             // ⌘ shortcuts (⌘Q, ⌘W, ⌘K and the rest) still reach the menus.
-            let shortcut = (event.type == .keyDown || event.type == .keyUp) && event.modifierFlags.contains(.command)
+            // F10 too: the quick menu's other key (`isMenuKey`), whichever monitor runs first.
+            let shortcut = (event.type == .keyDown || event.type == .keyUp)
+                && (event.modifierFlags.contains(.command) || Self.isMenuKey(event))
             let captured = MainActor.assumeIsolated { self?.pointerCaptured == true }
             return captured && !shortcut ? nil : event
         }) {

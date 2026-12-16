@@ -898,6 +898,8 @@ struct StreamControls {
     var canPictureInPicture: Bool
     var inPictureInPicture: Bool
     let togglePictureInPicture: () -> Void
+    /// Whether a window is this stream's game window (on a Mac, F10 there opens its quick menu).
+    let isWindow: (AnyObject) -> Bool
 }
 
 extension Library {

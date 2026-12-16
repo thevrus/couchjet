@@ -286,13 +286,15 @@ struct StreamView: View {
                           hdr: console.model == .ps5 && screenShowsHDR ? askedHDR : nil,
                           // The presenter never sharpens HDR, so the switch would claim nothing.
                           sharpen: window?.onBuiltInDisplay == true && !streamIsHDR ? sharpen : nil,
-                          deband: deband, chroma: chroma, fit: $pictureFit,
+                          deband: deband, chroma: chroma, smoothMotion: smoothMotionOffer,
+                          chordOpens: controllers.menuChordWorks, fit: $pictureFit,
                           turningOff: session.isTurningOff,
                           notice: session.turnOffError,
                           setQuality: { quickMenuOpen = false; switchPicture(to: $0) },
                           setHDR: { quickMenuOpen = false; switchHDR(to: $0) },
                           toggleSharpen: { sharpen.toggle() },
                           toggleDeband: { deband.toggle() }, toggleChroma: { chroma.toggle() },
+                          toggleSmoothMotion: { generatedFrames.toggle() },
                           press: { controllers.tap($0) },
                           toggleMic: toggleMic, toggleSound: { soundMuted.toggle() },
                           resume: toggleQuickMenu, end: { dismiss() }, endAndRest: endAndRest)
@@ -615,7 +617,7 @@ struct StreamView: View {
             canQuickMenu: state.phase == .streaming, toggleQuickMenu: toggleQuickMenu,
             toggleBar: toggleBar,
             canPictureInPicture: canPiP && state.phase == .streaming, inPictureInPicture: state.pip,
-            togglePictureInPicture: togglePiP)
+            togglePictureInPicture: togglePiP, isWindow: { $0 === window })
     }
 
     /// A full-screen stream lives in its own Space; after a switch away, AppKit brings back only
@@ -735,6 +737,12 @@ struct StreamView: View {
         }
         #endif
         // iPadOS: the game is a full-screen cover over the library, already in front.
+    }
+
+    /// The quick menu's "Smoother motion" switch, offered where Settings offers it: a chip with the
+    /// interpolator and a display fast enough to show generated frames (`GeneratedFramesReach`).
+    private var smoothMotionOffer: Bool? {
+        GeneratedFramesReach.now.available ? generatedFrames : nil
     }
 
     /// Opens or closes the quick menu; only once the game is up and not mid-switch.

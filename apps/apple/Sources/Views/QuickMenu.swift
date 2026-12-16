@@ -25,6 +25,10 @@ struct QuickMenu: View {
     let deband: Bool
     /// The finer filter for the picture's colour, for crisper coloured text and icons.
     let chroma: Bool
+    /// "Smoother motion" (generated frames); nil where no display can show them.
+    let smoothMotion: Bool?
+    /// Holding Create and Options opens and closes this menu on the pad playing (`menuChordWorks`).
+    let chordOpens: Bool
     /// The "Picture fit" setting, changed from here for the next frame.
     @Binding var fit: PictureFit
     let turningOff: Bool
@@ -35,6 +39,7 @@ struct QuickMenu: View {
     let toggleSharpen: () -> Void
     let toggleDeband: () -> Void
     let toggleChroma: () -> Void
+    let toggleSmoothMotion: () -> Void
     /// A short press of a console button (rp-proto BUTTON_* bit) for a player without a pad.
     let press: (UInt32) -> Void
     let toggleMic: () -> Void
@@ -97,6 +102,17 @@ struct QuickMenu: View {
         .accessibilityLabel("Quick menu")
     }
 
+    /// Every way to open and close this menu, where Resume says so.
+    private var openKeys: String {
+        #if os(macOS)
+        var ways = ["⌘K", "F10"]
+        #else
+        var ways = ["⌘K"]
+        #endif
+        if chordOpens { ways.append("holding Create and Options") }
+        return "Back to the game. \(ways.formatted(.list(type: .or))) opens and closes this menu."
+    }
+
     /// PS, Create and Options as on the pad, for a player with only a mouse.
     private static let consoleButtons: [(title: String, symbol: String, bit: UInt32, help: String)] = [
         ("PS", "playstation.logo", Controllers.psBit, "Press the PS button on the console"),
@@ -125,7 +141,7 @@ struct QuickMenu: View {
                 .buttonStyle(.plain)
                 .glassEffect(.regular.tint(.white).interactive(), in: .capsule)
                 .keyboardShortcut(.cancelAction)
-                .help("Back to the game")
+                .help(openKeys)
                 HStack(spacing: 8) {
                     if let micMuted {
                         Button(action: toggleMic) {
@@ -174,6 +190,10 @@ struct QuickMenu: View {
                                    isOn: Binding(get: { deband }, set: { _ in toggleDeband() }))
                             Toggle("Crisper Color Edges",
                                    isOn: Binding(get: { chroma }, set: { _ in toggleChroma() }))
+                            if let smoothMotion {
+                                Toggle("Smoother Motion",
+                                       isOn: Binding(get: { smoothMotion }, set: { _ in toggleSmoothMotion() }))
+                            }
                         }
                         Section {
                             Picker("Picture Fit", selection: $fit) {
