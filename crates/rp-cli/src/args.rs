@@ -130,11 +130,12 @@ pub fn lookup<'c>(consoles: &'c Consoles, name: Option<&str>) -> Result<&'c Entr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rp_proto::target::Console;
 
     fn saved() -> Consoles {
         let mut c = Consoles::default();
-        c.upsert(Entry { name: "den".into(), ip: "10.0.0.7".parse().unwrap(), regist: "/k/den.regist".into(), ps4: false });
-        c.upsert(Entry { name: "attic".into(), ip: "10.0.0.8".parse().unwrap(), regist: "/k/attic.regist".into(), ps4: true });
+        c.upsert(Entry { name: "den".into(), ip: "10.0.0.7".parse().unwrap(), regist: "/k/den.regist".into(), console: Console::Ps5 });
+        c.upsert(Entry { name: "attic".into(), ip: "10.0.0.8".parse().unwrap(), regist: "/k/attic.regist".into(), console: Console::Ps4 });
         c.set_default("den");
         c
     }
@@ -177,7 +178,7 @@ mod tests {
     fn a_saved_console_named_like_the_first_argument_is_refused() {
         let is_file = |a: &str| a.ends_with(".jpg");
         let mut c = saved();
-        c.upsert(Entry { name: "x.jpg".into(), ip: "10.0.0.9".parse().unwrap(), regist: "/k/x".into(), ps4: false });
+        c.upsert(Entry { name: "x.jpg".into(), ip: "10.0.0.9".parse().unwrap(), regist: "/k/x".into(), console: Console::Ps5 });
         let e = check_collision(&["x.jpg"], is_file, || Ok(c.clone())).unwrap_err();
         assert_eq!(e.code, 2);
         assert!(e.msg.contains("both a saved console and a button/output file"));
