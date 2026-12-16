@@ -1,17 +1,22 @@
 //! The `.regist` key file: pairing writes it, `rp play`/`rp stream` and the apps read it.
 //! One `key value` line per field (`target`, `nickname`, `mac`, `rp-regist-key`, `rp-key`),
-//! keys as hex. `Debug` never shows key bytes.
+//! keys as hex. `Debug` never shows key bytes. The files live in [`config_dir`], one per
+//! console, named `<mac>.regist`.
 
 use rp_proto::regist::RegistResult;
+use rp_proto::target::Target;
+use rp_sys::atomic_file::{self, Existing};
 use std::fmt;
+use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct RegistFile {
-    /// The pairing's `Target` in `Debug` form, e.g. `Ps5_1`.
-    pub target: Option<String>,
+    /// The console generation the pairing was made for; `None` when the file names none (or one
+    /// this build does not know).
+    pub target: Option<Target>,
     /// The console's name at pairing time; may contain spaces.
     pub nickname: Option<String>,
     /// The console's MAC as hex without separators, the form its discovery host-id uses.
@@ -36,7 +41,7 @@ impl fmt::Debug for RegistFile {
 /// Every field of a file, keys or not. A field's last line wins.
 #[derive(Default)]
 struct Fields {
-    target: Option<String>,
+    target: Option<Target>,
     nickname: Option<String>,
     mac: Option<String>,
     regist_key: Option<[u8; 16]>,
@@ -53,7 +58,7 @@ impl Fields {
             let value = value.trim();
             let text = (!value.is_empty()).then(|| value.to_owned());
             match key {
-                "target" => f.target = text,
+                "target" => f.target = target_from_text(value),
                 "nickname" => f.nickname = text,
                 "mac" => f.mac = text,
                 "rp-regist-key" => f.regist_key = value.split_whitespace().next().and_then(parse_hex16),
@@ -76,17 +81,84 @@ fn parse_hex16(v: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
+/// How the file writes each [`Target`]. Stored data: a name here never changes, whatever the
+/// enum's variants are called.
+const TARGETS: [(Target, &str); 6] = [
+    (Target::Ps4Unknown, "Ps4Unknown"),
+    (Target::Ps4_8, "Ps4_8"),
+    (Target::Ps4_9, "Ps4_9"),
+    (Target::Ps4_10, "Ps4_10"),
+    (Target::Ps5Unknown, "Ps5Unknown"),
+    (Target::Ps5_1, "Ps5_1"),
+];
+
+/// The file's name for `t`, e.g. `Ps5_1`.
+pub fn target_text(t: Target) -> &'static str {
+    TARGETS.iter().find(|(x, _)| *x == t).map_or("", |(_, s)| s)
+}
+
+fn target_from_text(s: &str) -> Option<Target> {
+    TARGETS.iter().find(|(_, x)| *x == s).map(|(t, _)| *t)
+}
+
+/// `$XDG_CONFIG_HOME/rp`, else `$HOME/.config/rp`: where `rp` keeps its pairings and its console
+/// list. The Apple app keeps its pairings in `~/.config/rp` too (`Pairing.swift`).
+pub fn config_dir() -> Option<PathBuf> {
+    config_dir_from(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"))
+}
+
+/// [`config_dir`] from the two variables' values.
+fn config_dir_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    match xdg.filter(|x| !x.is_empty()) {
+        Some(x) => Some(PathBuf::from(x).join("rp")),
+        None => home.filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".config").join("rp")),
+    }
+}
+
+/// Whether two console names are one name: case, accents and the curly apostrophe are
+/// ignored, so the console's "Ann’s PS5" is the "ann's ps5" someone typed. The apps match the
+/// home-network console to the account's by this rule.
+pub fn same_console_name(a: &str, b: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization as _;
+    use unicode_normalization::char::is_combining_mark;
+    let plain = |s: &str| -> String {
+        s.replace('\u{2019}', "'").nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
+    };
+    plain(a) == plain(b)
+}
+
+/// Why [`RegistFile::save_new_pairing`] did not save the pairing in place. Either way the keys
+/// went to a side file when that could be written (`aside`): keys a console handed out are
+/// never dropped.
+#[derive(Debug)]
+pub enum SaveError {
+    /// A pairing for the same console (MAC) or name is already there, or the folder could not
+    /// be read to tell. It is left as it is.
+    AlreadyPaired { aside: io::Result<PathBuf> },
+    /// The pairing could not be written in place.
+    NotSaved { error: io::Error, aside: io::Result<PathBuf> },
+}
+
+/// Whether a new pairing may replace one already saved for the same console.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved {
+    /// The same console's older files are moved to `.bak` ([`RegistFile::save`]).
+    Replace,
+    /// A pairing for the same console or name stops the save ([`SaveError::AlreadyPaired`]).
+    Keep,
+}
+
 /// Lowercase hex, two digits per byte: the `.regist` text form of a key or MAC.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl RegistFile {
-    /// What a registration returned, in the form pairing saves: the target in `Debug` form,
-    /// the nickname, the MAC as lowercase hex, and both keys.
+    /// What a registration returned, in the form pairing saves: the target, the nickname, the
+    /// MAC as lowercase hex, and both keys.
     pub fn from_result(r: &RegistResult) -> RegistFile {
         RegistFile {
-            target: Some(format!("{:?}", r.target)),
+            target: Some(r.target),
             nickname: Some(r.server_nickname.clone()),
             mac: Some(hex(&r.server_mac)),
             regist_key: r.rp_regist_key,
@@ -95,8 +167,8 @@ impl RegistFile {
     }
 
     /// The `.regist` files in `dir` that are already a pairing for this console: the file
-    /// [`Self::save`] would write to, and any whose `mac` (any case) or `nickname` (ASCII case
-    /// ignored) matches. Files are read for those two lines only, keys or not. A missing
+    /// [`Self::save`] would write to, and any whose `mac` (any case) or `nickname`
+    /// ([`same_console_name`]) matches. Files are read for those two lines only, keys or not. A missing
     /// `dir` has none.
     pub fn existing(dir: &Path, mac: Option<&str>, nickname: Option<&str>) -> io::Result<Vec<PathBuf>> {
         let entries = match fs::read_dir(dir) {
@@ -104,16 +176,18 @@ impl RegistFile {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
-        let same = |a: Option<&str>, b: Option<&str>| matches!((a, b), (Some(a), Some(b)) if !a.is_empty() && a.eq_ignore_ascii_case(b));
+        let (mac, nickname) = (mac.filter(|s| !s.is_empty()), nickname.filter(|s| !s.is_empty()));
         let mut found = Vec::new();
         for entry in entries {
             let path = entry?.path();
             if !path.extension().is_some_and(|e| e == "regist") {
                 continue;
             }
-            let named_for_mac = mac.is_some_and(|m| !m.is_empty() && path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(m)));
+            let named_for_mac = mac.is_some_and(|m| path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(m)));
             let f = fs::read_to_string(&path).map(|t| Fields::parse(&t)).unwrap_or_default();
-            if named_for_mac || same(mac, f.mac.as_deref()) || same(nickname, f.nickname.as_deref()) {
+            let same_mac = matches!((mac, f.mac.as_deref()), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b));
+            let same_name = matches!((nickname, f.nickname.as_deref()), (Some(a), Some(b)) if same_console_name(a, b));
+            if named_for_mac || same_mac || same_name {
                 found.push(path);
             }
         }
@@ -141,7 +215,7 @@ impl RegistFile {
 
     /// The keys for a console found by discovery: the file in `dir` whose `mac` matches
     /// `host_id` (any case); else, only when either side has no MAC, the file whose `nickname`
-    /// is `name`. Files that don't parse are skipped; files are tried in name order.
+    /// is `name` ([`same_console_name`]). Files that don't parse are skipped; files are tried in name order.
     pub fn find(dir: &Path, host_id: Option<&str>, name: &str) -> Option<RegistFile> {
         let mut paths: Vec<PathBuf> = fs::read_dir(dir)
             .ok()?
@@ -157,7 +231,7 @@ impl RegistFile {
             return files.into_iter().nth(i);
         }
         // By name only where a MAC can't decide: two consoles may share a name.
-        files.into_iter().find(|f| (host_id.is_none() || f.mac.is_none()) && f.nickname.as_deref() == Some(name))
+        files.into_iter().find(|f| (host_id.is_none() || f.mac.is_none()) && f.nickname.as_deref().is_some_and(|n| same_console_name(n, name)))
     }
 
     /// One `key value` per line, keys as lowercase hex.
@@ -166,7 +240,7 @@ impl RegistFile {
         let nickname = self.nickname.as_deref().unwrap_or_default().replace(['\n', '\r'], " ");
         format!(
             "target {}\nnickname {}\nmac {}\nrp-regist-key {}\nrp-key {}\n",
-            self.target.as_deref().unwrap_or_default(),
+            self.target.map_or("", target_text),
             nickname,
             self.mac.as_deref().unwrap_or_default(),
             hex(&self.regist_key),
@@ -182,12 +256,7 @@ impl RegistFile {
         let mac = self.file_mac()?;
         create_private_dir(dir)?;
         let path = dir.join(format!("{mac}.regist"));
-        let tmp = dir.join(format!(".{mac}.regist.tmp"));
-        {
-            let mut f = create_private_file(&tmp)?;
-            f.write_all(self.to_text().as_bytes())?;
-            f.sync_all()?;
-        }
+        let staged = atomic_file::stage(&path, self.to_text().as_bytes(), 0o600)?;
         for entry in fs::read_dir(dir)? {
             let old = entry?.path();
             if old.extension().is_some_and(|e| e == "regist") && mac_of(&old).is_some_and(|m| m.eq_ignore_ascii_case(mac)) {
@@ -198,7 +267,7 @@ impl RegistFile {
         if fs::symlink_metadata(&path).is_ok() {
             move_to_backup(&path)?;
         }
-        fs::rename(&tmp, &path)?;
+        staged.put(&path, Existing::Replace)?;
         Ok(path)
     }
 
@@ -208,18 +277,36 @@ impl RegistFile {
     pub fn save_aside(&self, dir: &Path) -> io::Result<PathBuf> {
         let mac = self.file_mac()?;
         create_private_dir(dir)?;
+        let first = dir.join(format!("{mac}.regist.new"));
+        let staged = atomic_file::stage(&first, self.to_text().as_bytes(), 0o600)?;
         for n in 1u32.. {
-            let path = dir.join(if n == 1 { format!("{mac}.regist.new") } else { format!("{mac}.regist.new{n}") });
-            let mut f = match create_new_private_file(&path) {
-                Ok(f) => f,
+            let path = if n == 1 { first.clone() } else { dir.join(format!("{mac}.regist.new{n}")) };
+            match staged.put(&path, Existing::Keep) {
+                Ok(()) => return Ok(path),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
-            };
-            f.write_all(self.to_text().as_bytes())?;
-            f.sync_all()?;
-            return Ok(path);
+            }
         }
         unreachable!("u32 side file names exhausted")
+    }
+
+    /// Whether a pairing named `name` is saved in `dir` (see [`Self::existing`]): checked
+    /// before registering, which adds this device on the console.
+    pub fn name_taken(dir: &Path, name: &str) -> io::Result<bool> {
+        Ok(!Self::existing(dir, None, Some(name))?.is_empty())
+    }
+
+    /// Saves a pairing just made, by the one policy every front end uses. With
+    /// [`Saved::Keep`], a pairing already in `dir` for the same MAC or nickname (or a folder that
+    /// cannot be read) is left alone. When the pairing cannot go in place, the keys go to a side
+    /// file ([`Self::save_aside`]).
+    pub fn save_new_pairing(&self, dir: &Path, saved: Saved) -> Result<PathBuf, SaveError> {
+        let clash = saved == Saved::Keep
+            && Self::existing(dir, self.mac.as_deref(), self.nickname.as_deref()).map_or(true, |f| !f.is_empty());
+        if clash {
+            return Err(SaveError::AlreadyPaired { aside: self.save_aside(dir) });
+        }
+        self.save(dir).map_err(|error| SaveError::NotSaved { error, aside: self.save_aside(dir) })
     }
 
     /// The `mac`, checked to be hex: it becomes a file name.
@@ -260,39 +347,13 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)
 }
 
-#[cfg(unix)]
-fn create_private_file(path: &Path) -> io::Result<fs::File> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-    // `mode` applies only on create; a leftover tmp file may be looser.
-    f.set_permissions(fs::Permissions::from_mode(0o600))?;
-    Ok(f)
-}
-
-/// Fails with `AlreadyExists` rather than open anything already there (a symlink included).
-#[cfg(unix)]
-fn create_new_private_file(path: &Path) -> io::Result<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
-}
-
-#[cfg(not(unix))]
-fn create_new_private_file(path: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new().write(true).create_new(true).open(path)
-}
-
-#[cfg(not(unix))]
-fn create_private_file(path: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new().write(true).create(true).truncate(true).open(path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn regist(mac: &str, key: u8) -> RegistFile {
         RegistFile {
-            target: Some("Ps5_1".into()),
+            target: Some(Target::Ps5_1),
             nickname: Some("Living\nRoom".into()),
             mac: Some(mac.into()),
             regist_key: [key; 16],
@@ -339,6 +400,31 @@ mod tests {
         assert_eq!(f.nickname.as_deref(), Some("My  PS5"));
         assert_eq!(f.mac.as_deref(), Some("AABBCCDDEEFF"));
         assert_eq!((f.regist_key, f.rp_key), ([7; 16], [0xab; 16]));
+    }
+
+    #[test]
+    fn config_dir_prefers_xdg() {
+        let o = |s: &str| Some(OsString::from(s));
+        assert_eq!(config_dir_from(o("/x"), o("/h")), Some(PathBuf::from("/x/rp")));
+        assert_eq!(config_dir_from(o(""), o("/h")), Some(PathBuf::from("/h/.config/rp")));
+        assert_eq!(config_dir_from(None, None), None);
+    }
+
+    #[test]
+    fn names_match_without_case_accents_or_the_curly_apostrophe() {
+        assert!(same_console_name("Ann\u{2019}s PS5", "ann's ps5"));
+        assert!(same_console_name("Salle de séjour", "SALLE DE SEJOUR"));
+        assert!(!same_console_name("Den", "Den 2"));
+    }
+
+    #[test]
+    fn every_target_reads_back_as_written() {
+        for (t, text) in TARGETS {
+            assert_eq!(target_text(t), text);
+            let f = RegistFile { target: Some(t), ..regist("aabbccddeeff", 1) };
+            assert_eq!(RegistFile::parse(&f.to_text()).unwrap().target, Some(t));
+        }
+        assert_eq!(target_from_text("Ps6"), None);
     }
 
     #[test]
@@ -469,7 +555,7 @@ mod tests {
         assert_eq!(
             f,
             RegistFile {
-                target: Some("Ps5_1".into()),
+                target: Some(Target::Ps5_1),
                 nickname: Some("Living Room".into()),
                 mac: Some("aabbcc0d0e0f".into()),
                 regist_key: [0x11; 16],

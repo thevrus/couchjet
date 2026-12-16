@@ -6,7 +6,7 @@
 use crate::args::{Fail, plain};
 use crate::consoles;
 use crate::session::interrupt;
-use rp_core::{RegistFile, RemoteLink};
+use rp_core::{RegistFile, RemoteLink, SaveError, Saved};
 use rp_psn::{Account, ConsoleRef, NotPlayable};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -98,8 +98,7 @@ pub fn register(args: &[&str]) -> Result<(), Fail> {
     interrupt::install();
     let link = link(opts.name, &interrupt::HIT)?;
     eprintln!("registering with the console");
-    let (result, link) = rp_core::register_remote(link, &interrupt::HIT).map_err(|e| e.to_string())?;
-    let file = RegistFile::from_result(&result);
+    let (file, link) = rp_core::register_remote(link, &interrupt::HIT).map_err(|e| e.to_string())?;
     // Keys on disk before the link is dropped: leaving the PSN session is a network call a
     // second Ctrl-C can cut short.
     let saved = save_pairing(&file, &dir, opts.replace);
@@ -109,24 +108,23 @@ pub fn register(args: &[&str]) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Saves `file` as the console's pairing in `dir`. Without `replace`, a pairing already there
-/// for the same MAC or nickname is left alone and the new keys go to a side file
-/// ([`RegistFile::save_aside`]), and so does anything [`RegistFile::save`] fails on: keys the
-/// console handed out are never dropped. With `replace`, the same console's older files are
-/// moved to `.bak` by [`RegistFile::save`], never overwritten.
+/// Saves `file` as the console's pairing in `dir` ([`RegistFile::save_new_pairing`]): with
+/// `replace` the same console's older files are moved to `.bak`; without it a pairing already
+/// there for the same MAC or nickname is left alone. Keys that cannot go in place are kept in a
+/// side file.
 fn save_pairing(file: &RegistFile, dir: &Path, replace: bool) -> Result<PathBuf, Fail> {
     let name = plain(file.nickname.as_deref().unwrap_or("this console"));
-    // A directory that cannot be read counts as a clash: nothing in it is put at risk.
-    let clash = !replace && RegistFile::existing(dir, file.mac.as_deref(), file.nickname.as_deref()).map_or(true, |f| !f.is_empty());
-    let why = if clash {
-        format!("A pairing for {name} (same console or same name) is already saved in {}.", dir.display())
-    } else {
-        match file.save(dir) {
-            Ok(path) => return Ok(path),
-            Err(e) => format!("Could not save the keys for {name} in {}: {e}.", dir.display()),
+    let saved = if replace { Saved::Replace } else { Saved::Keep };
+    let (why, aside) = match file.save_new_pairing(dir, saved) {
+        Ok(path) => return Ok(path),
+        Err(SaveError::AlreadyPaired { aside }) => {
+            (format!("A pairing for {name} (same console or same name) is already saved in {}.", dir.display()), aside)
+        }
+        Err(SaveError::NotSaved { error, aside }) => {
+            (format!("Could not save the keys for {name} in {}: {error}.", dir.display()), aside)
         }
     };
-    match file.save_aside(dir) {
+    match aside {
         Ok(aside) => Err(Fail::from(format!(
             "{why}\nThe console registered this device, so the new keys are kept in {}.\n\
              To use them, move the old pairing file out of that directory, then rename this file \
@@ -139,8 +137,7 @@ fn save_pairing(file: &RegistFile, dir: &Path, replace: bool) -> Result<PathBuf,
 
 /// Before PSN: refuses when a pairing named `name` is saved in `dir`.
 fn refuse_existing(dir: &Path, name: &str) -> Result<(), Fail> {
-    let found = RegistFile::existing(dir, None, Some(name)).map_err(|e| format!("could not read {}: {e}", dir.display()))?;
-    if found.is_empty() {
+    if !RegistFile::name_taken(dir, name).map_err(|e| format!("could not read {}: {e}", dir.display()))? {
         return Ok(());
     }
     Err(Fail::from(format!(
@@ -212,7 +209,7 @@ mod tests {
     /// A registration's result as `register` saves it. No console or PSN involved.
     fn registered(mac: &str, nickname: &str, key: u8) -> RegistFile {
         RegistFile {
-            target: Some("Ps5_1".into()),
+            target: Some(rp_proto::target::Target::Ps5_1),
             nickname: Some(nickname.into()),
             mac: Some(mac.into()),
             regist_key: [key; 16],

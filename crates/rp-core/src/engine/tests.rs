@@ -766,13 +766,13 @@ fn passcode_request_then_submit_starts_the_session() {
     thread::sleep(Duration::from_millis(600));
     console.send(msg::HEARTBEAT_REQ, &[]);
     console.recv_until(msg::HEARTBEAT_REP);
-    assert!(inner.passcode.submit("12x4").is_err());
-    inner.passcode.submit("0429").unwrap();
+    assert!(inner.passcode().submit("12x4").is_err());
+    inner.passcode().submit("0429").unwrap();
     assert_eq!(console.recv_until(msg::LOGIN_PIN_REP), b"0429");
     console.send(msg::LOGIN, &[0]);
     console.session_id();
     assert_eq!(client.join().unwrap(), Ok(()));
-    assert!(inner.passcode.submit("0429").is_err(), "nothing pending after login");
+    assert!(inner.passcode().submit("0429").is_err(), "nothing pending after login");
 }
 
 #[test]
@@ -780,13 +780,13 @@ fn wrong_passcode_asks_again_once() {
     let (inner, rx) = test_inner();
     let (mut console, client) = login_with_passcode_request(&inner, LONG);
     assert!(!next_passcode_event(&rx));
-    inner.passcode.submit("1111").unwrap();
+    inner.passcode().submit("1111").unwrap();
     assert_eq!(console.recv_until(msg::LOGIN_PIN_REP), b"1111");
     // The console re-asks on LOGIN = 1; a console may also repeat the request. One prompt only.
     console.send(msg::LOGIN, &[1]);
     console.send(msg::LOGIN_PIN_REQ, &[]);
     assert!(next_passcode_event(&rx), "second request says the last one was wrong");
-    inner.passcode.submit("2222").unwrap();
+    inner.passcode().submit("2222").unwrap();
     assert_eq!(console.recv_until(msg::LOGIN_PIN_REP), b"2222");
     console.send(msg::LOGIN, &[0]);
     console.session_id();
@@ -801,10 +801,10 @@ fn stop_cancels_the_passcode_wait() {
     let (_console, client) = login_with_passcode_request(&inner, LONG);
     next_passcode_event(&rx);
     let t = Instant::now();
-    inner.stop.store(true, Ordering::SeqCst);
+    inner.stop();
     assert_eq!(client.join().unwrap(), Err("stopped".into()));
     assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
-    assert!(inner.passcode.submit("1234").is_err());
+    assert!(inner.passcode().submit("1234").is_err());
 }
 
 #[test]
@@ -816,7 +816,7 @@ fn passcode_request_on_a_reconnect_ends_at_once() {
     assert_eq!(client.join().unwrap(), Err("passcode on restart".into()));
     assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
     assert!(rx.try_iter().all(|e| !matches!(e, SessionEvent::PasscodeNeeded { .. })), "no prompt");
-    assert!(inner.passcode.submit("1234").is_err());
+    assert!(inner.passcode().submit("1234").is_err());
 }
 
 #[test]
@@ -829,5 +829,5 @@ fn passcode_wait_expires_with_a_plain_error() {
     let e = client.join().unwrap().unwrap_err();
     assert!(t.elapsed() >= Duration::from_millis(350), "{:?}", t.elapsed());
     assert!(e.contains("passcode") && !e.contains("PIN"), "{e}");
-    assert!(inner.passcode.submit("1234").is_err(), "nothing pending after the wait ended");
+    assert!(inner.passcode().submit("1234").is_err(), "nothing pending after the wait ended");
 }

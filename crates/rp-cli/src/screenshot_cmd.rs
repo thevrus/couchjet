@@ -4,7 +4,7 @@
 //! at most 1920 px. It shows the game's picture, so keep it local.
 
 use crate::args::Fail;
-use crate::atomic_file::{self, Existing};
+use rp_sys::atomic_file::{self, Existing};
 use crate::session::headless;
 use serde_json::{Value, json};
 use std::net::IpAddr;

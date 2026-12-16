@@ -175,7 +175,7 @@ pub(crate) fn spawn(sink: Arc<dyn EventSink>, mut report: Option<ReportHook>) ->
     let q = Arc::new(EventQueue { state: Mutex::default(), cv: Condvar::new() });
     let reader = q.clone();
     let r = std::thread::Builder::new().name("rp-events".into()).spawn(move || {
-        crate::qos::set_current(crate::qos::Qos::UserInitiated);
+        rp_sys::qos::set_current(rp_sys::qos::Qos::UserInitiated);
         while let Some(item) = reader.pop() {
             match item {
                 Item::Event(ev) => sink.on_event(ev),

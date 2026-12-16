@@ -91,20 +91,13 @@ pub fn list(json: bool) -> Result<(), Fail> {
     Ok(())
 }
 
-/// The wake credential, the way the app derives it (`wake_credential` in rp-core's engine):
-/// the regist key's bytes up to the first NUL, read as ASCII hex.
-pub fn wake_credential(regist_key: &[u8; 16]) -> Option<u64> {
-    let len = regist_key.iter().position(|&b| b == 0).unwrap_or(16);
-    u64::from_str_radix(std::str::from_utf8(&regist_key[..len]).ok()?, 16).ok()
-}
-
 /// Address, credential and console type for waking a saved console.
 pub fn wake_for(name: Option<&str>) -> Result<(IpAddr, u64, Console), Fail> {
     let all = load_all()?;
     let e = lookup(&all, name)?;
     // `RegistFile::load` reads only, and its errors name the path or the bad field, never a key.
     let regist = RegistFile::load(Path::new(&e.regist))?;
-    let cred = wake_credential(&regist.regist_key)
+    let cred = rp_proto::discovery::wake_credential(&regist.regist_key)
         .ok_or_else(|| Fail::from("this regist file has no wake credential (its registration key is not hex text), so pass the key: rp wake <ip> <regist-key-hex>".to_string()))?;
     Ok((e.ip, cred, e.console))
 }
@@ -112,17 +105,6 @@ pub fn wake_for(name: Option<&str>) -> Result<(IpAddr, u64, Console), Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn credential_is_hex_text_up_to_the_nul() {
-        let mut k = [0u8; 16];
-        k[..8].copy_from_slice(b"1234abcd");
-        assert_eq!(wake_credential(&k), Some(0x1234abcd));
-        assert_eq!(wake_credential(&[b'f'; 16]), Some(u64::MAX));
-        // Binary keys and empty keys give nothing, and the error says no more than that.
-        assert_eq!(wake_credential(&[0xFF; 16]), None);
-        assert_eq!(wake_credential(&[0; 16]), None);
-    }
 
     fn tried(path: &str) -> Result<(), Fail> {
         // Paths do not need to exist for the round-trip check, so build the list directly.

@@ -4,7 +4,6 @@
 
 use super::{us_since, Meter, PathFacts, SendErrors};
 use crate::events::EventBatch;
-use crate::netcheck::Link;
 use crate::pipeline::Pipeline;
 use crate::stream::io::{Configure, InputTx, NetSample, StreamIo};
 use crate::{Inner, SessionEvent};
@@ -65,7 +64,7 @@ pub(super) struct LiveIo<'a> {
 impl<'a> LiveIo<'a> {
     /// `input_sock`: a clone of the stream socket, for the input thread.
     pub(super) fn new(s: Stream<'a>, cx: Session<'a>, input_sock: UdpSocket) -> Self {
-        let events = s.inner.events.batch();
+        let events = s.inner.events().batch();
         let send_errors = cx.meter.send_errors();
         let input = InputGuard { stop: Arc::new(AtomicBool::new(false)), inner: s.inner.clone(), h: None };
         let mic_frames = Vec::with_capacity(crate::mic::MIC_QUEUE);
@@ -128,7 +127,7 @@ impl StreamIo for LiveIo<'_> {
     /// Composed with the sink side and queued in the order NetCheck, Stats, Report. A
     /// `stream_end` sample only folds the last counts in.
     fn sample(&mut self, s: &NetSample) {
-        self.s.path.link = Link::from_u8(self.s.inner.link.load(Ordering::Relaxed));
+        self.s.path.link = self.s.inner.link();
         let (pipe, audio) = (self.s.pipe, &*self.cx.audio);
         let c = self.cx.meter.compose(s, &self.s.path, || pipe.stats(), || audio.stats());
         if let Some(c) = c.netcheck {
@@ -167,7 +166,7 @@ impl StreamIo for LiveIo<'_> {
     /// Drains what the app pushed. Closed, the queue is empty (muting clears it, pushes are
     /// refused); a frame that meets a closed mic is dropped here.
     fn mic(&mut self, out: &mut Vec<MicPacket>) -> bool {
-        let mic = &self.s.inner.mic;
+        let mic = self.s.inner.mic();
         mic.drain_into(&mut self.mic_frames);
         for f in self.mic_frames.drain(..) {
             if mic.is_open()
@@ -204,7 +203,7 @@ struct InputGuard {
 impl InputGuard {
     fn stop_and_join(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        self.inner.pad.wake();
+        self.inner.input().wake();
         if let Some(h) = self.h.take() {
             let _ = h.join();
         }
@@ -228,18 +227,18 @@ fn spawn_input(
     stop: Arc<AtomicBool>,
 ) -> io::Result<JoinHandle<()>> {
     thread::Builder::new().name("rp-input".into()).spawn(move || {
-        crate::qos::set_current(crate::qos::Qos::UserInteractive);
+        rp_sys::qos::set_current(rp_sys::qos::Qos::UserInteractive);
         let now = || us_since(base);
         let mut fs = FeedbackSender::new(version, now());
         // The queue outlives streams: start from where the pad is now, not a replay of presses
         // made during connect or a reconnect.
-        let latest = inner.pad.take_latest();
+        let latest = inner.input().take_latest();
         if let Some(st) = latest {
             fs.set_state(&st, now());
         }
         loop {
             // Copy out under the lock, record outside it: one history event per edge, in order.
-            let mut batch = inner.pad.take();
+            let mut batch = inner.input().take();
             while let Some(st) = batch.pop() {
                 fs.set_state(&st, now());
             }
@@ -254,12 +253,12 @@ fn spawn_input(
                     };
                 }
             }
-            let stopped = || stop.load(Ordering::Relaxed) || inner.stop.load(Ordering::Relaxed);
+            let stopped = || stop.load(Ordering::Relaxed) || inner.stopped();
             let timeout = || {
                 let t = now();
                 Duration::from_micros(fs.next_wake_us(t).saturating_sub(t).clamp(500, 200_000))
             };
-            if !inner.pad.wait(stopped, timeout) {
+            if !inner.input().wait(stopped, timeout) {
                 break;
             }
         }

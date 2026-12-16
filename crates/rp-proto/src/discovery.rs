@@ -54,7 +54,14 @@ pub fn srch_packet(console: Console) -> Vec<u8> {
     p
 }
 
-/// `credential` is the registration key parsed as hex.
+/// The `credential` of a [`wakeup_packet`]: the registration key's bytes up to the first NUL,
+/// read as ASCII hex. `None` for a key that is not hex text.
+pub fn wake_credential(regist_key: &[u8; 16]) -> Option<u64> {
+    let len = regist_key.iter().position(|&b| b == 0).unwrap_or(16);
+    u64::from_str_radix(std::str::from_utf8(&regist_key[..len]).ok()?, 16).ok()
+}
+
+/// `credential`: see [`wake_credential`].
 pub fn wakeup_packet(console: Console, credential: u64) -> Vec<u8> {
     let mut p = format!(
         "WAKEUP * HTTP/1.1\nclient-type:vr\nauth-type:R\nmodel:w\napp-type:r\n\
@@ -156,6 +163,17 @@ impl std::fmt::Display for Subnet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credential_is_hex_text_up_to_the_nul() {
+        let mut k = [0u8; 16];
+        k[..8].copy_from_slice(b"1234abcd");
+        assert_eq!(wake_credential(&k), Some(0x1234abcd));
+        assert_eq!(wake_credential(&[b'f'; 16]), Some(u64::MAX));
+        // Binary keys and empty keys give nothing, and the error says no more than that.
+        assert_eq!(wake_credential(&[0xFF; 16]), None);
+        assert_eq!(wake_credential(&[0; 16]), None);
+    }
 
     #[test]
     fn srch_matches_format() {

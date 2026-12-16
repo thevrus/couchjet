@@ -9,6 +9,8 @@ version.workspace = true
 getrandom = "0.4.3"
 rp-proto = { path = "../rp-proto" }
 rp-net = { path = "../rp-net" }
+rp-sys = { path = "../rp-sys" }
+unicode-normalization = "0.1"
 rp-media = { path = "../rp-media" }
 rp-audio = { path = "../rp-audio" }
 # The PSN session a console is reached through (`RemoteLink`).

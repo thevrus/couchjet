@@ -24,7 +24,8 @@ use rp_proto::mic::MicPacket;
 use rp_proto::stream::{Codec as ProtoCodec, StreamError};
 use rp_proto::takion::{TakionError, TakionState};
 
-const SECOND_US: u64 = 1_000_000;
+/// The stream clock counts microseconds.
+pub(crate) const SECOND_US: u64 = 1_000_000;
 /// Takion connect + BIG -> BANG -> STREAMINFO must finish within this.
 const HANDSHAKE_TIMEOUT_US: u64 = 10 * SECOND_US;
 /// Connected but nothing received this long (video, audio and heartbeat acks all stopped): the

@@ -2,7 +2,7 @@
 //! the Mach time-constraint policy: none of these threads has a fixed compute budget per period.
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Qos {
+pub enum Qos {
     /// `rp-session` (rx), `rp-input` and `rp-decode`: the same class, so a lock wait is no inversion.
     UserInteractive,
     /// `rp-events`: rumble and trigger effects, off the frame path.
@@ -22,7 +22,7 @@ mod sys {
 /// Sets the calling thread's QoS class at relative priority 0. Failure (EPERM once a thread has
 /// opted out with `pthread_setschedparam`) only leaves the inherited priority.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub(crate) fn set_current(q: Qos) {
+pub fn set_current(q: Qos) {
     let class = match q {
         Qos::UserInteractive => sys::QOS_CLASS_USER_INTERACTIVE,
         Qos::UserInitiated => sys::QOS_CLASS_USER_INITIATED,
@@ -32,7 +32,7 @@ pub(crate) fn set_current(q: Qos) {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-pub(crate) fn set_current(_: Qos) {}
+pub fn set_current(_: Qos) {}
 
 #[cfg(all(test, any(target_os = "macos", target_os = "ios")))]
 mod tests {

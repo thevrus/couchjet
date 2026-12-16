@@ -2,25 +2,7 @@
 //! of the real stream (loss, frame-arrival jitter). See docs/feature-specs.md §2.
 //! Thresholds are first guesses, to be tuned on real networks.
 
-/// How the client reaches the network, as the platform shell reports it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Link {
-    #[default]
-    Unknown = 0,
-    Wired = 1,
-    WiFi = 2,
-}
-
-impl Link {
-    pub(crate) fn from_u8(v: u8) -> Self {
-        match v {
-            1 => Link::Wired,
-            2 => Link::WiFi,
-            _ => Link::Unknown,
-        }
-    }
-}
+pub use rp_net::Link;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grade {

@@ -43,6 +43,10 @@ const PSN_MTU: u32 = 1400;
 
 /// How long the console has to confirm the switch to the stream connection.
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the probe on the second punched socket waits for the console's first answer. It
+/// answers there at once or not at all, before the switch to the stream connection, and the
+/// stream has a fallback: the connect should not stall on it.
+const PSN_FIRST_ANSWER_CAP: Duration = Duration::from_millis(1500);
 
 /// The PSN session a console is reached through: `rp_psn::Remote`, or a shell's wrapper that
 /// words its failures for a person.
@@ -119,7 +123,7 @@ impl Psn {
 impl Reach for Psn {
     /// PSN already found the console, and woke it.
     fn find(&mut self, cx: &mut Ctx<'_>) -> Result<Console, Fail> {
-        cx.inner.events.push(SessionEvent::Connecting);
+        cx.inner.events().push(SessionEvent::Connecting);
         // Measured on the stream socket during `open`; until then (and if that fails) the
         // stream uses `unmeasured`.
         cx.probe = Probe::Failed;
@@ -169,7 +173,7 @@ impl Psn {
             return Err(fatal("the PSN connection was already used"));
         }
         let link = &mut self.link;
-        let stopped = || cx.inner.stop.load(Ordering::SeqCst);
+        let stopped = || cx.inner.stopped();
         let (mut channel, keys) = regist_on(link)?;
         log!(cx.v, "registered through PSN");
 
@@ -232,19 +236,19 @@ fn regist_on(link: &RemoteLink) -> Result<(RudpChannel, RegistResult), Fail> {
 
 /// Registration only, for a lasting pairing without a PIN: the same exchange a PSN play
 /// session starts with, then nothing more. No session request and no control connection.
-/// On success the link comes back with the keys: save them first (`RegistFile::from_result`,
-/// never print them), then drop the link, which leaves its PSN session. Leaving is a network
+/// On success the link comes back with the pairing: save it first
+/// ([`crate::RegistFile::save_new_pairing`], never print the keys), then drop the link, which leaves its PSN session. Leaving is a network
 /// call a second Ctrl-C can cut short, so it must not come before the keys are on disk. On
 /// failure the link is dropped here.
 ///
 /// `stop` is looked at before the exchange; once started it runs to its RUDP timeouts
 /// (a few seconds when the console stays silent).
-pub fn register_remote(link: RemoteLink, stop: &AtomicBool) -> Result<(RegistResult, RemoteLink), SessionError> {
+pub fn register_remote(link: RemoteLink, stop: &AtomicBool) -> Result<(crate::RegistFile, RemoteLink), SessionError> {
     if stop.load(Ordering::SeqCst) {
         return Err(SessionError::Other("stopped".into()));
     }
     match regist_on(&link) {
-        Ok((_, keys)) => Ok((keys, link)),
+        Ok((_, keys)) => Ok((crate::RegistFile::from_result(&keys), link)),
         // A stop leaves no keys, so it is an error here.
         Err(f) => Err(f.end().err().unwrap_or_else(|| SessionError::Other("stopped".into()))),
     }
@@ -261,7 +265,7 @@ fn login_punch_switch(
     inner: &Inner,
     v: bool,
 ) -> Result<(bool, UdpSocket, Option<SenkushaResult>), Fail> {
-    let stopped = || inner.stop.load(Ordering::SeqCst);
+    let stopped = || inner.stopped();
     let log = CtrlLog { start: Instant::now(), v };
     let give_up = AtomicBool::new(false);
     let (tag, rng) = (u32::from_le_bytes(random()?), u64::from_le_bytes(random()?));
@@ -269,7 +273,7 @@ fn login_punch_switch(
         let punching = scope.spawn(|| {
             let sock = punch(&give_up)?;
             let t = Instant::now();
-            let measured = match probe::run_on(&sock, &inner.stop, &give_up, tag, rng) {
+            let measured = match probe::run_on(&sock, PSN_FIRST_ANSWER_CAP, || inner.stopped(), &give_up, tag, rng) {
                 Outcome::Measured(r) => {
                     log!(v, "senkusha on the stream socket: rtt {} us, mtu in {} out {}, {} ms", r.rtt_us, r.mtu_in, r.mtu_out, t.elapsed().as_millis());
                     Some(r)
@@ -516,7 +520,7 @@ mod tests {
         // A punch that would take two minutes, as one waiting for a silent console does.
         let mut punch: DataPunch = Box::new(move |give_up| {
             thread::sleep(Duration::from_millis(200));
-            stopper.stop.store(true, Ordering::SeqCst);
+            stopper.stop();
             let until = Instant::now() + Duration::from_secs(120);
             while Instant::now() < until {
                 if give_up.load(Ordering::SeqCst) {

@@ -9,8 +9,7 @@
 
 use crate::EngineFailure;
 use crate::remote::{Stage, failure};
-use rp_core::{RegistFile, SessionError, hex};
-use rp_proto::regist::RegistResult;
+use rp_core::{RegistFile, SaveError, Saved, SessionError, target_text};
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -94,29 +93,24 @@ fn other(message: impl Into<String>) -> PairingError {
 
 /// Pairs with the console at `host` using the 8-digit code on its screen, then saves the keys
 /// as `<keys_dir>/<mac>.regist` (mode 0600 on Unix). An existing file for the same console is
-/// renamed to `.regist.bak`, never overwritten.
+/// renamed to `.regist.bak`, never overwritten; keys that cannot go in place are kept in
+/// `<mac>.regist.new`.
 #[uniffi::export]
 pub fn pair_console(host: String, pin: String, account_id: String, keys_dir: String) -> Result<PairedConsole, PairingError> {
     let ip: IpAddr = host.parse().map_err(|_| other(format!("not an IP address: {host}")))?;
     let pin = parse_pin(&pin)?;
-    let p = rp_core::pair(ip, pin, &account_id).map_err(|e| match e {
+    let file = rp_core::pair(ip, pin, &account_id).map_err(|e| match e {
         rp_core::PairError::Unreachable => PairingError::Unreachable,
         rp_core::PairError::PinScreenNotOpen => PairingError::PinScreenNotOpen,
         rp_core::PairError::WrongPin => PairingError::WrongPin,
         rp_core::PairError::Timeout => PairingError::Timeout,
         rp_core::PairError::Other(message) => PairingError::Other { message },
     })?;
-    let target = format!("{:?}", p.target);
-    let mac = hex(&p.mac);
-    let saved = RegistFile {
-        target: Some(target.clone()),
-        nickname: Some(p.nickname.clone()),
-        mac: Some(mac.clone()),
-        regist_key: p.regist_key,
-        rp_key: p.rp_key,
-    };
-    saved.save(Path::new(&keys_dir)).map_err(|e| other(format!("couldn't save the keys: {e}")))?;
-    Ok(PairedConsole { nickname: p.nickname, mac, target })
+    match file.save_new_pairing(Path::new(&keys_dir), Saved::Replace) {
+        Ok(_) => Ok(paired(file)),
+        Err(SaveError::NotSaved { error, .. }) => Err(other(format!("couldn't save the keys: {error}"))),
+        Err(SaveError::AlreadyPaired { .. }) => unreachable!("Saved::Replace never finds a clash"),
+    }
 }
 
 /// Why pairing through the PSN account didn't finish. No variant carries a key, token, account
@@ -234,38 +228,33 @@ fn one_at_a_time() -> Result<MutexGuard<'static, ()>, PsnPairingError> {
 fn register_and_save<L>(
     dir: &Path,
     name: &str,
-    register: impl FnOnce() -> Result<(RegistResult, L), PsnPairingError>,
+    register: impl FnOnce() -> Result<(RegistFile, L), PsnPairingError>,
 ) -> Result<PairedConsole, PsnPairingError> {
     // Before PSN: registering adds this device on the console, so a pairing already saved
     // under this name stops it here. A folder that can't be read stops it too.
-    let found = RegistFile::existing(dir, None, Some(name))
+    let taken = RegistFile::name_taken(dir, name)
         .map_err(|e| PsnPairingError::Other { detail: format!("couldn't read the keys folder: {e}") })?;
-    if !found.is_empty() {
+    if taken {
         return Err(PsnPairingError::AlreadyPaired);
     }
-    let (result, link) = register()?;
-    let file = RegistFile::from_result(&result);
-    let saved = save_new(&file, dir);
+    let (file, link) = register()?;
+    // The MAC is known only now, so a pairing for it is checked for again.
+    let saved = file.save_new_pairing(dir, Saved::Keep);
     drop(link);
-    saved?;
-    Ok(PairedConsole {
-        nickname: result.server_nickname,
-        mac: file.mac.unwrap_or_default(),
-        target: file.target.unwrap_or_default(),
-    })
+    match saved {
+        Ok(_) => Ok(paired(file)),
+        Err(SaveError::AlreadyPaired { .. }) => Err(PsnPairingError::AlreadyPaired),
+        Err(SaveError::NotSaved { .. }) => Err(PsnPairingError::NotSaved),
+    }
 }
 
-/// Saves `file` as a new pairing in `dir`. The MAC is known only now, so a pairing already
-/// there for the same MAC or nickname is checked for again: it is left alone and the keys go to
-/// a side file ([`RegistFile::save_aside`]), as does anything [`RegistFile::save`] fails on.
-fn save_new(file: &RegistFile, dir: &Path) -> Result<(), PsnPairingError> {
-    // A folder that cannot be read counts as a clash: nothing in it is put at risk.
-    let clash = RegistFile::existing(dir, file.mac.as_deref(), file.nickname.as_deref()).map_or(true, |f| !f.is_empty());
-    if !clash && file.save(dir).is_ok() {
-        return Ok(());
+/// What the app is told of a pairing just saved.
+fn paired(file: RegistFile) -> PairedConsole {
+    PairedConsole {
+        nickname: file.nickname.unwrap_or_default(),
+        mac: file.mac.unwrap_or_default(),
+        target: file.target.map_or("", target_text).to_owned(),
     }
-    let _ = file.save_aside(dir);
-    Err(if clash { PsnPairingError::AlreadyPaired } else { PsnPairingError::NotSaved })
 }
 
 /// A paired console's keys, for `EngineConfig`. `Debug` never shows them.
@@ -320,7 +309,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rp-ffi-keys-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let f = RegistFile {
-            target: Some("Ps5_1".into()),
+            target: Some(rp_proto::target::Target::Ps5_1),
             nickname: Some("Living Room".into()),
             mac: Some("aabbccddeeff".into()),
             regist_key: [1; 16],
@@ -355,8 +344,8 @@ mod tests {
     }
 
     /// What a PS5 answers a registration with. No console or PSN involved.
-    fn answer(mac: [u8; 6], nickname: &str, key: u8) -> RegistResult {
-        RegistResult {
+    fn answer(mac: [u8; 6], nickname: &str, key: u8) -> RegistFile {
+        RegistFile::from_result(&rp_proto::regist::RegistResult {
             target: Target::Ps5_1,
             ap_ssid: String::new(),
             ap_bssid: String::new(),
@@ -367,7 +356,7 @@ mod tests {
             rp_regist_key: [key; 16],
             rp_key_type: 0,
             rp_key: [key + 1; 16],
-        }
+        })
     }
 
     const MAC: [u8; 6] = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
@@ -414,10 +403,10 @@ mod tests {
     #[test]
     fn a_pairing_saved_under_the_name_stops_it_before_psn_is_asked() {
         let dir = temp_dir("same-name");
-        let old = RegistFile::from_result(&answer([1, 2, 3, 4, 5, 6], "Living Room", 7)).to_text();
+        let old = answer([1, 2, 3, 4, 5, 6], "Living Room", 7).to_text();
         std::fs::write(dir.join("old.regist"), &old).unwrap();
         let asked = Cell::new(false);
-        let e = register_and_save(&dir, "LIVING ROOM", || -> Result<(RegistResult, ()), _> {
+        let e = register_and_save(&dir, "LIVING ROOM", || -> Result<(RegistFile, ()), _> {
             asked.set(true);
             Err(PsnPairingError::Unreachable)
         })
@@ -434,7 +423,7 @@ mod tests {
     #[test]
     fn a_pairing_for_the_same_console_found_after_registering_keeps_both() {
         let dir = temp_dir("same-mac");
-        let old = RegistFile::from_result(&answer(MAC, "Old Name", 7)).to_text();
+        let old = answer(MAC, "Old Name", 7).to_text();
         std::fs::write(dir.join("aabbccddeeff.regist"), &old).unwrap();
         let left = Cell::new(None);
         let e = register_and_save(&dir, "New Name", || {
@@ -446,19 +435,19 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("aabbccddeeff.regist")).unwrap(), old);
         assert_eq!(files(&dir), ["aabbccddeeff.regist", "aabbccddeeff.regist.new"]);
         let aside = RegistFile::load(&dir.join("aabbccddeeff.regist.new")).unwrap();
-        assert_eq!(aside, RegistFile::from_result(&answer(MAC, "New Name", 1)));
+        assert_eq!(aside, answer(MAC, "New Name", 1));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_failed_registration_saves_nothing() {
         let dir = temp_dir("refused");
-        let e = register_and_save(&dir, "Den", || -> Result<(RegistResult, ()), _> {
+        let e = register_and_save(&dir, "Den", || -> Result<(RegistFile, ()), _> {
             Err(SessionError::Other("The console did not accept this PSN account for Remote Play".into()).into())
         })
         .unwrap_err();
         assert_eq!(e, PsnPairingError::Other { detail: "registration failed".into() });
-        assert!(files(&dir).is_empty());
+        assert_eq!(files(&dir), Vec::<String>::new());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -469,7 +458,7 @@ mod tests {
         let blocked = dir.join("keys");
         std::fs::write(&blocked, "").unwrap();
         let asked = Cell::new(false);
-        let e = register_and_save(&blocked, "Den", || -> Result<(RegistResult, ()), _> {
+        let e = register_and_save(&blocked, "Den", || -> Result<(RegistFile, ()), _> {
             asked.set(true);
             Err(PsnPairingError::Unreachable)
         })
@@ -477,25 +466,6 @@ mod tests {
         assert!(matches!(&e, PsnPairingError::Other { detail } if detail.starts_with("couldn't read the keys folder")), "{e:?}");
         assert!(!asked.get(), "PSN must not be asked");
         assert_eq!(files(&dir), ["keys"]);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// The pairing can't be written in place (a folder sits where its temporary file goes), so
-    /// the keys the console handed out go to the side file.
-    #[test]
-    fn keys_that_cannot_go_in_place_are_kept_in_the_side_file() {
-        let dir = temp_dir("kept-aside");
-        std::fs::create_dir(dir.join(".aabbccddeeff.regist.tmp")).unwrap();
-        let left = Cell::new(None);
-        let e = register_and_save(&dir, "Den", || {
-            Ok((answer(MAC, "Den", 1), Link { dir: &dir, keys_on_disk_at_leave: &left }))
-        })
-        .unwrap_err();
-        assert_eq!(e, PsnPairingError::NotSaved);
-        assert_eq!(left.get(), Some(true), "keys kept before the PSN session is left");
-        assert_eq!(files(&dir), [".aabbccddeeff.regist.tmp", "aabbccddeeff.regist.new"]);
-        let aside = RegistFile::load(&dir.join("aabbccddeeff.regist.new")).unwrap();
-        assert_eq!(aside, RegistFile::from_result(&answer(MAC, "Den", 1)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

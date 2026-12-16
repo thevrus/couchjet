@@ -60,16 +60,16 @@ pub(crate) const MIC_QUEUE: usize = 8;
 
 /// The mic as the app and the stream loop share it: the state, an open flag the loop reads
 /// without a lock, and the frames waiting for the rx thread. A frame never outlives a mute.
-pub(crate) struct MicIn {
+pub(crate) struct MicLine {
     state: Mutex<MicState>,
     /// `state.accepts()`, readable without the lock.
     open: AtomicBool,
     frames: Mutex<VecDeque<[u8; 40]>>,
 }
 
-impl MicIn {
+impl MicLine {
     pub(crate) fn new(state: MicState) -> Self {
-        MicIn {
+        MicLine {
             open: AtomicBool::new(state.accepts()),
             state: Mutex::new(state),
             frames: Mutex::new(VecDeque::with_capacity(MIC_QUEUE)),
@@ -131,8 +131,8 @@ mod tests {
     use super::*;
     use MicCmd::*;
 
-    fn open_mic() -> MicIn {
-        MicIn::new(MicState::new(true).0)
+    fn open_mic() -> MicLine {
+        MicLine::new(MicState::new(true).0)
     }
 
     /// A mute between `push_frame`'s first check and its lock: the queue was already

@@ -1,9 +1,9 @@
 //! Sustained loss on a running stream means a restart one quality level down; `engine::resilience`
 //! has the levels and why a step is a restart. Pure state, time passed in.
 
+use super::SECOND_US;
 use std::collections::VecDeque;
 
-const SECOND_US: u64 = 1_000_000;
 /// After a stream connects: skip the IDR burst and the console's own rate settling.
 const WARMUP_US: u64 = 3 * SECOND_US;
 /// Loss over the last 5 s above 2%...

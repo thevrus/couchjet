@@ -55,7 +55,8 @@ use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use rp_sys::lock;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -733,24 +734,10 @@ impl Shared {
     }
 }
 
-/// `QOS_CLASS_USER_INTERACTIVE` from `<sys/qos.h>`.
-const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
-
-unsafe extern "C" {
-    /// `<pthread/qos.h>`: sets the calling thread's quality-of-service class.
-    fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
-}
-
 /// Sets the calling thread to the class the system gives to drawing: the processor's work is
 /// scheduled at its caller's priority, and a frame is due on screen within milliseconds.
 fn interactive_qos() {
-    // SAFETY: changes only the calling thread; the class constant is from <sys/qos.h>.
-    unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
-}
-
-/// Locks without ever panicking: a poisoned lock still guards valid data here.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    rp_sys::qos::set_current(rp_sys::qos::Qos::UserInteractive);
 }
 
 /// The shared [`SinkCounters`] and the two the Apple sink has besides.
