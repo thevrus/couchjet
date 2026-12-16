@@ -53,10 +53,9 @@ use ::windows::core::{BOOL, Interface, PCSTR, s};
 
 use super::decode::Shared;
 use super::gpu::{ContextLock, Gpu, os};
-use super::{
-    Counters, Mailbox, PresentMode, crop_constants, letterbox, present_args, visible_rect,
-};
+use super::{Mailbox, PresentMode, crop_constants, letterbox, present_args, visible_rect};
 use crate::color::YuvToRgb;
+use crate::decode::Counters;
 use crate::{ColorSpace, Error, PixelFormat, Result};
 
 /// How the presenter shows frames.

@@ -11,7 +11,7 @@
 //!   stream's colour description, so HDR10 reaches the compositor tagged as BT.2020 PQ.
 //!
 //! The access-unit rewrite, IDR gating and counters are the platform-neutral ones from
-//! [`crate::windows`]: MediaCodec takes the same Annex-B form as the Media Foundation decoder.
+//! [`crate::decode`]: MediaCodec takes the same Annex-B form as the Media Foundation decoder.
 //!
 //! With generated frames asked for ([`McSink::set_frame_generation`], off by default) an 8-bit
 //! SDR stream of 1080p or less takes another way to the same window, through OpenGL ES: see
@@ -48,7 +48,7 @@ use ndk::media_error::MediaError;
 use ndk::native_window::{FrameRateCompatibility, NativeWindow};
 
 use crate::annexb::ParamSets;
-use crate::windows::{Counters, Step, fourcc, mf_input_au, step};
+use crate::decode::{Counters, Step, annexb_input_au, fourcc, step};
 use crate::{Codec, ColorSpace, Error, Result, SinkStats, VideoFormat, VideoSink};
 
 /// How long `submit` waits for a free input buffer before dropping the frame: one frame interval
@@ -695,7 +695,7 @@ impl McSink {
             self.need_idr();
         }
         let hevc = format.codec.is_hevc();
-        let info = mf_input_au(hevc, au, &mut self.params, &mut self.scratch, &mut self.input);
+        let info = annexb_input_au(hevc, au, &mut self.params, &mut self.scratch, &mut self.input);
         if info.params_changed {
             match VideoFormat::from_param_sets(format.codec, &self.params) {
                 Ok(new) => {

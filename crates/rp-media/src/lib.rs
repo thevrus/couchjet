@@ -35,11 +35,15 @@ pub mod upscale;
 #[cfg(target_vendor = "apple")]
 pub mod apple;
 
-// `test`: the GPU-independent logic in `windows` is unit-tested on every host; its COM and
-// D3D items are gated to Windows inside the module. Android reuses that logic (access-unit
-// rewrite, IDR gating, counters) and leaves the Media Foundation geometry helpers unused.
+// The codec-neutral decoder pieces (access-unit rewrite, IDR gate, counters), shared by the
+// Windows and Android back ends.
 #[cfg(any(target_os = "windows", target_os = "android", test))]
-#[cfg_attr(target_os = "android", allow(dead_code))]
+mod decode;
+
+// `test`: the GPU-independent logic in `windows` (geometry, present arguments, mailbox,
+// capabilities) is unit-tested on every host; its COM and D3D items are gated to Windows inside
+// the module.
+#[cfg(any(target_os = "windows", test))]
 pub mod windows;
 
 #[cfg(target_os = "android")]
@@ -428,16 +432,22 @@ impl SinkStats {
             dropped_superseded: self
                 .dropped_superseded
                 .saturating_sub(earlier.dropped_superseded),
-            dropped_handover: self.dropped_handover.saturating_sub(earlier.dropped_handover),
+            dropped_handover: self
+                .dropped_handover
+                .saturating_sub(earlier.dropped_handover),
             framegen_uncounted: self
                 .framegen_uncounted
                 .saturating_sub(earlier.framegen_uncounted),
-            framegen_left_out: self.framegen_left_out.saturating_sub(earlier.framegen_left_out),
+            framegen_left_out: self
+                .framegen_left_out
+                .saturating_sub(earlier.framegen_left_out),
             replaced_held: self.replaced_held.saturating_sub(earlier.replaced_held),
             skips: self.skips.since(&earlier.skips),
             skipped_hidden: self.skipped_hidden.saturating_sub(earlier.skipped_hidden),
             display_ticks: self.display_ticks.saturating_sub(earlier.display_ticks),
-            frames_generated: self.frames_generated.saturating_sub(earlier.frames_generated),
+            frames_generated: self
+                .frames_generated
+                .saturating_sub(earlier.frames_generated),
             decode_errors: self.decode_errors.saturating_sub(earlier.decode_errors),
             frame_copies: self.frame_copies.saturating_sub(earlier.frame_copies),
             software_decode_samples: self

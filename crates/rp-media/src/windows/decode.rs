@@ -42,8 +42,9 @@ use ::windows::core::{GUID, Interface};
 
 use super::gpu::{self, Gpu, os};
 use super::present::{Frame, OutFormat, PresentOptions, Presenter};
-use super::{Counters, DecoderCaps, Step, fourcc, full_range, mf_input_au, pack_size, step};
+use super::{DecoderCaps, full_range, pack_size};
 use crate::annexb::ParamSets;
+use crate::decode::{Counters, Step, annexb_input_au, fourcc, step};
 use crate::{Codec, Error, PixelFormat, Result, SinkStats, VideoFormat, VideoSink};
 
 /// `MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT`: decoded frames we may hold at once (one in the mailbox,
@@ -563,7 +564,7 @@ impl MfSink {
                 return Err(e);
             }
         }
-        let info = mf_input_au(
+        let info = annexb_input_au(
             format.codec.is_hevc(),
             au,
             &mut self.params,

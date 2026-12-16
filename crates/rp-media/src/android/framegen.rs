@@ -61,7 +61,7 @@ use super::gl::{Gl, Held};
 use super::{FLAG_END_OF_STREAM, OUTPUT_WAIT, Shared, monotonic_ns};
 use crate::dedup::Detector;
 use crate::pace::{Arrival, GENERATED_LATE, NotMade, Pacer, Turn};
-use crate::windows::Counters;
+use crate::decode::Counters;
 use crate::{ColorSpace, VideoFormat};
 
 const ENV: &str = "RP_MEDIA_FRAMEGEN";
