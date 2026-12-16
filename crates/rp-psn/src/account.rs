@@ -24,6 +24,9 @@ pub(crate) struct Tokens {
     /// Unix seconds.
     expires_at: u64,
     account_id: String,
+    /// The PSN name, kept so the saved account can be shown without asking Sony again.
+    /// `None` for sign-ins saved before it was kept; the next sign-in fills it in.
+    online_id: Option<String>,
 }
 
 impl std::fmt::Debug for Tokens {
@@ -50,13 +53,16 @@ impl Tokens {
             refresh: refresh.to_owned(),
             expires_at: now.saturating_add(expires_in),
             account_id: old.map(|t| t.account_id.clone()).unwrap_or_default(),
+            online_id: old.and_then(|t| t.online_id.clone()),
         })
     }
 
     fn to_blob(&self) -> Vec<u8> {
-        json!({ "v": 1, "access": self.access, "refresh": self.refresh, "expires_at": self.expires_at, "account_id": self.account_id })
-            .to_string()
-            .into_bytes()
+        let mut blob = json!({ "v": 1, "access": self.access, "refresh": self.refresh, "expires_at": self.expires_at, "account_id": self.account_id });
+        if let Some(online_id) = &self.online_id {
+            blob["online_id"] = json!(online_id);
+        }
+        blob.to_string().into_bytes()
     }
 
     fn from_blob(blob: &[u8]) -> Option<Tokens> {
@@ -67,6 +73,7 @@ impl Tokens {
             refresh: json["refresh"].as_str()?.to_owned(),
             expires_at: json["expires_at"].as_u64()?,
             account_id: json["account_id"].as_str()?.to_owned(),
+            online_id: json["online_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
         })
     }
 
@@ -80,6 +87,7 @@ impl Tokens {
             info["user_id"].as_str().and_then(|s| s.parse().ok()).ok_or(Error::BadResponse("no numeric user_id"))?;
         tokens.account_id = account_id_from_user_id(user_id);
         let online_id = info["online_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        tokens.online_id = online_id.clone();
         let who = SignedIn { account_id: tokens.account_id.clone(), online_id };
         Ok((tokens, who))
     }
@@ -134,6 +142,17 @@ impl Account {
     /// Whether a sign-in is saved. Sony may still have ended it; `consoles` finds out.
     pub fn signed_in(&self) -> Result<bool, Error> {
         Ok(self.store.load()?.is_some_and(|blob| Tokens::from_blob(&blob).is_some()))
+    }
+
+    /// Who signed in, from the saved sign-in alone: no request. `None` when no sign-in is saved
+    /// (or the save is unreadable). The online ID is `None` for sign-ins saved before it was
+    /// kept in the blob, until the next sign-in.
+    pub fn saved_account(&self) -> Result<Option<SignedIn>, Error> {
+        Ok(self
+            .store
+            .load()?
+            .and_then(|blob| Tokens::from_blob(&blob))
+            .map(|t| SignedIn { account_id: t.account_id, online_id: t.online_id }))
     }
 
     /// Forgets the saved sign-in. Fine to call when not signed in.
@@ -287,7 +306,11 @@ impl Account {
             other => other?,
         };
         let tokens = Tokens::from_response(&body, (self.now)(), Some(old))?;
-        self.store.save(&tokens.to_blob())?;
+        // A sign-out while Sony answered cleared the store: the refreshed pair still serves
+        // this call, but it is not saved back over the sign-out.
+        if self.store.load()?.is_some() {
+            self.store.save(&tokens.to_blob())?;
+        }
         Ok(tokens)
     }
 }
@@ -721,6 +744,22 @@ mod tests {
         store.0.lock().unwrap().replace(b"not json".to_vec());
         assert!(matches!(account(&http, &store, at_now).consoles(), Err(Error::NotSignedIn)));
         assert!(http.seen().is_empty());
+    }
+
+    #[test]
+    fn the_saved_account_comes_from_the_store_alone() {
+        let store = signed_in_store();
+        let acct = account(&FakeHttp::default(), &store, at_now);
+        let who = acct.saved_account().unwrap().unwrap();
+        assert_eq!(who.account_id, account_id_from_user_id(72623859790382856));
+        assert_eq!(who.online_id.as_deref(), Some("fixture_user"));
+        // A save from before the online ID was kept reads back without one.
+        let old = MemoryStore(Arc::new(Mutex::new(Some(
+            br#"{"v":1,"access":"A","refresh":"R","expires_at":1,"account_id":"ACC"}"#.to_vec(),
+        ))));
+        let who = account(&FakeHttp::default(), &old, at_now).saved_account().unwrap().unwrap();
+        assert_eq!(who, SignedIn { account_id: "ACC".into(), online_id: None });
+        assert!(account(&FakeHttp::default(), &MemoryStore::default(), at_now).saved_account().unwrap().is_none());
     }
 
     #[test]

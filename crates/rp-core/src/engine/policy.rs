@@ -371,7 +371,7 @@ mod tests {
         assert_eq!(p.after(Err(Fail::Err(SessionError::Busy)), None, t), Next::End(Err(SessionError::Busy)));
         let mut p = ps5(&cfg(1080));
         assert_eq!(p.after(lost(), UP, t), WAIT);
-        assert!(matches!(p.after(Err(Fail::Passcode), None, t), Next::End(Err(SessionError::Other(m))) if m.contains("passcode")));
+        assert_eq!(p.after(Err(Fail::Passcode), None, t), Next::End(Err(SessionError::PasscodeNotEntered)));
     }
 
     #[test]

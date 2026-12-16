@@ -45,7 +45,7 @@ use rp_proto::target::Console;
 pub use engine::reach::psn::{PsnSession, RemoteLink, register_remote};
 pub use pair::{PairError, pair};
 pub use regist_file::{RegistFile, SaveError, Saved, config_dir, hex, target_text};
-pub use netcheck::{Fix, Grade, Link, NetCheck};
+pub use netcheck::{Fix, Grade, Link, NetCheck, POOR_LOSS_PCT};
 pub use rp_audio::AudioStats;
 pub use rp_media::{SinkStats, VideoSink};
 pub use rp_proto::controller::ControllerState;
@@ -156,6 +156,9 @@ pub enum SessionError {
     Busy,
     RemotePlayOff,
     ConnectionLost,
+    /// The console asked for its login passcode and nobody answered in time (or a reconnect
+    /// asked again and the session ended): connect again and enter it when asked.
+    PasscodeNotEntered,
     Other(String),
 }
 
@@ -167,6 +170,7 @@ impl fmt::Display for SessionError {
             Self::Busy => f.write_str("console busy: another Remote Play session is active"),
             Self::RemotePlayOff => f.write_str("Remote Play is off on the console"),
             Self::ConnectionLost => f.write_str("connection lost"),
+            Self::PasscodeNotEntered => f.write_str("The console asked for its login passcode while reconnecting. Connect again to enter it."),
             Self::Other(s) => f.write_str(s),
         }
     }

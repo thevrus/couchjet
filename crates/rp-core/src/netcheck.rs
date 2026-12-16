@@ -51,7 +51,9 @@ pub struct NetCheck {
 const GREAT_RTT_MS: f32 = 5.0;
 const POOR_RTT_MS: f32 = 30.0;
 const GREAT_LOSS_PCT: f32 = 0.5;
-const POOR_LOSS_PCT: f32 = 2.0;
+/// Packet loss above this is a poor link: the verdict says so, and a session summary counts
+/// the second as lost on the way.
+pub const POOR_LOSS_PCT: f32 = 2.0;
 const GREAT_JITTER_MS: f32 = 3.0;
 const POOR_JITTER_MS: f32 = 10.0;
 

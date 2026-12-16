@@ -117,9 +117,7 @@ impl Fail {
             Fail::NoVideo => SessionError::Other("no video from the console".into()),
             // A restart the session could not make.
             Fail::StepDown | Fail::NewPicture => SessionError::ConnectionLost,
-            Fail::Passcode => SessionError::Other(
-                "The console asked for its login passcode while reconnecting. Connect again to enter it.".into(),
-            ),
+            Fail::Passcode => SessionError::PasscodeNotEntered,
         })
     }
 }
