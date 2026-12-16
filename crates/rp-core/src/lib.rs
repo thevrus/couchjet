@@ -44,7 +44,7 @@ use rp_proto::target::Console;
 
 pub use engine::reach::psn::{PsnSession, RemoteLink, register_remote};
 pub use pair::{PairError, pair};
-pub use regist_file::{RegistFile, SaveError, Saved, config_dir, hex, same_console_name, target_text};
+pub use regist_file::{RegistFile, SaveError, Saved, config_dir, hex, target_text};
 pub use netcheck::{Fix, Grade, Link, NetCheck};
 pub use rp_audio::AudioStats;
 pub use rp_media::{SinkStats, VideoSink};

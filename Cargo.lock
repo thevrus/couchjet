@@ -1775,7 +1775,6 @@ dependencies = [
  "rp-proto",
  "rp-psn",
  "rp-sys",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -1852,6 +1851,7 @@ dependencies = [
  "k256",
  "prost",
  "sha2",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -1860,6 +1860,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "getrandom 0.4.3",
+ "rp-proto",
  "rustls",
  "rustls-platform-verifier",
  "security-framework",
