@@ -24,7 +24,7 @@
 //! after running dry. More than [`MAX_QUEUED`] (60 ms, e.g. after a network stall) is cut back
 //! to the prefill, oldest first.
 
-use crate::AudioControl;
+use crate::AtomicF32;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crate::output::{request_device_buffer, with_sample_format};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
@@ -150,9 +150,61 @@ fn write_frame<T: Sample + FromSample<f32>>(l: f32, r: f32, out: &mut [T]) {
     }
 }
 
+/// The haptics switch and strength, settable from any thread. Cloning shares them.
+#[derive(Debug, Clone)]
+pub struct HapticsControl(Arc<Switch>);
+
+#[derive(Debug)]
+struct Switch {
+    on: AtomicBool,
+    /// 0.0..=1.0; applied by the device callback.
+    gain: AtomicF32,
+    /// The watcher thread, parked while there is nothing to poll for.
+    watcher: Mutex<Option<thread::Thread>>,
+}
+
+impl Default for HapticsControl {
+    fn default() -> Self {
+        HapticsControl(Arc::new(Switch {
+            on: AtomicBool::new(true),
+            gain: AtomicF32::new(1.0),
+            watcher: Mutex::new(None),
+        }))
+    }
+}
+
+impl HapticsControl {
+    /// DualSense haptics on the pad's actuators ([`HapticsOut`]); on by default. Off sends
+    /// the haptics stream back to the rumble fallback.
+    pub fn set_enabled(&self, on: bool) {
+        self.0.on.store(on, Relaxed);
+        self.wake();
+    }
+    pub fn enabled(&self) -> bool {
+        self.0.on.load(Relaxed)
+    }
+    /// Strength of the haptics on the pad's actuators, clamped to 0.0..=1.0 (NaN is full
+    /// strength); 1.0 by default. Takes effect within one device buffer.
+    pub fn set_gain(&self, gain: f32) {
+        self.0.gain.set(if gain.is_nan() { 1.0 } else { gain.clamp(0.0, 1.0) });
+    }
+    pub fn gain(&self) -> f32 {
+        self.0.gain.get()
+    }
+
+    /// Wakes the watcher to look at the switch and the stream again.
+    fn wake(&self) {
+        if let Ok(w) = self.0.watcher.lock()
+            && let Some(t) = w.as_ref()
+        {
+            t.unpark();
+        }
+    }
+}
+
 /// What the receive thread, the watcher and the device callback share.
 struct State {
-    control: AudioControl,
+    control: HapticsControl,
     /// The device stream is running.
     active: AtomicBool,
     /// The device stream reported an error (pad unplugged); frames go back to the caller at
@@ -172,8 +224,8 @@ pub struct HapticsOut {
 
 impl HapticsOut {
     /// Looks for a DualSense audio device now and for as long as this lives. `control` carries
-    /// the on/off switch ([`AudioControl::set_haptics_enabled`]).
-    pub fn open(control: AudioControl) -> Self {
+    /// the on/off switch and the strength.
+    pub fn open(control: HapticsControl) -> Self {
         let mut out = Self::off_with(control);
         let st = out.state.clone();
         out.watcher = thread::Builder::new().name("rp-haptics".into()).spawn(move || watch(&st)).ok();
@@ -182,10 +234,10 @@ impl HapticsOut {
 
     /// Never plays: [`HapticsOut::push`] always returns false. For headless runs and tests.
     pub fn off() -> Self {
-        Self::off_with(AudioControl(Arc::new(crate::Shared::new())))
+        Self::off_with(HapticsControl::default())
     }
 
-    fn off_with(control: AudioControl) -> Self {
+    fn off_with(control: HapticsControl) -> Self {
         let (tx, rx) = RingBuffer::new(RING_FRAMES);
         let state = Arc::new(State {
             control,
@@ -200,7 +252,7 @@ impl HapticsOut {
     /// Whether frames pushed now reach the pad's actuators.
     pub fn active(&self) -> bool {
         let st = &self.state;
-        st.active.load(Relaxed) && !st.failed.load(Relaxed) && st.control.haptics_enabled()
+        st.active.load(Relaxed) && !st.failed.load(Relaxed) && st.control.enabled()
     }
 
     /// One haptics frame as `AudioReceiver` delivers it. Returns true when the actuators take
@@ -237,12 +289,12 @@ fn watch(st: &Arc<State>) {
 /// [`watch`] with the device opening swapped out, so the scheduling can be tested without a pad.
 fn watch_with<S>(st: &Arc<State>, mut open: impl FnMut(&Arc<State>) -> Option<S>) {
     // Registered before the first look at the switch, so a wake-up cannot be missed.
-    if let Ok(mut w) = st.control.0.haptics_watcher.lock() {
+    if let Ok(mut w) = st.control.0.watcher.lock() {
         *w = Some(thread::current());
     }
     let mut stream: Option<S> = None;
     while !st.stop.load(Relaxed) {
-        let on = st.control.haptics_enabled();
+        let on = st.control.enabled();
         if stream.is_some() && (!on || st.failed.load(Relaxed)) {
             st.active.store(false, Relaxed);
             stream = None;
@@ -305,7 +357,7 @@ where
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| match data_st.rx.try_lock() {
             Ok(mut rx) => {
-                renderer.set_gain(data_st.control.haptics_gain());
+                renderer.set_gain(data_st.control.gain());
                 renderer.fill(&mut rx, channels, data);
             }
             Err(_) => data.fill(T::from_sample(0.0)),
@@ -314,7 +366,7 @@ where
         move |e: cpal::Error| {
             if e.kind() != cpal::ErrorKind::Xrun {
                 err_st.failed.store(true, Relaxed);
-                err_st.control.0.wake_haptics();
+                err_st.control.wake();
             }
         },
         None,
@@ -519,9 +571,9 @@ mod tests {
 
     #[test]
     fn the_watcher_keeps_the_device_closed_while_haptics_are_off() {
-        let out = HapticsOut::off_with(AudioControl(Arc::new(crate::Shared::new())));
+        let out = HapticsOut::off_with(HapticsControl::default());
         let (st, control) = (out.state.clone(), out.state.control.clone());
-        control.set_haptics_enabled(false);
+        control.set_enabled(false);
         let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let n = opens.clone();
         let st2 = st.clone();
@@ -534,13 +586,13 @@ mod tests {
         thread::sleep(Duration::from_millis(100));
         assert_eq!(opens.load(Relaxed), 0, "disabled: no stream opened");
         assert!(!st.active.load(Relaxed));
-        control.set_haptics_enabled(true);
+        control.set_enabled(true);
         assert!(eventually(|| st.active.load(Relaxed)), "enabling reopens promptly");
         assert_eq!(opens.load(Relaxed), 1);
-        control.set_haptics_enabled(false);
+        control.set_enabled(false);
         assert!(eventually(|| !st.active.load(Relaxed)), "disabling closes the stream");
         st.stop.store(true, Relaxed);
-        control.0.wake_haptics();
+        control.wake();
         watcher.join().unwrap();
         assert_eq!(opens.load(Relaxed), 1);
     }
@@ -560,10 +612,10 @@ mod tests {
         assert!(h.push(&[0; 120]));
         assert_eq!(h.state.rx.lock().unwrap().slots(), 30);
         assert!(!h.push(&[0; 118]), "a malformed frame is left to the caller");
-        control.set_haptics_enabled(false);
+        control.set_enabled(false);
         assert!(!h.push(&[0; 120]), "switched off: nothing reaches the pad");
         assert_eq!(h.state.rx.lock().unwrap().slots(), 30);
-        control.set_haptics_enabled(true);
+        control.set_enabled(true);
         h.state.failed.store(true, Relaxed);
         assert!(!h.push(&[0; 120]), "pad unplugged: back to rumble before the watcher notices");
         h.state.failed.store(false, Relaxed);

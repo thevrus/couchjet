@@ -4,7 +4,7 @@
 //! must stay silent.
 
 use cpal::traits::{DeviceTrait, HostTrait};
-use rp_audio::{AudioSink, HapticsOut, NullAudioSink};
+use rp_audio::{HapticsControl, HapticsOut};
 use std::time::{Duration, Instant};
 
 fn main() {
@@ -13,7 +13,7 @@ fn main() {
         let ch = d.supported_output_configs().map(|c| c.map(|r| r.channels()).max().unwrap_or(0)).unwrap_or(0);
         println!("output: {name:?}, up to {ch} channels, dualsense name: {}", rp_audio::haptics::is_dualsense(&name));
     }
-    let mut out = HapticsOut::open(NullAudioSink::new().control());
+    let mut out = HapticsOut::open(HapticsControl::default());
     let t0 = Instant::now();
     while !out.active() && t0.elapsed() < Duration::from_secs(3) {
         std::thread::sleep(Duration::from_millis(50));

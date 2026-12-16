@@ -46,7 +46,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 
-pub use haptics::HapticsOut;
+pub use haptics::{HapticsControl, HapticsOut};
 
 /// Size of the audio header in bytes.
 pub const AUDIO_HEADER_SIZE: usize = 14;
@@ -320,24 +320,6 @@ impl AudioControl {
     pub fn volume(&self) -> f32 {
         self.0.gain.get()
     }
-    /// DualSense haptics on the pad's actuators ([`HapticsOut`]); on by default. Off sends
-    /// the haptics stream back to the rumble fallback.
-    pub fn set_haptics_enabled(&self, on: bool) {
-        self.0.haptics_on.store(on, Relaxed);
-        self.0.wake_haptics();
-    }
-    pub fn haptics_enabled(&self) -> bool {
-        self.0.haptics_on.load(Relaxed)
-    }
-    /// Strength of the haptics on the pad's actuators, clamped to 0.0..=1.0 (NaN is full
-    /// strength); 1.0 by default. Takes effect within one device buffer.
-    pub fn set_haptics_gain(&self, gain: f32) {
-        let g = if gain.is_nan() { 1.0 } else { gain.clamp(0.0, 1.0) };
-        self.0.haptics_gain.set(g);
-    }
-    pub fn haptics_gain(&self) -> f32 {
-        self.0.haptics_gain.get()
-    }
 }
 
 /// Where game audio goes. Owned by the session's receive thread.
@@ -412,11 +394,6 @@ impl AudioSink for NullAudioSink {
 pub(crate) struct Shared {
     pub muted: AtomicBool,
     pub gain: AtomicF32,
-    pub haptics_on: AtomicBool,
-    /// Haptics strength, 0.0..=1.0; applied by the haptics device callback.
-    pub haptics_gain: AtomicF32,
-    /// The haptics watcher thread, parked while there is nothing to poll for.
-    pub haptics_watcher: std::sync::Mutex<Option<std::thread::Thread>>,
     stats: LiveStats,
 }
 
@@ -433,19 +410,7 @@ impl Shared {
         Shared {
             muted: AtomicBool::new(false),
             gain: AtomicF32::new(1.0),
-            haptics_on: AtomicBool::new(true),
-            haptics_gain: AtomicF32::new(1.0),
-            haptics_watcher: std::sync::Mutex::new(None),
             stats: LiveStats::default(),
-        }
-    }
-
-    /// Wakes the haptics watcher to look at the switch and the stream again.
-    pub fn wake_haptics(&self) {
-        if let Ok(w) = self.haptics_watcher.lock()
-            && let Some(t) = w.as_ref()
-        {
-            t.unpark();
         }
     }
 
@@ -544,17 +509,17 @@ mod tests {
 
     #[test]
     fn haptics_gain_defaults_to_full_and_clamps() {
-        let c = NullAudioSink::new().control();
-        assert_eq!(c.haptics_gain(), 1.0);
-        c.set_haptics_gain(0.4);
-        assert_eq!(c.haptics_gain(), 0.4);
-        c.set_haptics_gain(-3.0);
-        assert_eq!(c.haptics_gain(), 0.0);
-        c.set_haptics_gain(2.5);
-        assert_eq!(c.haptics_gain(), 1.0);
-        c.set_haptics_gain(0.4);
-        c.set_haptics_gain(f32::NAN);
-        assert_eq!(c.haptics_gain(), 1.0);
+        let c = HapticsControl::default();
+        assert_eq!(c.gain(), 1.0);
+        c.set_gain(0.4);
+        assert_eq!(c.gain(), 0.4);
+        c.set_gain(-3.0);
+        assert_eq!(c.gain(), 0.0);
+        c.set_gain(2.5);
+        assert_eq!(c.gain(), 1.0);
+        c.set_gain(0.4);
+        c.set_gain(f32::NAN);
+        assert_eq!(c.gain(), 1.0);
     }
 
     #[test]
