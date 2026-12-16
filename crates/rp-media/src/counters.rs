@@ -6,7 +6,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
 use crate::SinkStats;
-use crate::skip::{Skip, SkipCounters};
+#[cfg(any(target_vendor = "apple", test))]
+use crate::skip::Skip;
+use crate::skip::SkipCounters;
 
 #[derive(Default)]
 pub(crate) struct SinkCounters {
@@ -71,7 +73,8 @@ impl SinkCounters {
     }
 
     /// Counts a frame not drawn for `reason`; one that loses a stream frame is also a
-    /// `dropped_no_drawable`.
+    /// `dropped_no_drawable`. Only the Apple presenter has reasons.
+    #[cfg(any(target_vendor = "apple", test))]
     pub fn skip(&self, reason: Skip) {
         self.skips.add(reason);
         if reason.is_real_drop() {

@@ -291,9 +291,10 @@ impl Session {
                 .name("rp-media-output".into())
                 .spawn(move || {
                     if through_reader {
-                        framegen::drain(&codec.0, &stop, &shared, software)
+                        drain(&codec.0, &stop, &shared, software, &mut framegen::ToReader)
                     } else {
-                        drain(&codec.0, &stop, &shared, render, software)
+                        let mut out = Newest { render, pending: None };
+                        drain(&codec.0, &stop, &shared, software, &mut out)
                     }
                 })
                 .map_err(|_| Error::Os { call: "thread spawn", status: -1 })?
@@ -357,24 +358,39 @@ fn media_format(mime: &str, format: &VideoFormat, params: &ParamSets) -> MediaFo
     f
 }
 
-/// The output thread: hands each decoded frame to the surface as soon as it is out, newest only.
-fn drain(codec: &MediaCodec, stop: &AtomicBool, shared: &Shared, render: bool, software: bool) {
+/// What the output thread does with a decoded frame; [`drain`] does the rest (the counters,
+/// the format, the end of the stream, a failed codec).
+trait Output<'a> {
+    /// A frame is out of the decoder, already counted as decoded.
+    fn decoded(&mut self, codec: &'a MediaCodec, shared: &Shared, buf: OutputBuffer<'a>, pts: u64);
+    /// How long the next dequeue may wait.
+    fn wait(&self) -> Duration {
+        OUTPUT_WAIT
+    }
+    /// Nothing newer is out (or the stream ended): show what is kept back.
+    fn settle(&mut self, _codec: &'a MediaCodec, _shared: &Shared) {}
+    /// The codec failed, or the thread stops: give back what is kept, unshown.
+    fn discard(&mut self, _codec: &'a MediaCodec) {}
+}
+
+/// The decoder's output thread, until `stop`.
+fn drain<'a>(
+    codec: &'a MediaCodec,
+    stop: &AtomicBool,
+    shared: &Shared,
+    software: bool,
+    out: &mut impl Output<'a>,
+) {
     let c = &shared.counters;
-    let mut timeout = OUTPUT_WAIT;
-    // A frame dequeued but not yet released: kept back while a newer one may be waiting.
-    let mut pending: Option<(OutputBuffer<'_>, u64)> = None;
     // Set by the first failed dequeue, cleared by the next good one.
     let mut dead = false;
     while !stop.load(Relaxed) {
-        match codec.dequeue_output_buffer(timeout) {
+        match codec.dequeue_output_buffer(out.wait()) {
             Ok(DequeuedOutputBufferInfoResult::Buffer(b)) if b.info().flags() & FLAG_END_OF_STREAM != 0 => {
                 // Everything before it is out: show the newest frame, then tell `flush`.
-                if let Some((buf, pts)) = pending.take() {
-                    show(codec, shared, buf, pts, render);
-                }
+                out.settle(codec, shared);
                 let _ = codec.release_output_buffer(b, false);
                 shared.eos.store(true, Relaxed);
-                timeout = OUTPUT_WAIT;
             }
             Ok(DequeuedOutputBufferInfoResult::Buffer(b)) => {
                 let now = shared.us(Instant::now());
@@ -386,23 +402,9 @@ fn drain(codec: &MediaCodec, stop: &AtomicBool, shared: &Shared, render: bool, s
                 }
                 SinkCounters::record(&c.last_decode_us, &c.decode_us_sum, now.saturating_sub(pts));
                 dead = false;
-                if !render {
-                    // Headless: nothing is superseded, every frame counts as decoded.
-                    show(codec, shared, b, pts, render);
-                    continue;
-                }
-                if let Some((older, _)) = pending.replace((b, pts)) {
-                    let _ = codec.release_output_buffer(older, false);
-                    SinkCounters::add(&c.dropped_superseded);
-                }
-                timeout = Duration::ZERO; // anything newer already out?
+                out.decoded(codec, shared, b, pts);
             }
-            Ok(DequeuedOutputBufferInfoResult::TryAgainLater) => {
-                if let Some((buf, pts)) = pending.take() {
-                    show(codec, shared, buf, pts, render);
-                }
-                timeout = OUTPUT_WAIT;
-            }
+            Ok(DequeuedOutputBufferInfoResult::TryAgainLater) => out.settle(codec, shared),
             Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
                 let f = codec.output_format();
                 if let (Some(w), Some(h)) = (f.i32("width"), f.i32("height")) {
@@ -419,15 +421,48 @@ fn drain(codec: &MediaCodec, stop: &AtomicBool, shared: &Shared, render: bool, s
                     shared.need_idr.store(true, Relaxed);
                     dead = true;
                 }
-                if let Some((buf, _)) = pending.take() {
-                    let _ = codec.release_output_buffer(buf, false);
-                }
+                out.discard(codec);
                 std::thread::sleep(OUTPUT_WAIT);
             }
         }
     }
-    if let Some((buf, _)) = pending {
-        let _ = codec.release_output_buffer(buf, false);
+    out.discard(codec);
+}
+
+/// Hands each decoded frame to the surface as soon as it is out, newest only (headless: every
+/// frame, as decoded).
+struct Newest<'a> {
+    render: bool,
+    /// A frame dequeued but not yet released: kept back while a newer one may be waiting.
+    pending: Option<(OutputBuffer<'a>, u64)>,
+}
+
+impl<'a> Output<'a> for Newest<'a> {
+    fn decoded(&mut self, codec: &'a MediaCodec, shared: &Shared, buf: OutputBuffer<'a>, pts: u64) {
+        if !self.render {
+            // Headless: nothing is superseded, every frame counts as decoded.
+            show(codec, shared, buf, pts, false);
+        } else if let Some((older, _)) = self.pending.replace((buf, pts)) {
+            let _ = codec.release_output_buffer(older, false);
+            SinkCounters::add(&shared.counters.dropped_superseded);
+        }
+    }
+
+    fn wait(&self) -> Duration {
+        // A frame kept back: is anything newer already out?
+        if self.pending.is_some() { Duration::ZERO } else { OUTPUT_WAIT }
+    }
+
+    fn settle(&mut self, codec: &'a MediaCodec, shared: &Shared) {
+        if let Some((buf, pts)) = self.pending.take() {
+            show(codec, shared, buf, pts, self.render);
+        }
+    }
+
+    fn discard(&mut self, codec: &'a MediaCodec) {
+        if let Some((buf, _)) = self.pending.take() {
+            let _ = codec.release_output_buffer(buf, false);
+        }
     }
 }
 

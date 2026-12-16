@@ -54,11 +54,11 @@ use std::time::{Duration, Instant};
 
 use ndk::hardware_buffer::HardwareBufferUsage;
 use ndk::media::image_reader::{AcquireResult, Image, ImageFormat, ImageReader};
-use ndk::media::media_codec::{DequeuedOutputBufferInfoResult, MediaCodec};
+use ndk::media::media_codec::{MediaCodec, OutputBuffer};
 use ndk::native_window::NativeWindow;
 
 use super::gl::{Gl, Held};
-use super::{FLAG_END_OF_STREAM, OUTPUT_WAIT, Shared, monotonic_ns};
+use super::{Output, Shared, monotonic_ns};
 use crate::dedup::Detector;
 use crate::pace::{Arrival, GENERATED_LATE, NotMade, Pacer, Turn};
 use crate::counters::SinkCounters;
@@ -283,58 +283,23 @@ impl Drop for FrameGen {
     }
 }
 
-/// The decoder's output thread while frames go through the reader: every frame is rendered
-/// into it, in order, and none is held back for a newer one. Which of them reach the screen is
-/// the drawing thread's business; it takes the newest when several are waiting, as Apple's
+/// The decoder's output while frames go through the reader: every frame is rendered into it,
+/// in order, and none is held back for a newer one. Which of them reach the screen is the
+/// drawing thread's business; it takes the newest when several are waiting, as Apple's
 /// one-frame slot does, so the detector misses a frame only when that thread was busy.
-pub(super) fn drain(codec: &MediaCodec, stop: &AtomicBool, shared: &Shared, software: bool) {
-    let c = &shared.counters;
-    let mut dead = false;
-    while !stop.load(Relaxed) {
-        match codec.dequeue_output_buffer(OUTPUT_WAIT) {
-            Ok(DequeuedOutputBufferInfoResult::Buffer(b)) if b.info().flags() & FLAG_END_OF_STREAM != 0 => {
-                let _ = codec.release_output_buffer(b, false);
-                shared.eos.store(true, Relaxed);
-            }
-            Ok(DequeuedOutputBufferInfoResult::Buffer(b)) => {
-                let now = shared.us(Instant::now());
-                let pts = b.info().presentation_time_us().max(0) as u64;
-                super::log_decoded(pts);
-                SinkCounters::add(&c.decoded);
-                if software {
-                    SinkCounters::add(&c.software_decode_samples);
-                }
-                SinkCounters::record(&c.last_decode_us, &c.decode_us_sum, now.saturating_sub(pts));
-                dead = false;
-                // Rendered without a time of its own, the image carries the frame's
-                // presentation time, by which the drawing thread knows it. A hidden picture is
-                // not rendered at all.
-                let visible = shared.presenting.load(Relaxed);
-                if !visible {
-                    SinkCounters::add(&c.skipped_hidden);
-                }
-                if codec.release_output_buffer(b, visible).is_err() {
-                    SinkCounters::add(&c.decode_errors);
-                }
-            }
-            Ok(DequeuedOutputBufferInfoResult::TryAgainLater) => {}
-            Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
-                let f = codec.output_format();
-                if let (Some(w), Some(h)) = (f.i32("width"), f.i32("height")) {
-                    c.width.store(w.max(0) as u64, Relaxed);
-                    c.height.store(h.max(0) as u64, Relaxed);
-                }
-            }
-            Ok(DequeuedOutputBufferInfoResult::OutputBuffersChanged) => {}
-            Err(_) => {
-                // As in `super::drain`: counted once, then wait instead of spinning.
-                if !dead {
-                    SinkCounters::add(&c.decode_errors);
-                    shared.need_idr.store(true, Relaxed);
-                    dead = true;
-                }
-                std::thread::sleep(OUTPUT_WAIT);
-            }
+pub(super) struct ToReader;
+
+impl<'a> Output<'a> for ToReader {
+    fn decoded(&mut self, codec: &'a MediaCodec, shared: &Shared, buf: OutputBuffer<'a>, _pts: u64) {
+        // Rendered without a time of its own, the image carries the frame's presentation time,
+        // by which the drawing thread knows it. A hidden picture is not rendered at all.
+        let c = &shared.counters;
+        let visible = shared.presenting.load(Relaxed);
+        if !visible {
+            SinkCounters::add(&c.skipped_hidden);
+        }
+        if codec.release_output_buffer(buf, visible).is_err() {
+            SinkCounters::add(&c.decode_errors);
         }
     }
 }
