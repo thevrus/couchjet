@@ -18,26 +18,25 @@ use crate::stream::STATS_US;
 use crate::stream::{recording, End, Ended, Halt, Input, Step, Stream, StreamConfig};
 use probe::{Outcome, Probe};
 use resilience::Level;
-use rp_proto::senkusha::SenkushaResult;
 use crate::{Counters, CtrlCmd, Inner, Report, SessionConfig, SessionError, SessionEvent, SessionStats, Tuning};
 use rp_audio::{AudioSink, AudioStats, HapticsOut};
 use rp_media::{SinkStats, VideoSink};
-use rp_proto::ctrl::{self, Ctrl, CtrlConfig, CtrlEvent};
-use rp_proto::discovery::{Host, HostState};
+use rp_proto::ctrl::{self, Ctrl, CtrlEvent};
+use rp_proto::discovery::HostState;
 use rp_proto::ecdh::Ecdh;
 #[cfg(test)]
 use rp_proto::gkcrypt::GkCrypt;
 use rp_proto::mic::MicPacketizer;
 use rp_proto::rpcrypt::RpCrypt;
-use rp_proto::session::{self, InitResult};
+use rp_proto::session;
 use rp_proto::stream::{Codec as ProtoCodec, LaunchSpec};
 #[cfg(test)]
 use rp_proto::stream::StreamError;
 #[cfg(test)]
 use rp_proto::takion::{Takion, TakionConfig, TakionError};
 use rp_proto::target::{Console, Target};
-use std::io::{self, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
+use std::io;
+use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
@@ -47,37 +46,28 @@ use std::time::{Duration, Instant};
 const SECOND_US: u64 = 1_000_000;
 /// Above 1080p: no video this long after the stream connected means restart at 1080p.
 const NO_VIDEO_US: u64 = 3 * SECOND_US;
-const WAKE_TIMEOUT: Duration = Duration::from_secs(30);
-const WAKE_RESEND: Duration = Duration::from_secs(5);
-/// No discovery answer at the start: how long wake-ups go out before "unreachable". A PS5
-/// settling into rest mode answers nothing for a while (live, PS5 Pro, 2026-11-28: silent from
-/// about 19 s to 37 s after the rest request, sampled every second, then standby again).
-const SILENT_WAIT: Duration = Duration::from_secs(25);
-/// Busy is retried this often on every attempt, a first one too. The console refuses for a
-/// while after any client leaves, ours or another (live, 2026-11-28: refused 6 s after a
-/// clean stop, accepted after 10-14 s), and that answer is the same as a session in use.
-const BUSY_RETRIES: usize = 7;
-const BUSY_RETRY_WAIT: Duration = Duration::from_secs(2);
 /// How long the console's login passcode request waits for the person.
 const PASSCODE_WAIT: Duration = Duration::from_secs(180);
 /// Ctrl login read timeout: how often stop and a typed passcode are checked.
 const LOGIN_POLL: Duration = Duration::from_millis(50);
-/// Longest a ctrl socket write may block.
-const CTRL_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+/// The rp-ctrl thread's read timeout: how often queued commands go out.
+const CTRL_POLL: Duration = Duration::from_millis(20);
 
+mod ctrl_io;
 mod live_io;
 pub(crate) mod policy;
-pub(crate) mod remote;
+pub(crate) mod reach;
 mod read_timeout;
 mod probe;
 mod resilience;
 use live_io::LiveIo;
 use policy::{Next, Policy};
 use read_timeout::ReadTimeout;
-use remote::CtrlIo;
+use ctrl_io::{CtrlIo, CtrlLog, RoundError, flush, round};
+use reach::{Opened, Reach};
 
 /// Why an attempt ended early.
-enum Fail {
+pub(crate) enum Fail {
     /// The stream handshake did not complete: worth a retry at 1080p / with H.264.
     Rejected(String),
     /// A stream above 1080p connected but no frame arrived within `NO_VIDEO_US`.
@@ -116,6 +106,12 @@ impl Fail {
     }
 }
 
+impl From<RoundError> for Fail {
+    fn from(e: RoundError) -> Self {
+        other(e.to_string())
+    }
+}
+
 /// A failure the console or the network may not repeat: the reconnect budget may retry it.
 fn other(s: impl Into<String>) -> Fail {
     Fail::Err(SessionError::Other(s.into()))
@@ -130,14 +126,6 @@ fn random<const N: usize>() -> Result<[u8; N], Fail> {
     let mut b = [0u8; N];
     getrandom::fill(&mut b).map_err(|e| fatal(format!("random: {e}")))?;
     Ok(b)
-}
-
-fn to_media(c: ProtoCodec) -> rp_media::Codec {
-    match c {
-        ProtoCodec::H264 => rp_media::Codec::H264,
-        ProtoCodec::H265 => rp_media::Codec::H265,
-        ProtoCodec::H265Hdr => rp_media::Codec::H265Hdr,
-    }
 }
 
 /// What the netcheck verdict needs besides the sample.
@@ -373,7 +361,7 @@ impl SendErrors {
 }
 
 /// Everything an attempt needs that outlives it.
-struct Ctx<'a> {
+pub(crate) struct Ctx<'a> {
     cfg: &'a SessionConfig,
     tuning: &'a Tuning,
     inner: &'a Arc<Inner>,
@@ -385,7 +373,9 @@ struct Ctx<'a> {
     meter: Meter,
     cmd_rx: Option<Receiver<CtrlCmd>>,
     console: Console,
-    packetizer: MicPacketizer,
+    /// Made by the first stream, for the target the console answered with, and kept across
+    /// streams so the mic frame index runs on.
+    packetizer: Option<MicPacketizer>,
     /// When this attempt's stream came up (Streaming sent).
     streaming_at: Option<Instant>,
     /// A passcode request at login is put to the person; false, it ends the attempt.
@@ -394,8 +384,6 @@ struct Ctx<'a> {
     /// the session, so such a session never steps down by itself.
     passcode_login: bool,
     probe: Probe,
-    /// Set when the console is reached through PSN instead of the LAN.
-    remote: Option<remote::State>,
     /// Streams recorded so far (`Tuning::record`).
     recorded: u32,
     v: bool,
@@ -408,7 +396,7 @@ pub(crate) fn run(
     tuning: Tuning,
     inner: Arc<Inner>,
     cmd_rx: Receiver<CtrlCmd>,
-    link: Option<remote::RemoteLink>,
+    mut reach: Box<dyn Reach>,
 ) {
     let base = Instant::now();
     let result = match Pipeline::new(video, base, inner.clone()) {
@@ -424,16 +412,15 @@ pub(crate) fn run(
                 meter: Meter::default(),
                 cmd_rx: Some(cmd_rx),
                 console: Console::Ps5,
-                packetizer: MicPacketizer::new(Target::Ps5_1),
+                packetizer: None,
                 streaming_at: None,
                 ask_passcode: true,
                 passcode_login: false,
                 probe: Probe::Pending,
-                remote: link.map(remote::State::new),
                 recorded: 0,
                 v: tuning.verbose,
             };
-            let r = session(&mut cx);
+            let r = session(&mut cx, &mut *reach);
             let Ctx { mut meter, audio, .. } = cx;
             pipe.finish();
             inner.events.push_report(meter.report(&pipe.stats(), us_since(base), true, audio.stats()));
@@ -444,21 +431,16 @@ pub(crate) fn run(
     inner.events.push(SessionEvent::Ended { error: result.err() });
 }
 
-fn session(cx: &mut Ctx<'_>) -> Result<(), SessionError> {
-    if cx.remote.is_some() {
-        return remote::session(cx);
-    }
-    let host = match reach(cx) {
-        Ok(h) => h,
+fn session(cx: &mut Ctx<'_>, reach: &mut dyn Reach) -> Result<(), SessionError> {
+    cx.console = match reach.find(cx) {
+        Ok(console) => console,
         Err(Fail::Stopped) => return Ok(()),
         Err(Fail::Err(e)) => return Err(e),
         Err(Fail::Rejected(e) | Fail::Fatal(e)) => return Err(SessionError::Other(e)),
         Err(Fail::NoVideo) => return Err(SessionError::Other("no video".into())),
-        Err(Fail::StepDown | Fail::NewPicture | Fail::Passcode) => unreachable!("reach() never returns these"),
+        Err(Fail::StepDown | Fail::NewPicture | Fail::Passcode) => unreachable!("find() never returns these"),
     };
-    cx.console = host.console();
-    cx.inner.ps4.store(cx.console == Console::Ps4, Ordering::Relaxed);
-    cx.packetizer = MicPacketizer::new(cx.console.newest_target());
+    cx.inner.console.set(cx.console);
     let cfg = cx.cfg;
     let mut policy = Policy::new(cfg, cx.console, cx.v);
     loop {
@@ -472,7 +454,10 @@ fn session(cx: &mut Ctx<'_>) -> Result<(), SessionError> {
         cx.streaming_at = None;
         let (level, codec, retry) = policy.attempt();
         cx.ask_passcode = policy.ask_passcode();
-        let r = attempt(cx, level, codec, retry);
+        let r = attempt(cx, reach, level, codec, retry);
+        if !reach.can_restart() {
+            return reach::psn::one_attempt_end(r);
+        }
         let up_for = cx.streaming_at.map(|t| t.elapsed());
         match policy.after(r, up_for, Instant::now()) {
             Next::End(r) => return r,
@@ -508,218 +493,6 @@ fn wait_unless_stopped(inner: &Inner, d: Duration) -> bool {
     !inner.stop.load(Ordering::SeqCst)
 }
 
-/// The wake credential: the regist key's ASCII bytes up to the NUL, read as hex.
-fn wake_credential(regist_key: &[u8; 16]) -> Option<u64> {
-    let len = regist_key.iter().position(|&b| b == 0).unwrap_or(16);
-    u64::from_str_radix(std::str::from_utf8(&regist_key[..len]).ok()?, 16).ok()
-}
-
-/// Waits the whole `timeout` even after the console answers: the wake loop is paced by it.
-fn find(ip: IpAddr, timeout: Duration) -> Option<Host> {
-    rp_net::discovery::discover(Some(ip), timeout).ok()?.into_iter().find(|h| h.addr == ip)
-}
-
-/// [`find`], never spinning: a pass that comes back empty at once (a bind or receive error)
-/// is followed by a short wait. `Err` when stopped meanwhile.
-fn find_paced(cx: &Ctx<'_>, ip: IpAddr) -> Result<Option<Host>, Fail> {
-    let start = Instant::now();
-    let found = find(ip, Duration::from_secs(1));
-    if found.is_none() && start.elapsed() < Duration::from_millis(100) && !wait_unless_stopped(cx.inner, Duration::from_millis(250)) {
-        return Err(Fail::Stopped);
-    }
-    Ok(found)
-}
-
-/// Discovery (3 tries of up to 1 s, each ending on the first reply), then wake from standby
-/// if needed. No answer at all: wake-ups for [`SILENT_WAIT`] before giving up, since a console
-/// that just went to rest mode is silent for a while. Those go out blind, so only to an
-/// address on a subnet of this device: the wake credential is not sent to an address that
-/// never answered across a VPN or the internet. Emits Waking / Connecting.
-fn reach(cx: &Ctx<'_>) -> Result<Host, Fail> {
-    let ip = cx.cfg.host;
-    let stop = || cx.inner.stop.load(Ordering::SeqCst);
-    let mut host = None;
-    for _ in 0..3 {
-        if stop() {
-            return Err(Fail::Stopped);
-        }
-        host = rp_net::discovery::probe(ip, Duration::from_secs(1)).ok().flatten();
-        if host.is_some() {
-            break;
-        }
-    }
-    let mut waking = false;
-    let mut host = match host {
-        Some(h) => h,
-        None if cx.tuning.no_wake || !rp_net::on_physical_lan(ip) => return Err(SessionError::Unreachable.into()),
-        None => {
-            let cred = wake_credential(&cx.cfg.regist_key).ok_or(SessionError::Unreachable)?;
-            log!(cx.v, "no answer; sending wake-ups for up to {} s", SILENT_WAIT.as_secs());
-            cx.inner.events.push(SessionEvent::Waking);
-            waking = true;
-            let deadline = Instant::now() + SILENT_WAIT;
-            let mut next_wake = Instant::now();
-            loop {
-                if stop() {
-                    return Err(Fail::Stopped);
-                }
-                if Instant::now() >= next_wake {
-                    // Its kind is unknown until it answers, and a wake-up is not answered.
-                    for console in [Console::Ps5, Console::Ps4] {
-                        let _ = rp_net::discovery::wakeup(ip, console, cred);
-                    }
-                    next_wake += WAKE_RESEND;
-                }
-                if let Some(h) = find_paced(cx, ip)? {
-                    break h;
-                }
-                if Instant::now() >= deadline {
-                    return Err(SessionError::Unreachable.into());
-                }
-            }
-        }
-    };
-    log!(cx.v, "console state {:?}", host.state);
-    if host.state == HostState::Standby {
-        if cx.tuning.no_wake {
-            return Err(SessionError::Unreachable.into());
-        }
-        if !waking {
-            cx.inner.events.push(SessionEvent::Waking);
-        }
-        let cred = wake_credential(&cx.cfg.regist_key).ok_or(SessionError::CannotWake)?;
-        let deadline = Instant::now() + WAKE_TIMEOUT;
-        let mut next_wake = Instant::now();
-        loop {
-            if stop() {
-                return Err(Fail::Stopped);
-            }
-            if Instant::now() >= next_wake {
-                rp_net::discovery::wakeup(ip, host.console(), cred).map_err(|_| SessionError::CannotWake)?;
-                next_wake += WAKE_RESEND;
-            }
-            if let Some(h) = find_paced(cx, ip)?
-                && h.state == HostState::Ready
-            {
-                log!(cx.v, "console awake");
-                host = h;
-                break;
-            }
-            if Instant::now() >= deadline {
-                return Err(SessionError::CannotWake.into());
-            }
-        }
-    }
-    cx.inner.events.push(SessionEvent::Connecting);
-    Ok(host)
-}
-
-/// One HTTP exchange on the session port, reading until the header is complete.
-fn http_exchange(addr: SocketAddr, req: &[u8], target: Target) -> Result<InitResult, Fail> {
-    let mut tcp = TcpStream::connect_timeout(&addr, session::CONNECT_TIMEOUT).map_err(|e| match e.kind() {
-        // The console answers discovery but nothing listens on the session port.
-        io::ErrorKind::ConnectionRefused => Fail::Err(SessionError::RemotePlayOff),
-        _ => Fail::Err(SessionError::Unreachable),
-    })?;
-    tcp.write_all(req).map_err(|e| other(format!("session send: {e}")))?;
-    let deadline = Instant::now() + session::RESPONSE_TIMEOUT;
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 512];
-    loop {
-        if let Some(r) = session::parse_init_response(&buf, target).map_err(|e| other(e.to_string()))? {
-            return Ok(r);
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(Fail::Err(SessionError::Unreachable));
-        }
-        match tcp.read_within(&mut chunk, left) {
-            Ok(0) => return Err(other("session: connection closed before response")),
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
-            Err(e) => return Err(other(format!("session receive: {e}"))),
-        }
-    }
-}
-
-/// Session init over HTTP, then ctrl login until a session id (or fallback) is set.
-/// The bool: the console asked for the passcode during login.
-fn open_session(cx: &Ctx<'_>, codec: ProtoCodec) -> Result<(Target, RpCrypt, Ctrl, TcpStream, bool), Fail> {
-    let ip = cx.cfg.host;
-    let mut target = cx.console.newest_target();
-    let addr = SocketAddr::new(ip, session::PORT);
-    let host_str = ip.to_string();
-    let mut nonce = None;
-    let mut busy_left = BUSY_RETRIES;
-    let mut tries = 0;
-    while tries < session::MAX_INIT_REQUESTS {
-        if cx.inner.stop.load(Ordering::SeqCst) {
-            return Err(Fail::Stopped);
-        }
-        tries += 1;
-        let req = session::init_request(target, &host_str, &cx.cfg.regist_key).map_err(|e| fatal(e.to_string()))?;
-        match http_exchange(addr, &req, target)? {
-            InitResult::Ok { nonce: n, .. } => {
-                log!(cx.v, "session init ok (target {target:?})");
-                nonce = Some(n);
-                break;
-            }
-            InitResult::VersionMismatch { server_target } => target = server_target,
-            // 403 0x80108b10 "in use": another Remote Play session is active.
-            // (0x80108b13 is what a PS5 answers while its Pair Device / Link Device screen is
-            // open; it is not mapped to Busy since closing that screen fixes it.)
-            InitResult::Failed { reason: session::reason::IN_USE, .. } if busy_left > 0 => {
-                busy_left -= 1;
-                tries -= 1;
-                log!(cx.v, "console busy (a session closing?); retrying");
-                if !wait_unless_stopped(cx.inner, BUSY_RETRY_WAIT) {
-                    return Err(Fail::Stopped);
-                }
-            }
-            InitResult::Failed { reason: session::reason::IN_USE, .. } => return Err(SessionError::Busy.into()),
-            InitResult::Failed { http_code, reason, .. } => {
-                return Err(other(format!(
-                    "session init failed: HTTP {http_code}, reason {reason:#010x} ({})",
-                    session::reason_string(reason)
-                )));
-            }
-        }
-    }
-    let nonce = nonce.ok_or_else(|| other("session init: too many version mismatches"))?;
-    let rpcrypt = session::init_rpcrypt(target, &nonce, &cx.cfg.rp_key).map_err(|e| fatal(e.to_string()))?;
-
-    thread::sleep(session::CTRL_CONNECT_DELAY);
-    let did = session::make_did(&random()?);
-    let mut ctrl = Ctrl::new(
-        CtrlConfig {
-            target,
-            host: host_str,
-            regist_key: cx.cfg.regist_key,
-            did,
-            codec,
-            // DualSense mode is the only way the
-            // PS5 sends rumble (as haptics audio) and adaptive-trigger effects.
-            enable_dualsense: true,
-            enable_keyboard: false,
-        },
-        rpcrypt.clone(),
-    );
-    let req = ctrl.connect_request().map_err(|e| fatal(e.to_string()))?;
-    if cx.inner.stop.load(Ordering::SeqCst) {
-        return Err(Fail::Stopped);
-    }
-    let mut tcp = TcpStream::connect_timeout(&addr, session::CONNECT_TIMEOUT).map_err(|_| SessionError::Unreachable)?;
-    // For the socket's whole life (login and the rp-ctrl thread): a console that stops reading
-    // must not block login, stop() or the final GOTO_BED.
-    tcp.set_write_timeout(Some(CTRL_WRITE_TIMEOUT)).map_err(|e| other(e.to_string()))?;
-    tcp.write_all(&req).map_err(|e| other(format!("ctrl send: {e}")))?;
-
-    // Mid-game there is nobody at the keyboard expecting a passcode prompt.
-    let limits = LoginLimits { ask_passcode: cx.ask_passcode, ..LoginLimits::DEFAULT };
-    let asked = ctrl_login(&mut ctrl, &mut tcp, cx.inner, cx.v, limits)?;
-    Ok((target, rpcrypt, ctrl, tcp, asked))
-}
-
 /// How long ctrl login may take.
 #[derive(Clone, Copy)]
 struct LoginLimits {
@@ -737,7 +510,7 @@ impl LoginLimits {
 
 /// Ctrl login on a connected ctrl socket (request already sent) until a session id (or the
 /// fallback) is set. True: the console asked for the passcode on the way.
-fn ctrl_login(ctrl: &mut Ctrl, tcp: &mut impl CtrlIo, inner: &Inner, v: bool, limits: LoginLimits) -> Result<bool, Fail> {
+fn ctrl_login(ctrl: &mut Ctrl, tcp: &mut dyn CtrlIo, inner: &Inner, v: bool, limits: LoginLimits) -> Result<bool, Fail> {
     let r = login_loop(ctrl, tcp, inner, v, limits);
     // Whatever ended the login, a passcode typed now has nowhere to go.
     inner.passcode.close();
@@ -754,11 +527,11 @@ enum Phase {
     Sent,
 }
 
-fn login_loop(ctrl: &mut Ctrl, tcp: &mut impl CtrlIo, inner: &Inner, v: bool, limits: LoginLimits) -> Result<bool, Fail> {
+fn login_loop(ctrl: &mut Ctrl, tcp: &mut dyn CtrlIo, inner: &Inner, v: bool, limits: LoginLimits) -> Result<bool, Fail> {
     let start = Instant::now();
     let mut phase = Phase::Starting;
     let mut deadline = start + limits.session_id;
-    let mut chunk = [0u8; 1024];
+    let log = CtrlLog { start, v };
     while ctrl.session_id().is_none() {
         if inner.stop.load(Ordering::SeqCst) {
             return Err(Fail::Stopped);
@@ -786,44 +559,28 @@ fn login_loop(ctrl: &mut Ctrl, tcp: &mut impl CtrlIo, inner: &Inner, v: bool, li
             _ => {}
         }
         // Heartbeat replies, the passcode and feature messages.
-        let out = ctrl.take_outgoing();
-        if !out.is_empty() {
-            tcp.write_all(&out).map_err(|e| other(format!("ctrl send: {e}")))?;
-        }
-        match tcp.read_within(&mut chunk, LOGIN_POLL) {
-            Ok(0) => return Err(other("ctrl: console closed the connection")),
-            Ok(n) => {
-                for ev in ctrl.feed(&chunk[..n]).map_err(|e| other(e.to_string()))? {
-                    log!(v, "[{:>5} ms] ctrl {}", start.elapsed().as_millis(), ev.summary());
-                    match ev {
-                        CtrlEvent::InvalidSessionId => {
-                            let id = ctrl::fallback_session_id(start.elapsed().as_secs() as i64, &random()?);
-                            ctrl.set_fallback_session_id(id);
-                            log!(v, "invalid session id from console, using fallback");
-                        }
-                        // The console asks again on LOGIN = 1 alone; a repeated
-                        // LOGIN_PIN_REQ while already asking is the same request.
-                        CtrlEvent::LoginPinRequest | CtrlEvent::Login { success: false, pin_requested_again: true }
-                            if !matches!(phase, Phase::Asking { .. }) =>
-                        {
-                            if !limits.ask_passcode {
-                                return Err(Fail::Passcode);
-                            }
-                            let wrong = matches!(phase, Phase::Sent);
-                            inner.passcode.ask();
-                            inner.events.push(SessionEvent::PasscodeNeeded { wrong });
-                            phase = Phase::Asking { until: Instant::now() + limits.passcode };
-                        }
-                        _ => {}
+        for ev in round(ctrl, tcp, LOGIN_POLL, log)? {
+            match ev {
+                CtrlEvent::InvalidSessionId => {
+                    let id = ctrl::fallback_session_id(start.elapsed().as_secs() as i64, &random()?);
+                    ctrl.set_fallback_session_id(id);
+                    log!(v, "invalid session id from console, using fallback");
+                }
+                // The console asks again on LOGIN = 1 alone; a repeated
+                // LOGIN_PIN_REQ while already asking is the same request.
+                CtrlEvent::LoginPinRequest | CtrlEvent::Login { success: false, pin_requested_again: true }
+                    if !matches!(phase, Phase::Asking { .. }) =>
+                {
+                    if !limits.ask_passcode {
+                        return Err(Fail::Passcode);
                     }
+                    let wrong = matches!(phase, Phase::Sent);
+                    inner.passcode.ask();
+                    inner.events.push(SessionEvent::PasscodeNeeded { wrong });
+                    phase = Phase::Asking { until: Instant::now() + limits.passcode };
                 }
-                let out = ctrl.take_outgoing();
-                if !out.is_empty() {
-                    tcp.write_all(&out).map_err(|e| other(format!("ctrl send: {e}")))?;
-                }
+                _ => {}
             }
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
-            Err(e) => return Err(other(format!("ctrl receive: {e}"))),
         }
     }
     // Still Starting: no passcode request came.
@@ -850,45 +607,24 @@ fn apply_cmd(ctrl: &mut Ctrl, c: CtrlCmd) {
 /// hangs up. Hands the command receiver back for the next attempt.
 fn spawn_ctrl(
     mut ctrl: Ctrl,
-    mut tcp: impl CtrlIo,
+    mut tcp: Box<dyn CtrlIo>,
     done: Arc<AtomicBool>,
     cmds: Receiver<CtrlCmd>,
     v: bool,
 ) -> io::Result<JoinHandle<Receiver<CtrlCmd>>> {
     thread::Builder::new().name("rp-ctrl".into()).spawn(move || {
-        let start = Instant::now();
-        let mut chunk = [0u8; 1024];
+        let log = CtrlLog { start: Instant::now(), v };
         loop {
             let stopping = done.load(Ordering::Acquire);
             for c in cmds.try_iter() {
                 apply_cmd(&mut ctrl, c);
             }
-            if !stopping {
-                match tcp.read_within(&mut chunk, Duration::from_millis(20)) {
-                    Ok(0) => {
-                        log!(v, "ctrl: console closed the connection");
-                        done.store(true, Ordering::Release);
-                    }
-                    Ok(n) => match ctrl.feed(&chunk[..n]) {
-                        Ok(evs) => {
-                            for ev in evs.iter().filter(|e| !matches!(e, CtrlEvent::HeartbeatRequest)) {
-                                log!(v, "[{:>5} ms] ctrl {}", start.elapsed().as_millis(), ev.summary());
-                            }
-                        }
-                        Err(e) => {
-                            log!(v, "ctrl: {e}");
-                            done.store(true, Ordering::Release);
-                        }
-                    },
-                    Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
-                    Err(e) => {
-                        log!(v, "ctrl receive: {e}");
-                        done.store(true, Ordering::Release);
-                    }
+            let r = if stopping { flush(&mut ctrl, &mut *tcp) } else { round(&mut ctrl, &mut *tcp, CTRL_POLL, log).map(drop) };
+            if let Err(e) = r {
+                match e {
+                    RoundError::Feed(e) => log!(v, "ctrl: {e}"),
+                    e => log!(v, "{e}"),
                 }
-            }
-            let out = ctrl.take_outgoing();
-            if !out.is_empty() && tcp.write_all(&out).is_err() {
                 done.store(true, Ordering::Release);
             }
             if stopping || done.load(Ordering::Acquire) {
@@ -899,6 +635,7 @@ fn spawn_ctrl(
         // delivered, then drain briefly. Closing with unread input can make the stack send RST
         // and discard data still in flight.
         tcp.finish_writes();
+        let mut chunk = [0u8; 1024];
         let drain_until = Instant::now() + Duration::from_millis(300);
         while Instant::now() < drain_until {
             match tcp.read_within(&mut chunk, Duration::from_millis(50)) {
@@ -912,26 +649,23 @@ fn spawn_ctrl(
     })
 }
 
-fn attempt(cx: &mut Ctx<'_>, level: Level, codec: ProtoCodec, retry: bool) -> Result<(), Fail> {
-    if cx.remote.is_some() {
-        let opened = remote::open(cx, codec)?;
-        return run_opened(cx, opened, level, codec, retry);
-    }
-    let opened = open_session(cx, codec)?;
-    run_opened(cx, opened, level, codec, retry)
+fn attempt(cx: &mut Ctx<'_>, reach: &mut dyn Reach, level: Level, codec: ProtoCodec, retry: bool) -> Result<(), Fail> {
+    let opened = reach.open(cx, codec)?;
+    run_opened(cx, reach, opened, level, codec, retry)
 }
 
 /// The stream on an open session, with its ctrl thread.
 fn run_opened(
     cx: &mut Ctx<'_>,
-    (target, rpcrypt, ctrl, tcp, asked): (Target, RpCrypt, Ctrl, impl CtrlIo, bool),
+    reach: &mut dyn Reach,
+    Opened { target, rpcrypt, ctrl, io, asked }: Opened,
     level: Level,
     codec: ProtoCodec,
     retry: bool,
 ) -> Result<(), Fail> {
     cx.passcode_login |= asked;
     // Asked for while logging in: restart now rather than stream the old picture first.
-    if cx.remote.is_none() && cx.inner.picture.pending() {
+    if reach.can_restart() && cx.inner.picture.pending() {
         return Err(Fail::NewPicture);
     }
     let session_id = ctrl.session_id().ok_or_else(|| other("no session id"))?.to_string();
@@ -941,8 +675,8 @@ fn run_opened(
     }
     let done = Arc::new(AtomicBool::new(false));
     let rx_cmds = cx.cmd_rx.take().unwrap_or_else(|| cx.inner.ctrl.reopen());
-    let ctrl_thread = spawn_ctrl(ctrl, tcp, done.clone(), rx_cmds, cx.v).map_err(|e| other(format!("spawn: {e}")))?;
-    let r = stream(cx, target, rpcrypt, session_id, level, codec, &done);
+    let ctrl_thread = spawn_ctrl(ctrl, io, done.clone(), rx_cmds, cx.v).map_err(|e| other(format!("spawn: {e}")))?;
+    let r = stream(cx, reach, LoggedIn { target, rpcrypt, session_id }, level, codec, &done);
     done.store(true, Ordering::Release);
     cx.cmd_rx = ctrl_thread.join().ok();
     log!(cx.v, "ctrl closed");
@@ -955,11 +689,17 @@ fn us_since(base: Instant) -> u64 {
     base.elapsed().as_micros() as u64
 }
 
-fn stream(
-    cx: &mut Ctx<'_>,
+/// What the stream takes from a logged-in ctrl session.
+struct LoggedIn {
     target: Target,
     rpcrypt: RpCrypt,
     session_id: String,
+}
+
+fn stream(
+    cx: &mut Ctx<'_>,
+    reach: &mut dyn Reach,
+    LoggedIn { target, rpcrypt, session_id }: LoggedIn,
     level: Level,
     codec: ProtoCodec,
     ctrl_done: &AtomicBool,
@@ -988,7 +728,7 @@ fn stream(
         }
     }
     let probe = cx.probe.result();
-    let net = probe.unwrap_or_else(|| if cx.remote.is_some() { remote::unmeasured() } else { SenkushaResult::fallback() });
+    let net = probe.unwrap_or_else(|| reach.unmeasured());
     // The launch spec takes mtu_in; BIG uses min(in, out).
     let path_mtu = net.mtu_in.min(net.mtu_out);
     let handshake_key: [u8; 16] = random()?;
@@ -1008,25 +748,12 @@ fn stream(
         rtt_ms: (net.rtt_us / 1000).max(1) as u32,
     };
 
-    let via_psn = cx.remote.is_some();
-    let sock = match cx.remote.as_mut() {
-        // Through PSN the stream runs on the socket the second hole was punched with.
-        Some(r) => r.take_data().ok_or_else(|| other("no stream connection through PSN"))?,
-        None => {
-            let ip = cfg.host;
-            let any: IpAddr = if ip.is_ipv6() { Ipv6Addr::UNSPECIFIED.into() } else { Ipv4Addr::UNSPECIFIED.into() };
-            let sock = UdpSocket::bind((any, 0)).map_err(|e| other(format!("udp bind: {e}")))?;
-            sock.connect((ip, session::STREAM_PORT)).map_err(|e| other(format!("udp connect: {e}")))?;
-            sock
-        }
-    };
+    let sock = reach.stream_socket(cfg.host)?;
     if let Err(e) = rp_net::mark_stream_socket(&sock) {
         log!(v, "wifi priority not set: {e}");
     }
-    // A VPN on the route is only worth turning off when the console is reachable without it:
-    // through PSN, or on the same subnet as a Wi-Fi or Ethernet link. A tunnel back home is
-    // the only way in, so it stays unnamed.
-    let vpn = rp_net::tunnel_interface(&sock).filter(|_| via_psn || rp_net::on_physical_lan(cfg.host));
+    // A VPN on the route is only worth turning off when the console is reachable without it.
+    let vpn = rp_net::tunnel_interface(&sock).filter(|_| reach.reachable_without_vpn(cfg.host));
     if let Some(name) = &vpn {
         log!(v, "stream goes through VPN interface {name}");
     }
@@ -1051,7 +778,7 @@ fn stream(
         media: MediaConfig { codec, fps, deadline_us, start_us, verbose: v, drop_frame_every: cx.tuning.drop_frame_every, idr_wait_on_loss: cx.tuning.idr_wait_on_loss },
         no_video_us: (height > 1080).then_some(NO_VIDEO_US),
         // Only with a lower level to go to, and a login that restarts unattended.
-        step_down: !cx.passcode_login && cx.remote.is_none() && resilience::lower(level).is_some(),
+        step_down: !cx.passcode_login && reach.can_restart() && resilience::lower(level).is_some(),
         asked: (width, height),
         input_version: target.input_version(),
     }) {
@@ -1072,16 +799,15 @@ fn stream(
         }
     }
     cx.meter.stream_started();
-    let lan = cx.remote.is_none();
     let path = PathFacts { probe_rtt_ms: probe.map(|r| r.rtt_us as f32 / 1000.0), mtu: path_mtu, through_vpn: vpn.is_some(), link: Link::Unknown };
     let actuators = if cx.tuning.no_audio { HapticsOut::off() } else { HapticsOut::open(cx.inner.haptics.clone()) };
     let mut io = LiveIo::new(
         live_io::Stream { sock: &sock, pipe: cx.pipe, base, path, inner: cx.inner.clone(), v },
-        live_io::Session { audio: &mut *cx.audio, actuators, meter: &mut cx.meter, packetizer: &mut cx.packetizer, streaming_at: &mut cx.streaming_at },
+        live_io::Session { audio: &mut *cx.audio, actuators, meter: &mut cx.meter, packetizer: cx.packetizer.get_or_insert_with(|| MicPacketizer::new(target)), streaming_at: &mut cx.streaming_at },
         input_sock,
     );
     log!(v, "stream: {width}x{height}@{fps} {codec:?} {bitrate} kbps");
-    let halts = Halts { ctrl_done, inner: cx.inner, lan };
+    let halts = Halts { ctrl_done, inner: cx.inner, restartable: reach.can_restart() };
     let ended = drive(&mut s, &mut io, &sock, halts, base);
     // The halts and the silence the driver saw, as the loop logged them.
     let line = match &ended.end {
@@ -1119,8 +845,8 @@ fn recording_path(path: &std::path::Path, n: u32) -> std::path::PathBuf {
 struct Halts<'a> {
     ctrl_done: &'a AtomicBool,
     inner: &'a Inner,
-    /// The stream runs on the LAN, not through PSN: only there does a picture change restart it.
-    lan: bool,
+    /// [`Reach::can_restart`]: only then does a picture change restart the stream.
+    restartable: bool,
 }
 
 impl Halts<'_> {
@@ -1130,7 +856,7 @@ impl Halts<'_> {
             Some(Halt::CtrlEnded)
         } else if self.inner.stop.load(Ordering::SeqCst) {
             Some(Halt::Stop)
-        } else if self.lan && self.inner.picture.pending() {
+        } else if self.restartable && self.inner.picture.pending() {
             Some(Halt::NewPicture)
         } else {
             None

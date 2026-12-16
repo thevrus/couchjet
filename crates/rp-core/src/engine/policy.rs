@@ -33,11 +33,6 @@ fn bitrate_preset(height: u32, high_quality: bool) -> u32 {
     }
 }
 
-/// The level a stream at `height` is launched with: the config's bitrate, or the preset.
-pub(super) fn level_at(cfg: &SessionConfig, height: u32) -> Level {
-    Want::of(cfg).level_at(height)
-}
-
 /// What the session was asked for: the config, then each [`Picture`] change.
 #[derive(Clone, Copy)]
 struct Want {

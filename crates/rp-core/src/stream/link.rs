@@ -93,6 +93,10 @@ pub(crate) struct Link {
     v: bool,
 }
 
+/// DualSense mode, in the ctrl config and the stream handshake alike: the only way the PS5
+/// sends rumble (as haptics audio) and adaptive-trigger effects. The two must agree.
+pub(crate) const DUALSENSE: bool = true;
+
 impl Link {
     /// Fails only when Takion will not construct.
     pub(crate) fn new(cfg: LinkConfig) -> Result<Self, End> {
@@ -103,7 +107,7 @@ impl Link {
             handshake_key: cfg.handshake_key,
             ecdh: cfg.ecdh,
             rpcrypt: cfg.rpcrypt,
-            enable_dualsense: true,
+            enable_dualsense: DUALSENSE,
             verify_bang_sig: true,
         });
         Ok(Self {

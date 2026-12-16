@@ -1776,6 +1776,7 @@ dependencies = [
  "rp-media",
  "rp-net",
  "rp-proto",
+ "rp-psn",
 ]
 
 [[package]]
@@ -1817,6 +1818,7 @@ dependencies = [
  "objc2-quartz-core",
  "objc2-video-toolbox",
  "rp-media",
+ "rp-proto",
  "windows",
 ]
 

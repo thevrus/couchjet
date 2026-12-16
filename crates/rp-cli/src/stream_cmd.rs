@@ -73,7 +73,7 @@ impl VideoSink for FileSink {
             width: 0,
             height: 0,
             bit_depth: 8,
-            color: codec.color(),
+            color: rp_media::ColorSpace::of(codec),
         }))
     }
 

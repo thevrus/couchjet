@@ -165,18 +165,9 @@ pub fn link(name: &str, stop: &'static AtomicBool) -> Result<RemoteLink, String>
     let mut remote = account.remote(console, stop).map_err(login_hint)?;
     eprintln!("finding a path to the console");
     let punched = remote.punch(stop).map_err(login_hint)?;
-    let secret = remote.regist_secret();
     eprintln!("path found ({}), connecting", if punched.same_network { "home network" } else { "over the internet" });
-    Ok(RemoteLink {
-        ctrl: punched.socket,
-        peer: punched.peer,
-        custom_data1: secret.custom_data1,
-        data1: secret.data1,
-        data2: secret.data2,
-        account_id: secret.account_id,
-        // Owns the PSN session: it is left when whoever holds the link drops it.
-        punch_data: Box::new(move |stop| remote.punch(stop).map(|p| p.socket).map_err(|e| e.to_string())),
-    })
+    // Owns the PSN session: it is left when whoever holds the link drops it.
+    Ok(RemoteLink::new(remote, punched))
 }
 
 /// The error, and what to do when only signing in again helps.

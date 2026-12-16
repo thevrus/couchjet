@@ -1,6 +1,9 @@
 use std::sync::{Mutex, mpsc};
 use std::io::Read;
 use super::*;
+use rp_proto::ctrl::CtrlConfig;
+use std::io::Write;
+use std::net::{Ipv4Addr, TcpStream};
 
 /// A `Fail` as text, so the table below can compare it.
 fn shown(r: Result<(), Fail>) -> String {

@@ -57,29 +57,7 @@ pub mod windows;
 #[cfg(target_os = "android")]
 pub mod android;
 
-/// Stream codec, variant for variant the same as `rp_proto::stream::Codec`
-/// (`H264` / `H265` / `H265_HDR`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Codec {
-    H264,
-    H265,
-    /// HEVC Main 10 with BT.2020 primaries and the PQ transfer function (HDR10).
-    H265Hdr,
-}
-
-impl Codec {
-    pub fn is_hevc(self) -> bool {
-        !matches!(self, Codec::H264)
-    }
-
-    /// The colour description that goes with the codec. The console does not change it mid-stream.
-    pub fn color(self) -> ColorSpace {
-        match self {
-            Codec::H264 | Codec::H265 => ColorSpace::Sdr709,
-            Codec::H265Hdr => ColorSpace::HdrPq2020,
-        }
-    }
-}
+pub use rp_proto::stream::Codec;
 
 /// How decoded samples are to be interpreted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -88,6 +66,13 @@ pub enum ColorSpace {
     Sdr709,
     /// BT.2020 primaries, non-constant-luminance matrix, SMPTE ST 2084 (PQ) transfer.
     HdrPq2020,
+}
+
+impl ColorSpace {
+    /// The colour description that goes with the codec. The console does not change it mid-stream.
+    pub fn of(codec: Codec) -> Self {
+        if codec.is_hdr() { ColorSpace::HdrPq2020 } else { ColorSpace::Sdr709 }
+    }
 }
 
 /// Layout of the decoded frame handed from decoder to presenter.
@@ -142,7 +127,7 @@ impl VideoFormat {
             width: sps.width,
             height: sps.height,
             bit_depth: sps.bit_depth,
-            color: codec.color(),
+            color: ColorSpace::of(codec),
         })
     }
 }
@@ -516,8 +501,8 @@ mod tests {
     fn codec_maps_to_colour_and_pixel_format() {
         assert!(!Codec::H264.is_hevc());
         assert!(Codec::H265.is_hevc() && Codec::H265Hdr.is_hevc());
-        assert_eq!(Codec::H265.color(), ColorSpace::Sdr709);
-        assert_eq!(Codec::H265Hdr.color(), ColorSpace::HdrPq2020);
+        assert_eq!(ColorSpace::of(Codec::H265), ColorSpace::Sdr709);
+        assert_eq!(ColorSpace::of(Codec::H265Hdr), ColorSpace::HdrPq2020);
         let mut f = VideoFormat {
             codec: Codec::H265,
             width: 1920,

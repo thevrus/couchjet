@@ -40,8 +40,9 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
+use rp_proto::target::Console;
 
-pub use engine::remote::{RemoteLink, register_remote};
+pub use engine::reach::psn::{PsnSession, RemoteLink, register_remote};
 pub use pair::{PairError, Pairing, pair};
 pub use regist_file::{RegistFile, hex};
 pub use netcheck::{Fix, Grade, Link, NetCheck};
@@ -323,11 +324,26 @@ pub(crate) struct Inner {
     pub haptics: rp_audio::HapticsControl,
     /// [`Link`] as u8, set by the shell for the verdict text.
     pub link: AtomicU8,
-    /// Set once discovery says the console is a PS4; see [`Session::console`].
-    pub ps4: AtomicBool,
+    /// The console model, once the reach learned it; see [`Session::console`].
+    pub(crate) console: ConsoleCell,
     /// The console's login passcode request and the person's answer.
     pub passcode: passcode::Exchange,
     pub picture: PictureSlot,
+}
+
+/// The session's console model, written once by the session thread and read from any thread.
+/// A PS5 until the reach learns otherwise.
+#[derive(Default)]
+pub(crate) struct ConsoleCell(AtomicBool);
+
+impl ConsoleCell {
+    pub(crate) fn set(&self, console: Console) {
+        self.0.store(console == Console::Ps4, Ordering::Relaxed);
+    }
+
+    pub(crate) fn get(&self) -> Console {
+        if self.0.load(Ordering::Relaxed) { Console::Ps4 } else { Console::Ps5 }
+    }
 }
 
 impl Inner {
@@ -349,7 +365,7 @@ impl Inner {
             haptics: rp_audio::HapticsControl::default(),
             link: AtomicU8::new(Link::Unknown as u8),
             passcode: passcode::Exchange::default(),
-            ps4: AtomicBool::new(false),
+            console: ConsoleCell::default(),
             picture: PictureSlot::default(),
         }
     }
@@ -409,8 +425,8 @@ impl PictureSlot {
 
 pub struct Session {
     inner: Arc<Inner>,
-    /// Reached through PSN: one attempt, no restarts.
-    remote: bool,
+    /// The reach can start another stream (`Reach::can_restart`): a picture change may restart it.
+    can_restart: bool,
 }
 
 impl Session {
@@ -450,7 +466,11 @@ impl Session {
         video: Box<dyn VideoSink + Send>,
         mut tuning: Tuning,
     ) -> Session {
-        let remote = link.is_some();
+        let reach: Box<dyn engine::reach::Reach> = match link {
+            None => Box::new(engine::reach::lan::Lan),
+            Some(link) => Box::new(engine::reach::psn::Psn::new(link)),
+        };
+        let can_restart = reach.can_restart();
         let queue = events::spawn(events, tuning.report.take());
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (mic, mic_cmds) = MicState::new(cfg.microphone);
@@ -467,7 +487,7 @@ impl Session {
                 .name("rp-session".into())
                 .spawn(move || {
                     qos::set_current(qos::Qos::UserInteractive);
-                    engine::run(cfg, video, audio, tuning, i, cmd_rx, link)
+                    engine::run(cfg, video, audio, tuning, i, cmd_rx, reach)
                 })
                 .map_err(|e| format!("spawn: {e}")),
         };
@@ -475,7 +495,7 @@ impl Session {
             inner.ended.store(true, Ordering::SeqCst);
             inner.events.push(SessionEvent::Ended { error: Some(SessionError::Other(e)) });
         }
-        Session { inner, remote }
+        Session { inner, can_restart }
     }
 
     /// How this device reaches the network (from NWPathMonitor etc.); only changes the
@@ -486,12 +506,8 @@ impl Session {
 
     /// The console this session streams from: PS5 until discovery says otherwise (before any
     /// input reaches it). Never blocks; any thread.
-    pub fn console(&self) -> rp_proto::target::Console {
-        if self.inner.ps4.load(Ordering::Relaxed) {
-            rp_proto::target::Console::Ps4
-        } else {
-            rp_proto::target::Console::Ps5
-        }
+    pub fn console(&self) -> Console {
+        self.inner.console.get()
     }
 
     /// Game audio mute. Never blocks; any thread.
@@ -560,7 +576,7 @@ impl Session {
         if !PICTURE_HEIGHTS.contains(&picture.height) {
             return Err(SessionError::Other(format!("no {}p stream", picture.height)));
         }
-        if self.remote {
+        if !self.can_restart {
             return Err(SessionError::Other("a session over the internet cannot change its picture".into()));
         }
         if self.inner.over() {
@@ -645,11 +661,12 @@ mod picture_tests {
     }
 
     fn session(remote: bool) -> Session {
+        let can_restart = !remote;
         let (cmd_tx, _) = mpsc::channel();
         let (mic, _) = MicState::new(false);
         let audio = rp_audio::NullAudioSink::new();
         let inner = Arc::new(Inner::new(events::spawn(Arc::new(NoEvents), None), cmd_tx, mic, audio.control()));
-        Session { inner, remote }
+        Session { inner, can_restart }
     }
 
     const P720: Picture = Picture { height: 720, high_quality: false, hdr: false };

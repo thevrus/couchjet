@@ -10,26 +10,28 @@
 //!   The stream runs on that second socket.
 //! - No network probe: Senkusha could run on the second socket, with fixed values as the
 //!   fallback when it fails. Only the fallback is used here for now.
-//! - One attempt. A drop ends the session: the sockets are spent and a new try needs a new
+//! - One attempt ([`Reach::can_restart`] is false). A drop ends the session: the sockets are spent and a new try needs a new
 //!   PSN session, which is the caller's to make.
 //!
 //! [`register_remote`] runs only the registration and keeps its keys as a lasting pairing.
 //!
 //! Not yet checked against a console.
 
-use super::{Ctx, Fail, LOGIN_POLL, LoginLimits, attempt, ctrl_login, fatal, other, random};
-use super::probe::{self, Outcome, Probe};
+use super::{Opened, Reach, ctrl_config, session_init};
+use crate::engine::ctrl_io::{CtrlLog, round};
+use crate::engine::probe::{self, Outcome, Probe};
+use crate::engine::{Ctx, Fail, LOGIN_POLL, LoginLimits, ctrl_login, fatal, other, random};
 use crate::rudp_channel::RudpChannel;
-use crate::{Codec, Inner, SessionError, SessionEvent};
-use rp_proto::ctrl::{Ctrl, CtrlConfig, CtrlEvent, msg};
+use crate::{Inner, SessionError, SessionEvent};
+use rp_proto::ctrl::{Ctrl, CtrlEvent, msg};
 use rp_proto::regist::{self, PsnSecret, RegistResult, ResponseStatus};
-use rp_proto::rpcrypt::RpCrypt;
 use rp_proto::senkusha::SenkushaResult;
-use rp_proto::session::{self, InitResult};
-use rp_proto::stream::Codec as ProtoCodec;
-use rp_proto::target::Target;
-use std::io::{self, Read, Write};
-use std::net::{SocketAddrV4, TcpStream, UdpSocket};
+use rp_proto::session;
+use rp_proto::stream::Codec;
+use rp_proto::target::Console;
+use std::net::IpAddr;
+use std::io;
+use std::net::{SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -39,38 +41,68 @@ use std::time::{Duration, Instant};
 /// own client config defaults to this.
 const PSN_MTU: u32 = 1400;
 
-/// What the stream assumes of a PSN path that was not measured.
-pub(super) fn unmeasured() -> SenkushaResult {
-    SenkushaResult { mtu_in: PSN_MTU, mtu_out: PSN_MTU, ..SenkushaResult::fallback() }
-}
 /// How long the console has to confirm the switch to the stream connection.
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Punches the second hole (for the stream) and returns its socket, connected to the console.
-/// The error is words for a person and must not hold addresses or ids. When the flag is set
-/// (the session stopped or failed meanwhile) it must give up within a fraction of a second:
-/// the session cannot end before it returns.
-pub type DataPunch = Box<dyn FnMut(&AtomicBool) -> Result<UdpSocket, String> + Send>;
-
-/// A console reached through PSN: what the hole punch produced. Made by the caller (from
-/// `rp_psn::Remote`), so this crate needs no PSN code.
-pub struct RemoteLink {
-    /// The first punched socket, connected to the console. Control runs on it.
-    pub ctrl: UdpSocket,
-    /// The console's address on that socket.
-    pub peer: SocketAddrV4,
-    /// The three values the PSN session agreed on; they stand in for the pairing PIN.
-    pub custom_data1: [u8; 16],
-    pub data1: [u8; 16],
-    pub data2: [u8; 16],
-    pub account_id: [u8; 8],
-    /// Called once, while control logs in. Whatever it owns (the PSN session) lives until
-    /// the play session ends.
-    pub punch_data: DataPunch,
+/// The PSN session a console is reached through: `rp_psn::Remote`, or a shell's wrapper that
+/// words its failures for a person.
+pub trait PsnSession: Send + 'static {
+    /// What registration with the console is keyed with.
+    fn regist_secret(&self) -> rp_psn::RegistSecret;
+    /// Which kind of console PSN reached.
+    fn platform(&self) -> rp_psn::Platform;
+    /// Punches another hole (for the stream) and returns its socket, connected to the console.
+    /// The error is words for a person and must not hold addresses or ids. When `stop` is set
+    /// (the session stopped or failed meanwhile) it must give up within a fraction of a
+    /// second: the session cannot end before it returns.
+    fn punch(&mut self, stop: &AtomicBool) -> Result<UdpSocket, String>;
 }
 
-/// The engine's side of a [`RemoteLink`].
-pub(crate) struct State {
+impl PsnSession for rp_psn::Remote {
+    fn regist_secret(&self) -> rp_psn::RegistSecret {
+        rp_psn::Remote::regist_secret(self)
+    }
+
+    fn platform(&self) -> rp_psn::Platform {
+        rp_psn::Remote::platform(self)
+    }
+
+    fn punch(&mut self, stop: &AtomicBool) -> Result<UdpSocket, String> {
+        rp_psn::Remote::punch(self, stop).map(|p| p.socket).map_err(|e| e.to_string())
+    }
+}
+
+/// A console reached through PSN: the PSN session and the first hole punched to the console.
+/// The PSN session lives until the play session ends: dropping the link leaves it.
+pub struct RemoteLink {
+    session: Box<dyn PsnSession>,
+    /// The first punched socket, connected to the console. Control runs on it.
+    ctrl: UdpSocket,
+    /// The console's address on that socket.
+    peer: SocketAddrV4,
+}
+
+impl RemoteLink {
+    /// `first` is the session's first punch; control runs on it.
+    pub fn new(session: impl PsnSession, first: rp_psn::Punched) -> RemoteLink {
+        RemoteLink { session: Box::new(session), ctrl: first.socket, peer: first.peer }
+    }
+
+    /// The console's address as seen from here.
+    pub fn peer(&self) -> SocketAddrV4 {
+        self.peer
+    }
+
+    fn console(&self) -> Console {
+        match self.session.platform() {
+            rp_psn::Platform::Ps4 => Console::Ps4,
+            rp_psn::Platform::Ps5 => Console::Ps5,
+        }
+    }
+}
+
+/// The console behind a [`RemoteLink`].
+pub(crate) struct Psn {
     link: RemoteLink,
     /// False once control has used the first socket.
     fresh: bool,
@@ -78,64 +110,59 @@ pub(crate) struct State {
     data: Option<UdpSocket>,
 }
 
-impl State {
-    pub(super) fn new(link: RemoteLink) -> State {
-        State { link, fresh: true, data: None }
-    }
-
-    pub(super) fn take_data(&mut self) -> Option<UdpSocket> {
-        self.data.take()
+impl Psn {
+    pub(crate) fn new(link: RemoteLink) -> Psn {
+        Psn { link, fresh: true, data: None }
     }
 }
 
-/// The control connection's transport: TCP on the LAN, RUDP through PSN.
-pub(crate) trait CtrlIo: Write + Send + 'static {
-    /// Reads what the console sent, waiting up to `timeout` (not zero). Nothing in time is
-    /// `WouldBlock` or `TimedOut`; `Ok(0)` means the console closed the connection.
-    fn read_within(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize>;
-    /// Nothing more will be written: let what is queued reach the console.
-    fn finish_writes(&mut self);
-}
-
-impl CtrlIo for TcpStream {
-    fn read_within(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
-        self.set_read_timeout(Some(timeout))?;
-        self.read(buf)
+impl Reach for Psn {
+    /// PSN already found the console, and woke it.
+    fn find(&mut self, cx: &mut Ctx<'_>) -> Result<Console, Fail> {
+        cx.inner.events.push(SessionEvent::Connecting);
+        // Measured on the stream socket during `open`; until then (and if that fails) the
+        // stream uses `unmeasured`.
+        cx.probe = Probe::Failed;
+        Ok(self.link.console())
     }
 
-    fn finish_writes(&mut self) {
-        let _ = self.shutdown(std::net::Shutdown::Write);
+    /// Registration, session request and control login over RUDP, the second hole punch and
+    /// the switch to it.
+    fn open(&mut self, cx: &mut Ctx<'_>, codec: Codec) -> Result<Opened, Fail> {
+        let (opened, measured) = self.open_on(cx, codec)?;
+        if let Some(r) = measured {
+            cx.probe = Probe::Measured(r);
+        }
+        Ok(opened)
+    }
+
+    /// The socket the second hole was punched with.
+    fn stream_socket(&mut self, _: IpAddr) -> Result<UdpSocket, Fail> {
+        self.data.take().ok_or_else(|| other("no stream connection through PSN"))
+    }
+
+    /// The sockets are spent: a new try needs a new PSN session.
+    fn can_restart(&self) -> bool {
+        false
+    }
+
+    fn unmeasured(&self) -> SenkushaResult {
+        SenkushaResult { mtu_in: PSN_MTU, mtu_out: PSN_MTU, ..SenkushaResult::fallback() }
+    }
+
+    fn reachable_without_vpn(&self, _: IpAddr) -> bool {
+        true
     }
 }
 
-impl CtrlIo for RudpChannel {
-    fn read_within(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
-        RudpChannel::read_within(self, buf, timeout)
-    }
-
-    /// The reads that follow resend what the console has not acknowledged.
-    fn finish_writes(&mut self) {}
-}
-
-/// The whole session: one attempt at the asked size, no reconnect and no quality steps.
-pub(super) fn session(cx: &mut Ctx<'_>) -> Result<(), SessionError> {
-    cx.inner.events.push(SessionEvent::Connecting);
-    // Measured on the stream socket during `open`; until then (and if that fails) the stream
-    // uses `unmeasured`.
-    cx.probe = Probe::Failed;
-    let cfg = cx.cfg;
-    let level = super::policy::level_at(cfg, cfg.height);
-    let codec = match (cfg.hdr, cfg.codec_pref) {
-        (true, _) => ProtoCodec::H265Hdr,
-        (false, Codec::H265) => ProtoCodec::H265,
-        (false, Codec::H264) => ProtoCodec::H264,
-    };
-    match attempt(cx, level, codec, false) {
+/// How the one attempt of a session that cannot restart ends it.
+pub(in crate::engine) fn one_attempt_end(r: Result<(), Fail>) -> Result<(), SessionError> {
+    match r {
         Ok(()) | Err(Fail::Stopped) => Ok(()),
         Err(Fail::Err(e)) => Err(e),
         Err(Fail::Rejected(e) | Fail::Fatal(e)) => Err(SessionError::Other(e)),
         Err(Fail::NoVideo) => Err(SessionError::Other("no video from the console".into())),
-        // Neither is raised on a PSN session.
+        // Neither is raised on a session that cannot restart.
         Err(Fail::StepDown | Fail::NewPicture) => Err(SessionError::ConnectionLost),
         Err(Fail::Passcode) => Err(SessionError::Other("The console asked for its login passcode.".into())),
     }
@@ -148,100 +175,49 @@ fn io_fail(what: &str, e: io::Error) -> Fail {
     }
 }
 
-/// What [`open`] gives the stream: the console's target, the session cipher, control and
-/// its channel, and whether the console asked for the passcode.
-pub(super) type Opened = (Target, RpCrypt, Ctrl, RudpChannel, bool);
+impl Psn {
+    /// [`Reach::open`], plus the network probe's result on the stream socket if it measured the path.
+    fn open_on(&mut self, cx: &Ctx<'_>, codec: Codec) -> Result<(Opened, Option<SenkushaResult>), Fail> {
+        if !std::mem::take(&mut self.fresh) {
+            return Err(fatal("the PSN connection was already used"));
+        }
+        let link = &mut self.link;
+        let stopped = || cx.inner.stop.load(Ordering::SeqCst);
+        let (mut channel, keys) = regist_on(link)?;
+        log!(cx.v, "registered through PSN");
 
-/// Registration, session request and control login over RUDP, the second hole punch and the
-/// switch to it. The bool: the console asked for the passcode during login.
-pub(super) fn open(cx: &mut Ctx<'_>, codec: ProtoCodec) -> Result<Opened, Fail> {
-    let mut state = cx.remote.take().ok_or_else(|| fatal("not a PSN session"))?;
-    let opened = open_on(cx, &mut state, codec);
-    cx.remote = Some(state);
-    let (opened, measured) = opened?;
-    if let Some(r) = measured {
-        cx.probe = Probe::Measured(r);
-    }
-    Ok(opened)
-}
+        // The session request, as on the LAN but naming the punched port. Busy is not waited
+        // out here: the punched path is not known to outlast the console's refusal window.
+        let host = link.peer.ip().to_string();
+        let port = link.peer.port();
+        let (target, rpcrypt) = session_init(cx, &keys.rp_key, 0, Duration::ZERO, |target| {
+            let request = session::init_request_at(target, &host, port, &keys.rp_regist_key).map_err(|e| fatal(e.to_string()))?;
+            channel.handshake().map_err(|e| io_fail("session", e))?;
+            let response = channel.request(&request).map_err(|e| io_fail("session", e))?;
+            let result = session::parse_init_response(&response, target)
+                .map_err(|e| other(e.to_string()))?
+                .ok_or_else(|| other("session: the console's answer was cut short"))?;
+            channel.finish();
+            Ok(result)
+        })?;
 
-/// [`open`], plus the network probe's result on the stream socket if it measured the path.
-fn open_on(
-    cx: &Ctx<'_>,
-    state: &mut State,
-    codec: ProtoCodec,
-) -> Result<(Opened, Option<SenkushaResult>), Fail> {
-    if !std::mem::take(&mut state.fresh) {
-        return Err(fatal("the PSN connection was already used"));
-    }
-    let link = &mut state.link;
-    let stopped = || cx.inner.stop.load(Ordering::SeqCst);
-    let (mut channel, keys) = regist_on(link)?;
-    log!(cx.v, "registered through PSN");
-
-    // The session request, as on the LAN but naming the punched port.
-    let host = link.peer.ip().to_string();
-    let port = link.peer.port();
-    let mut target = Target::Ps5_1;
-    let mut nonce = None;
-    for _ in 0..session::MAX_INIT_REQUESTS {
+        thread::sleep(session::CTRL_CONNECT_DELAY);
+        let mut ctrl = Ctrl::new_remote(ctrl_config(target, host, keys.rp_regist_key, codec)?, rpcrypt.clone(), port);
+        let request = ctrl.connect_request().map_err(|e| fatal(e.to_string()))?;
         if stopped() {
             return Err(Fail::Stopped);
         }
-        let request = session::init_request_at(target, &host, port, &keys.rp_regist_key).map_err(|e| fatal(e.to_string()))?;
-        channel.handshake().map_err(|e| io_fail("session", e))?;
-        let response = channel.request(&request).map_err(|e| io_fail("session", e))?;
-        let result = session::parse_init_response(&response, target)
-            .map_err(|e| other(e.to_string()))?
-            .ok_or_else(|| other("session: the console's answer was cut short"))?;
-        channel.finish();
-        match result {
-            InitResult::Ok { nonce: n, .. } => {
-                log!(cx.v, "session init ok through PSN (target {target:?})");
-                nonce = Some(n);
-                break;
-            }
-            InitResult::VersionMismatch { server_target } => target = server_target,
-            InitResult::Failed { reason: session::reason::IN_USE, .. } => return Err(SessionError::Busy.into()),
-            InitResult::Failed { http_code, reason, .. } => {
-                return Err(other(format!(
-                    "session init failed: HTTP {http_code}, reason {reason:#010x} ({})",
-                    session::reason_string(reason)
-                )));
-            }
+        channel.handshake().map_err(|e| io_fail("ctrl", e))?;
+        let response = channel.request(&request).map_err(|e| io_fail("ctrl", e))?;
+        for event in ctrl.feed(&response).map_err(|e| other(e.to_string()))? {
+            log!(cx.v, "ctrl {}", event.summary());
         }
-    }
-    let nonce = nonce.ok_or_else(|| other("session init: too many version mismatches"))?;
-    let rpcrypt = session::init_rpcrypt(target, &nonce, &keys.rp_key).map_err(|e| fatal(e.to_string()))?;
+        channel.ack().map_err(|e| io_fail("ctrl", e))?;
 
-    thread::sleep(session::CTRL_CONNECT_DELAY);
-    let mut ctrl = Ctrl::new_remote(
-        CtrlConfig {
-            target,
-            host,
-            regist_key: keys.rp_regist_key,
-            did: session::make_did(&random()?),
-            codec,
-            enable_dualsense: true,
-            enable_keyboard: false,
-        },
-        rpcrypt.clone(),
-        port,
-    );
-    let request = ctrl.connect_request().map_err(|e| fatal(e.to_string()))?;
-    if stopped() {
-        return Err(Fail::Stopped);
+        let (asked, data, measured) = login_punch_switch(&mut ctrl, &mut channel, &mut |stop| link.session.punch(stop), cx.inner, cx.v)?;
+        self.data = Some(data);
+        Ok((Opened { target, rpcrypt, ctrl, io: Box::new(channel), asked }, measured))
     }
-    channel.handshake().map_err(|e| io_fail("ctrl", e))?;
-    let response = channel.request(&request).map_err(|e| io_fail("ctrl", e))?;
-    for event in ctrl.feed(&response).map_err(|e| other(e.to_string()))? {
-        log!(cx.v, "ctrl {}", event.summary());
-    }
-    channel.ack().map_err(|e| io_fail("ctrl", e))?;
-
-    let (asked, data, measured) = login_punch_switch(&mut ctrl, &mut channel, &mut link.punch_data, cx.inner, cx.v)?;
-    state.data = Some(data);
-    Ok(((target, rpcrypt, ctrl, channel, asked), measured))
 }
 
 /// Registration over RUDP on the link's first socket: the console answers with its keys
@@ -252,8 +228,9 @@ fn regist_on(link: &RemoteLink) -> Result<(RudpChannel, RegistResult), Fail> {
     let sock = link.ctrl.try_clone().map_err(|e| other(format!("udp clone: {e}")))?;
     let local = sock.local_addr().map_or_else(|_| regist::DEFAULT_LOCAL_ADDR.to_string(), |a| a.ip().to_string());
     let mut channel = RudpChannel::new(sock, u32::from_le_bytes(random()?), u32::from_le_bytes(random()?));
-    let secret = PsnSecret { custom_data1: link.custom_data1, data1: link.data1, data2: link.data2 };
-    let request = regist::Request::new_psn(Target::Ps5_1, &random()?, link.account_id, &local, &secret)
+    let s = link.session.regist_secret();
+    let secret = PsnSecret { custom_data1: s.custom_data1, data1: s.data1, data2: s.data2 };
+    let request = regist::Request::new_psn(link.console().newest_target(), &random()?, s.account_id, &local, &secret)
         .map_err(|e| other(e.to_string()))?;
     channel.handshake().map_err(|e| io_fail("registration", e))?;
     let response = channel.request(&request.bytes()).map_err(|e| io_fail("registration", e))?;
@@ -298,11 +275,12 @@ pub fn register_remote(link: RemoteLink, stop: &AtomicBool) -> Result<(RegistRes
 fn login_punch_switch(
     ctrl: &mut Ctrl,
     channel: &mut RudpChannel,
-    punch: &mut DataPunch,
+    punch: &mut (dyn FnMut(&AtomicBool) -> Result<UdpSocket, String> + Send),
     inner: &Inner,
     v: bool,
 ) -> Result<(bool, UdpSocket, Option<SenkushaResult>), Fail> {
     let stopped = || inner.stop.load(Ordering::SeqCst);
+    let log = CtrlLog { start: Instant::now(), v };
     let give_up = AtomicBool::new(false);
     let (tag, rng) = (u32::from_le_bytes(random()?), u64::from_le_bytes(random()?));
     let (asked, data, measured) = thread::scope(|scope| {
@@ -327,7 +305,7 @@ fn login_punch_switch(
                 if stopped() {
                     return Err(Fail::Stopped);
                 }
-                pump(ctrl, channel, v)?;
+                round(ctrl, channel, LOGIN_POLL, log)?;
             }
             Ok(asked)
         };
@@ -350,7 +328,7 @@ fn login_punch_switch(
         if Instant::now() >= deadline {
             return Err(other("The console did not switch to the stream connection."));
         }
-        for event in pump(ctrl, channel, v)? {
+        for event in round(ctrl, channel, LOGIN_POLL, log)? {
             if matches!(event, CtrlEvent::Message { msg_type: msg::SWITCH_TO_STREAM_CONNECTION, .. }) {
                 break 'switch;
             }
@@ -358,27 +336,6 @@ fn login_punch_switch(
     }
     drain(&data).map_err(|e| other(format!("stream socket: {e}")))?;
     Ok((asked, data, measured))
-}
-
-/// One round of the control connection: send what is queued, read for up to [`LOGIN_POLL`].
-fn pump(ctrl: &mut Ctrl, channel: &mut RudpChannel, v: bool) -> Result<Vec<CtrlEvent>, Fail> {
-    let send = |ctrl: &mut Ctrl, channel: &mut RudpChannel| -> Result<(), Fail> {
-        let out = ctrl.take_outgoing();
-        if out.is_empty() { Ok(()) } else { channel.write_all(&out).map_err(|e| other(format!("ctrl send: {e}"))) }
-    };
-    send(ctrl, channel)?;
-    let mut chunk = [0u8; 1024];
-    let events = match channel.read_within(&mut chunk, LOGIN_POLL) {
-        Ok(0) => return Err(other("ctrl: console closed the connection")),
-        Ok(n) => ctrl.feed(&chunk[..n]).map_err(|e| other(e.to_string()))?,
-        Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Vec::new(),
-        Err(e) => return Err(other(format!("ctrl receive: {e}"))),
-    };
-    for event in events.iter().filter(|e| !matches!(e, CtrlEvent::HeartbeatRequest)) {
-        log!(v, "ctrl {}", event.summary());
-    }
-    send(ctrl, channel)?;
-    Ok(events)
 }
 
 /// Drops what is left on the stream socket from the hole punch, before the
@@ -393,6 +350,28 @@ fn drain(sock: &UdpSocket) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rp_proto::target::Target;
+
+    type DataPunch = Box<dyn FnMut(&AtomicBool) -> Result<UdpSocket, String> + Send>;
+
+    /// A PSN session that only knows its secret.
+    struct Unpunchable;
+
+    impl PsnSession for Unpunchable {
+        fn regist_secret(&self) -> rp_psn::RegistSecret {
+            rp_psn::RegistSecret { custom_data1: [1; 16], data1: [2; 16], data2: [3; 16], account_id: [4; 8] }
+        }
+
+        fn platform(&self) -> rp_psn::Platform {
+            rp_psn::Platform::Ps5
+        }
+
+        fn punch(&mut self, _: &AtomicBool) -> Result<UdpSocket, String> {
+            Err("not used".into())
+        }
+    }
+    use rp_proto::ctrl::CtrlConfig;
+    use rp_proto::rpcrypt::RpCrypt;
     use rp_audio::AudioSink as _;
     use rp_proto::ctrl;
     use rp_proto::rudp;
@@ -479,7 +458,7 @@ mod tests {
                 host: "127.0.0.1".into(),
                 regist_key: *b"12345678\0\0\0\0\0\0\0\0",
                 did: session::make_did(&[9; 16]),
-                codec: ProtoCodec::H265,
+                codec: Codec::H265,
                 enable_dualsense: true,
                 enable_keyboard: false,
             },
@@ -523,15 +502,8 @@ mod tests {
     #[test]
     fn register_remote_stopped_first_sends_nothing() {
         let (client, console) = pair();
-        let link = RemoteLink {
-            peer: SocketAddrV4::new(Ipv4Addr::LOCALHOST, console.local_addr().unwrap().port()),
-            ctrl: client,
-            custom_data1: [1; 16],
-            data1: [2; 16],
-            data2: [3; 16],
-            account_id: [4; 8],
-            punch_data: Box::new(|_| Err("not used".into())),
-        };
+        let peer = SocketAddrV4::new(Ipv4Addr::LOCALHOST, console.local_addr().unwrap().port());
+        let link = RemoteLink::new(Unpunchable, rp_psn::Punched { socket: client, peer, same_network: true });
         let stop = AtomicBool::new(true);
         assert!(matches!(register_remote(link, &stop), Err(SessionError::Other(why)) if why == "stopped"));
         console.set_read_timeout(Some(Duration::from_millis(50))).unwrap();

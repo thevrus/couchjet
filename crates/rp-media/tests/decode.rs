@@ -74,7 +74,7 @@ fn decodes_cleanly(name: &str, codec: Codec, bit_depth: u8, fourcc: u32) {
         (format.width, format.height, format.bit_depth),
         (320, 180, bit_depth)
     );
-    assert_eq!(format.color, codec.color());
+    assert_eq!(format.color, rp_media::ColorSpace::of(codec));
     assert_eq!(sink.format(), Some(format));
     assert!(sink.request_idr(), "a fresh stream needs an IDR");
 

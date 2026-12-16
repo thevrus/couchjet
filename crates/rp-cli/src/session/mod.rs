@@ -49,7 +49,7 @@ pub struct NullSink(SinkStats);
 
 impl VideoSink for NullSink {
     fn configure(&mut self, codec: rp_media::Codec, _header: &[u8]) -> rp_media::Result<VideoFormat> {
-        Ok(VideoFormat { codec, width: 0, height: 0, bit_depth: 8, color: codec.color() })
+        Ok(VideoFormat { codec, width: 0, height: 0, bit_depth: 8, color: rp_media::ColorSpace::of(codec) })
     }
 
     fn submit(&mut self, _au: &[u8], _frame_index: u16, _is_idr: Option<bool>, _arrival: Instant) -> rp_media::Result<()> {
