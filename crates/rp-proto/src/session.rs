@@ -11,7 +11,7 @@
 //!    [`RpCrypt::init_auth`]`(target, nonce, rp_key)` and continue in [`crate::ctrl`].
 
 use crate::http;
-use crate::rpcrypt::{self, RpCrypt, RpCryptError};
+use crate::rpcrypt;
 use crate::target::{Endpoint, Target};
 use base64::Engine as _;
 use std::time::Duration;
@@ -62,7 +62,6 @@ pub enum SessionError {
     RequestTooLong,
     /// Response header longer than 512 bytes or not parseable HTTP.
     BadResponse(&'static str),
-    RpCrypt(RpCryptError),
 }
 
 impl std::fmt::Display for SessionError {
@@ -71,18 +70,11 @@ impl std::fmt::Display for SessionError {
             SessionError::UnknownTarget => f.write_str("session: target has no RP-Version"),
             SessionError::RequestTooLong => f.write_str("session: request exceeds 512 bytes"),
             SessionError::BadResponse(why) => write!(f, "session: bad response: {why}"),
-            SessionError::RpCrypt(e) => write!(f, "session: {e}"),
         }
     }
 }
 
 impl std::error::Error for SessionError {}
-
-impl From<RpCryptError> for SessionError {
-    fn from(e: RpCryptError) -> Self {
-        SessionError::RpCrypt(e)
-    }
-}
 
 /// `nibble_char`: including the quirk that values 0xa..0xf
 /// map to `'a' + v` ('k'..'p'). Latent for ASCII-hex regist keys (spec 2.2).
@@ -199,11 +191,6 @@ pub fn make_did(random: &[u8; 16]) -> [u8; DID_SIZE] {
     did[..10].copy_from_slice(&[0x00, 0x18, 0x00, 0x00, 0x00, 0x07, 0x00, 0x40, 0x00, 0x80]);
     did[10..26].copy_from_slice(random);
     did
-}
-
-/// Ctrl/launch-spec crypto from the init nonce.
-pub fn init_rpcrypt(target: Target, nonce: &rpcrypt::Key, rp_key: &rpcrypt::Key) -> Result<RpCrypt, SessionError> {
-    Ok(RpCrypt::init_auth(target, nonce, rp_key)?)
 }
 
 #[cfg(test)]

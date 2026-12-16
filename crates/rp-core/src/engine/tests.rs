@@ -68,8 +68,8 @@ fn every_end_maps_to_the_fail_and_disconnect_it_had_before() {
 #[test]
 fn fatal_encoding_and_takion_failures_hang_on_the_target_alone() {
     for nonce in [[0u8; 16], [0x5a; 16], [0xff; 16]] {
-        assert!(session::init_rpcrypt(Target::Ps4Unknown, &nonce, &[1; 16]).is_err());
-        assert!(session::init_rpcrypt(Target::Ps5_1, &nonce, &[1; 16]).is_ok());
+        assert!(RpCrypt::init_auth(Target::Ps4Unknown, &nonce, &[1; 16]).is_err());
+        assert!(RpCrypt::init_auth(Target::Ps5_1, &nonce, &[1; 16]).is_ok());
     }
     assert!(session::init_request(Target::Ps5Unknown, "10.0.0.2", &[0; 16]).is_err());
     for t in [Target::Ps4_8, Target::Ps4_9, Target::Ps4_10, Target::Ps5_1] {
@@ -721,7 +721,6 @@ fn login_with_passcode_request(inner: &Arc<Inner>, limits: LoginLimits) -> (Fake
             did: session::make_did(&[9; 16]),
             codec: ProtoCodec::H265,
             enable_dualsense: true,
-            enable_keyboard: false,
         };
         let mut ctrl = Ctrl::new(cfg, login_crypt());
         ctrl.connect_request().unwrap();

@@ -446,7 +446,6 @@ mod tests {
                 did: session::make_did(&[9; 16]),
                 codec: Codec::H265,
                 enable_dualsense: true,
-                enable_keyboard: false,
             },
             crypt(),
             50123,
