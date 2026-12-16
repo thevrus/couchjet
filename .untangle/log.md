@@ -59,3 +59,8 @@ Each root fix below solves the per-area fixes nested beneath it.
   Carried: rp-media drop own Codec (rp-core to_media goes); rp-core Inner::ps4 -> Console; rp-cli press_cmd BUTTONS table -> rp_proto Button::from_name/bit; named_cmd ps4:bool -> Console; rp-ffi/apps export Button + Console::touchpad_max (W3).
   Deferred: rp-proto wide-directory regroup (after W2); DropStrategy::Begin (tests wave); init_rpcrypt wrapper, dead Takion::send_feedback_*, enable_keyboard (cleanup pass).
   Merged tree: 900 passed, 0 failed, 12 ignored; clippy clean.
+- W1b merged (rp-media/rp-audio). Bugs fixed: SinkStats::since silently carried totals for unlisted fields; Apple vs Windows/Android drop sums differed; AAudio->cpal fallback silent (now counted); NotMade counts index by hand-kept order; real_drop docs.
+  Behaviour/log changes: debug framegen lines reworded; audio line gains fallbacks=N only when N>0; Android cpal device looked up at sink build.
+  UNVERIFIED: windows target not installed — windows/decode.rs, present.rs edits reviewed by diff only. Apple never calls pace::fits (VT enforces).
+  Carried: rp-core Inner now has haptics: HapticsControl; SinkStats Apple-only fields (needs rp-core/ffi/apps); F3 settings + F8 codec -> W2.
+- Wave 1 merged: 903 passed/0 failed/12 ignored, clippy clean, deslop ok with 10 allowed (from 44). Shared::muted kept (AGENTS.md).
