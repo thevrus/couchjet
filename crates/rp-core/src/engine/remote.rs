@@ -17,6 +17,7 @@
 //!
 //! Not yet checked against a console.
 
+use super::ctrl_io::{CtrlLog, round};
 use super::{Ctx, Fail, LOGIN_POLL, LoginLimits, attempt, ctrl_login, fatal, other, random};
 use super::probe::{self, Outcome, Probe};
 use crate::rudp_channel::RudpChannel;
@@ -28,8 +29,8 @@ use rp_proto::senkusha::SenkushaResult;
 use rp_proto::session::{self, InitResult};
 use rp_proto::stream::Codec as ProtoCodec;
 use rp_proto::target::Target;
-use std::io::{self, Read, Write};
-use std::net::{SocketAddrV4, TcpStream, UdpSocket};
+use std::io;
+use std::net::{SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -86,35 +87,6 @@ impl State {
     pub(super) fn take_data(&mut self) -> Option<UdpSocket> {
         self.data.take()
     }
-}
-
-/// The control connection's transport: TCP on the LAN, RUDP through PSN.
-pub(crate) trait CtrlIo: Write + Send + 'static {
-    /// Reads what the console sent, waiting up to `timeout` (not zero). Nothing in time is
-    /// `WouldBlock` or `TimedOut`; `Ok(0)` means the console closed the connection.
-    fn read_within(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize>;
-    /// Nothing more will be written: let what is queued reach the console.
-    fn finish_writes(&mut self);
-}
-
-impl CtrlIo for TcpStream {
-    fn read_within(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
-        self.set_read_timeout(Some(timeout))?;
-        self.read(buf)
-    }
-
-    fn finish_writes(&mut self) {
-        let _ = self.shutdown(std::net::Shutdown::Write);
-    }
-}
-
-impl CtrlIo for RudpChannel {
-    fn read_within(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
-        RudpChannel::read_within(self, buf, timeout)
-    }
-
-    /// The reads that follow resend what the console has not acknowledged.
-    fn finish_writes(&mut self) {}
 }
 
 /// The whole session: one attempt at the asked size, no reconnect and no quality steps.
@@ -303,6 +275,7 @@ fn login_punch_switch(
     v: bool,
 ) -> Result<(bool, UdpSocket, Option<SenkushaResult>), Fail> {
     let stopped = || inner.stop.load(Ordering::SeqCst);
+    let log = CtrlLog { start: Instant::now(), v };
     let give_up = AtomicBool::new(false);
     let (tag, rng) = (u32::from_le_bytes(random()?), u64::from_le_bytes(random()?));
     let (asked, data, measured) = thread::scope(|scope| {
@@ -327,7 +300,7 @@ fn login_punch_switch(
                 if stopped() {
                     return Err(Fail::Stopped);
                 }
-                pump(ctrl, channel, v)?;
+                round(ctrl, channel, LOGIN_POLL, log)?;
             }
             Ok(asked)
         };
@@ -350,7 +323,7 @@ fn login_punch_switch(
         if Instant::now() >= deadline {
             return Err(other("The console did not switch to the stream connection."));
         }
-        for event in pump(ctrl, channel, v)? {
+        for event in round(ctrl, channel, LOGIN_POLL, log)? {
             if matches!(event, CtrlEvent::Message { msg_type: msg::SWITCH_TO_STREAM_CONNECTION, .. }) {
                 break 'switch;
             }
@@ -358,27 +331,6 @@ fn login_punch_switch(
     }
     drain(&data).map_err(|e| other(format!("stream socket: {e}")))?;
     Ok((asked, data, measured))
-}
-
-/// One round of the control connection: send what is queued, read for up to [`LOGIN_POLL`].
-fn pump(ctrl: &mut Ctrl, channel: &mut RudpChannel, v: bool) -> Result<Vec<CtrlEvent>, Fail> {
-    let send = |ctrl: &mut Ctrl, channel: &mut RudpChannel| -> Result<(), Fail> {
-        let out = ctrl.take_outgoing();
-        if out.is_empty() { Ok(()) } else { channel.write_all(&out).map_err(|e| other(format!("ctrl send: {e}"))) }
-    };
-    send(ctrl, channel)?;
-    let mut chunk = [0u8; 1024];
-    let events = match channel.read_within(&mut chunk, LOGIN_POLL) {
-        Ok(0) => return Err(other("ctrl: console closed the connection")),
-        Ok(n) => ctrl.feed(&chunk[..n]).map_err(|e| other(e.to_string()))?,
-        Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Vec::new(),
-        Err(e) => return Err(other(format!("ctrl receive: {e}"))),
-    };
-    for event in events.iter().filter(|e| !matches!(e, CtrlEvent::HeartbeatRequest)) {
-        log!(v, "ctrl {}", event.summary());
-    }
-    send(ctrl, channel)?;
-    Ok(events)
 }
 
 /// Drops what is left on the stream socket from the hole punch, before the

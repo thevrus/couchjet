@@ -62,9 +62,12 @@ const BUSY_RETRY_WAIT: Duration = Duration::from_secs(2);
 const PASSCODE_WAIT: Duration = Duration::from_secs(180);
 /// Ctrl login read timeout: how often stop and a typed passcode are checked.
 const LOGIN_POLL: Duration = Duration::from_millis(50);
+/// The rp-ctrl thread's read timeout: how often queued commands go out.
+const CTRL_POLL: Duration = Duration::from_millis(20);
 /// Longest a ctrl socket write may block.
 const CTRL_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
+mod ctrl_io;
 mod live_io;
 pub(crate) mod policy;
 pub(crate) mod remote;
@@ -74,7 +77,7 @@ mod resilience;
 use live_io::LiveIo;
 use policy::{Next, Policy};
 use read_timeout::ReadTimeout;
-use remote::CtrlIo;
+use ctrl_io::{CtrlIo, CtrlLog, RoundError, flush, round};
 
 /// Why an attempt ended early.
 enum Fail {
@@ -113,6 +116,12 @@ impl Fail {
             Fail::NoVideo => "no video within 3 s".into(),
             Fail::Stopped | Fail::StepDown | Fail::NewPicture | Fail::Passcode => "ended early".into(),
         }
+    }
+}
+
+impl From<RoundError> for Fail {
+    fn from(e: RoundError) -> Self {
+        other(e.to_string())
     }
 }
 
@@ -751,7 +760,7 @@ fn login_loop(ctrl: &mut Ctrl, tcp: &mut impl CtrlIo, inner: &Inner, v: bool, li
     let start = Instant::now();
     let mut phase = Phase::Starting;
     let mut deadline = start + limits.session_id;
-    let mut chunk = [0u8; 1024];
+    let log = CtrlLog { start, v };
     while ctrl.session_id().is_none() {
         if inner.stop.load(Ordering::SeqCst) {
             return Err(Fail::Stopped);
@@ -779,44 +788,28 @@ fn login_loop(ctrl: &mut Ctrl, tcp: &mut impl CtrlIo, inner: &Inner, v: bool, li
             _ => {}
         }
         // Heartbeat replies, the passcode and feature messages.
-        let out = ctrl.take_outgoing();
-        if !out.is_empty() {
-            tcp.write_all(&out).map_err(|e| other(format!("ctrl send: {e}")))?;
-        }
-        match tcp.read_within(&mut chunk, LOGIN_POLL) {
-            Ok(0) => return Err(other("ctrl: console closed the connection")),
-            Ok(n) => {
-                for ev in ctrl.feed(&chunk[..n]).map_err(|e| other(e.to_string()))? {
-                    log!(v, "[{:>5} ms] ctrl {}", start.elapsed().as_millis(), ev.summary());
-                    match ev {
-                        CtrlEvent::InvalidSessionId => {
-                            let id = ctrl::fallback_session_id(start.elapsed().as_secs() as i64, &random()?);
-                            ctrl.set_fallback_session_id(id);
-                            log!(v, "invalid session id from console, using fallback");
-                        }
-                        // The console asks again on LOGIN = 1 alone; a repeated
-                        // LOGIN_PIN_REQ while already asking is the same request.
-                        CtrlEvent::LoginPinRequest | CtrlEvent::Login { success: false, pin_requested_again: true }
-                            if !matches!(phase, Phase::Asking { .. }) =>
-                        {
-                            if !limits.ask_passcode {
-                                return Err(Fail::Passcode);
-                            }
-                            let wrong = matches!(phase, Phase::Sent);
-                            inner.passcode.ask();
-                            inner.events.push(SessionEvent::PasscodeNeeded { wrong });
-                            phase = Phase::Asking { until: Instant::now() + limits.passcode };
-                        }
-                        _ => {}
+        for ev in round(ctrl, tcp, LOGIN_POLL, log)? {
+            match ev {
+                CtrlEvent::InvalidSessionId => {
+                    let id = ctrl::fallback_session_id(start.elapsed().as_secs() as i64, &random()?);
+                    ctrl.set_fallback_session_id(id);
+                    log!(v, "invalid session id from console, using fallback");
+                }
+                // The console asks again on LOGIN = 1 alone; a repeated
+                // LOGIN_PIN_REQ while already asking is the same request.
+                CtrlEvent::LoginPinRequest | CtrlEvent::Login { success: false, pin_requested_again: true }
+                    if !matches!(phase, Phase::Asking { .. }) =>
+                {
+                    if !limits.ask_passcode {
+                        return Err(Fail::Passcode);
                     }
+                    let wrong = matches!(phase, Phase::Sent);
+                    inner.passcode.ask();
+                    inner.events.push(SessionEvent::PasscodeNeeded { wrong });
+                    phase = Phase::Asking { until: Instant::now() + limits.passcode };
                 }
-                let out = ctrl.take_outgoing();
-                if !out.is_empty() {
-                    tcp.write_all(&out).map_err(|e| other(format!("ctrl send: {e}")))?;
-                }
+                _ => {}
             }
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
-            Err(e) => return Err(other(format!("ctrl receive: {e}"))),
         }
     }
     // Still Starting: no passcode request came.
@@ -849,39 +842,18 @@ fn spawn_ctrl(
     v: bool,
 ) -> io::Result<JoinHandle<Receiver<CtrlCmd>>> {
     thread::Builder::new().name("rp-ctrl".into()).spawn(move || {
-        let start = Instant::now();
-        let mut chunk = [0u8; 1024];
+        let log = CtrlLog { start: Instant::now(), v };
         loop {
             let stopping = done.load(Ordering::Acquire);
             for c in cmds.try_iter() {
                 apply_cmd(&mut ctrl, c);
             }
-            if !stopping {
-                match tcp.read_within(&mut chunk, Duration::from_millis(20)) {
-                    Ok(0) => {
-                        log!(v, "ctrl: console closed the connection");
-                        done.store(true, Ordering::Release);
-                    }
-                    Ok(n) => match ctrl.feed(&chunk[..n]) {
-                        Ok(evs) => {
-                            for ev in evs.iter().filter(|e| !matches!(e, CtrlEvent::HeartbeatRequest)) {
-                                log!(v, "[{:>5} ms] ctrl {}", start.elapsed().as_millis(), ev.summary());
-                            }
-                        }
-                        Err(e) => {
-                            log!(v, "ctrl: {e}");
-                            done.store(true, Ordering::Release);
-                        }
-                    },
-                    Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
-                    Err(e) => {
-                        log!(v, "ctrl receive: {e}");
-                        done.store(true, Ordering::Release);
-                    }
+            let r = if stopping { flush(&mut ctrl, &mut tcp) } else { round(&mut ctrl, &mut tcp, CTRL_POLL, log).map(drop) };
+            if let Err(e) = r {
+                match e {
+                    RoundError::Feed(e) => log!(v, "ctrl: {e}"),
+                    e => log!(v, "{e}"),
                 }
-            }
-            let out = ctrl.take_outgoing();
-            if !out.is_empty() && tcp.write_all(&out).is_err() {
                 done.store(true, Ordering::Release);
             }
             if stopping || done.load(Ordering::Acquire) {
@@ -892,6 +864,7 @@ fn spawn_ctrl(
         // delivered, then drain briefly. Closing with unread input can make the stack send RST
         // and discard data still in flight.
         tcp.finish_writes();
+        let mut chunk = [0u8; 1024];
         let drain_until = Instant::now() + Duration::from_millis(300);
         while Instant::now() < drain_until {
             match tcp.read_within(&mut chunk, Duration::from_millis(50)) {
