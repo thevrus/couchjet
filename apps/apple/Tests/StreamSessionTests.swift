@@ -17,27 +17,33 @@ private final class ScriptedEngine: RemotePlayEngine {
         if let error { c?.finish(throwing: error) } else { c?.finish() }
     }
 
-    func connect(_ console: Console, options: StreamOptions) -> AsyncThrowingStream<SessionEvent, Error> {
+    func connect(_ console: Console, options: StreamOptions) -> (SessionHandle?, AsyncThrowingStream<SessionEvent, Error>) {
         let (stream, continuation) = AsyncThrowingStream<SessionEvent, Error>.makeStream()
         state.withLock { $0.events = continuation }
-        return stream
+        return (ScriptedHandle(engine: self), stream)
     }
 
-    func submitPasscode(_ id: Console.ID, _ passcode: String) async throws {
-        state.withLock { $0.passcodes.append(passcode) }
-    }
-
-    func changePicture(_ id: Console.ID, _ options: StreamOptions) async -> Bool {
-        state.withLock { $0.pictures.append(options) }
-        return true
+    private struct ScriptedHandle: SessionHandle {
+        let engine: ScriptedEngine
+        func rest() async throws {}
+        func setVideoVisible(_ visible: Bool) async {}
+        func setMicMuted(_ muted: Bool) async {}
+        func setGameSound(muted: Bool, volume: Float) async {}
+        func changePicture(_ options: StreamOptions) async -> Bool {
+            engine.state.withLock { $0.pictures.append(options) }
+            return true
+        }
+        func submitPasscode(_ passcode: String) async throws {
+            engine.state.withLock { $0.passcodes.append(passcode) }
+        }
+        func lastFrame(final: Bool) async -> Data? { nil }
+        func stop() {}
     }
 
     func discover() async throws -> [Console] { [] }
     func probe(address: String) async throws -> Console { throw EngineError.noAnswer(address) }
     func pair(_ id: Console.ID, pin: String, accountID: String?) async throws {}
     func measure(_ id: Console.ID) async throws -> LinkInfo { throw EngineError.noAnswer(id) }
-    func rest(_ id: Console.ID) async throws {}
-    func lastFrame(_ id: Console.ID, final: Bool) async -> Data? { nil }
 }
 
 @MainActor
@@ -136,7 +142,7 @@ struct StreamSessionTests {
         let h = await Harness()
         await h.send(.connecting)
         await h.send(.streaming)
-        #expect(await h.session.changePicture(StreamOptions(resolution: 720), console: h.console.id, library: h.library))
+        #expect(await h.session.changePicture(StreamOptions(resolution: 720)))
         await h.send(.reconnecting)
         await h.send(.streaming)
         #expect(!h.session.summary.line().contains(" reconnect"))
@@ -152,7 +158,7 @@ struct StreamSessionTests {
         await h.send(.passcodeNeeded(wrong: false))
         #expect(h.session.passcode == .asking(wrong: false))
 
-        h.session.submitPasscode("1234", console: h.console.id, library: h.library)
+        h.session.submitPasscode("1234")
         #expect(h.session.passcode == .checking)
         await until { h.engine.passcodes == ["1234"] }
         #expect(h.engine.passcodes == ["1234"])
@@ -170,11 +176,11 @@ struct StreamSessionTests {
         let h = await Harness()
         let sharp = StreamOptions(resolution: 1080, highQuality: true)
         await h.send(.connecting)
-        #expect(await h.session.changePicture(sharp, console: h.console.id, library: h.library) == false)
+        #expect(await h.session.changePicture(sharp) == false)
         #expect(h.engine.pictures.isEmpty)
 
         await h.send(.streaming)
-        #expect(await h.session.changePicture(sharp, console: h.console.id, library: h.library))
+        #expect(await h.session.changePicture(sharp))
         #expect(h.engine.pictures == [sharp])
         h.engine.end()
     }
@@ -228,12 +234,9 @@ private struct AccountEngine: RemotePlayEngine {
     func probe(address: String) async throws -> Console { throw EngineError.noAnswer(address) }
     func pair(_ id: Console.ID, pin: String, accountID: String?) async throws {}
     func measure(_ id: Console.ID) async throws -> LinkInfo { throw EngineError.noAnswer(id) }
-    func connect(_ console: Console, options: StreamOptions) -> AsyncThrowingStream<SessionEvent, Error> {
-        AsyncThrowingStream { $0.finish() }
+    func connect(_ console: Console, options: StreamOptions) -> (SessionHandle?, AsyncThrowingStream<SessionEvent, Error>) {
+        (nil, AsyncThrowingStream { $0.finish() })
     }
-    func rest(_ id: Console.ID) async throws {}
-    func submitPasscode(_ id: Console.ID, _ passcode: String) async throws {}
-    func lastFrame(_ id: Console.ID, final: Bool) async -> Data? { nil }
 }
 
 @MainActor

@@ -131,11 +131,12 @@ struct LANEngine: RemotePlayEngine {
         return .internet(internetID)
     }
 
-    func connect(_ console: Console, options: StreamOptions) -> AsyncThrowingStream<SessionEvent, Error> {
-        let known = known
-        // The session, once there is one, so that ending the stream stops it.
-        let started = OSAllocatedUnfairLock<(runner: EngineSessionRunner?, ended: Bool)>(initialState: (nil, false))
-        return AsyncThrowingStream { continuation in
+    func connect(_ console: Console, options: StreamOptions) -> (SessionHandle?, AsyncThrowingStream<SessionEvent, Error>) {
+        // The handle exists from now; the runner fills it when the session starts, so calls
+        // made before then are no-ops and the start options carry the first values. Ending the
+        // stream stops the session through it.
+        let slot = RunnerSlot()
+        let events: AsyncThrowingStream<SessionEvent, Error> = AsyncThrowingStream { continuation in
             let task = Task {
                 let keys = RegistKeys.load(hostID: console.id, name: console.name)
                 let route = await Self.route(for: console, hasKeys: keys != nil, overInternet: options.overInternet) {
@@ -152,64 +153,20 @@ struct LANEngine: RemotePlayEngine {
                 default:
                     return continuation.finish(throwing: LANEngineError.notYet)
                 }
-                if let runner {
-                    // Ended while it was being started: stop it here, nothing else will.
-                    let ended = started.withLock { state -> Bool in
-                        if !state.ended { state.runner = runner }
-                        return state.ended
-                    }
-                    if ended { runner.stop() }
-                    // Kept so "Stop and Turn Off" can reach the live session; replaced by the next connect.
-                    await known.set(console.id, runner: runner)
-                }
+                if let runner { slot.fill(runner) }
                 do {
                     for try await event in events { continuation.yield(event) }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
                 }
-                if let runner { await known.clear(console.id, runner: runner) }
             }
             continuation.onTermination = { _ in
                 task.cancel()
-                started.withLock { state -> EngineSessionRunner? in
-                    defer { state = (nil, true) }
-                    return state.runner
-                }?.stop()
+                slot.stop()
             }
         }
-    }
-
-    func setMicMuted(_ id: Console.ID, _ muted: Bool) async {
-        await known.runner(for: id)?.setMicMuted(muted)
-    }
-
-    func setGameSound(_ id: Console.ID, muted: Bool, volume: Float) async {
-        await known.runner(for: id)?.setGameSound(muted: muted, volume: volume)
-    }
-
-    func setVideoVisible(_ id: Console.ID, _ visible: Bool) async {
-        await known.runner(for: id)?.setVideoVisible(visible)
-    }
-
-    func changePicture(_ id: Console.ID, _ options: StreamOptions) async -> Bool {
-        await known.runner(for: id)?.changePicture(options) ?? false
-    }
-
-    func submitPasscode(_ id: Console.ID, _ passcode: String) async throws {
-        guard let runner = await known.runner(for: id) else { throw LANEngineError.notYet }
-        try runner.submitPasscode(passcode)
-    }
-
-    func rest(_ id: Console.ID) async throws {
-        guard let runner = await known.runner(for: id) else { throw LANEngineError.notYet }
-        try await Task.detached { try runner.rest() }.value
-    }
-
-    func lastFrame(_ id: Console.ID, final: Bool) async -> Data? {
-        guard let runner = await known.latest(for: id, forget: final) else { return nil }
-        // Below the stream's own threads: the conversion is a few million pixels of arithmetic.
-        return await Task.detached(priority: .utility) { runner.lastFrameJpeg() }.value
+        return (slot, events)
     }
 
     /// Runs a blocking Rust discovery call off the main actor. An address that isn't one gets
@@ -249,6 +206,47 @@ struct LANEngine: RemotePlayEngine {
     }
 }
 
+/// The handle `connect` hands back before the session's runner exists: calls before `fill`
+/// are no-ops (the start options carry the first values), `stop` before it still stops the
+/// runner when it arrives, and after `stop` the slot is empty for good.
+final class RunnerSlot: SessionHandle, @unchecked Sendable {
+    private let slot = OSAllocatedUnfairLock<(runner: EngineSessionRunner?, ended: Bool)>(initialState: (nil, false))
+
+    func fill(_ runner: EngineSessionRunner) {
+        let ended = slot.withLock { state -> Bool in
+            if !state.ended { state.runner = runner }
+            return state.ended
+        }
+        if ended { runner.stop() }
+    }
+
+    func stop() {
+        slot.withLock { state -> EngineSessionRunner? in
+            defer { state = (nil, true) }
+            return state.runner
+        }?.stop()
+    }
+
+    private func runner() -> EngineSessionRunner? { slot.withLock { $0.runner } }
+
+    func rest() async throws {
+        guard let runner = runner() else { throw LANEngineError.notYet }
+        try await runner.rest()
+    }
+
+    func setVideoVisible(_ visible: Bool) async { await runner()?.setVideoVisible(visible) }
+    func setMicMuted(_ muted: Bool) async { await runner()?.setMicMuted(muted) }
+    func setGameSound(muted: Bool, volume: Float) async { await runner()?.setGameSound(muted: muted, volume: volume) }
+    func changePicture(_ options: StreamOptions) async -> Bool { await runner()?.changePicture(options) ?? false }
+
+    func submitPasscode(_ passcode: String) async throws {
+        guard let runner = runner() else { throw LANEngineError.notYet }
+        try await runner.submitPasscode(passcode)
+    }
+
+    func lastFrame(final: Bool) async -> Data? { await runner()?.lastFrame(final: final) }
+}
+
 enum LANEngineError: LocalizedError {
     case notYet
 
@@ -259,23 +257,10 @@ enum LANEngineError: LocalizedError {
 
 private actor Known {
     private var addresses: [Console.ID: String] = [:]
-    private var runners: [Console.ID: EngineSessionRunner] = [:]
-    /// The newest session per console, kept after it ends: its last picture is read once the
-    /// stream has stopped, and that read lets it go. Replaced by the next connect.
-    private var latest: [Console.ID: EngineSessionRunner] = [:]
     func set(_ id: Console.ID, address: String) { addresses[id] = address }
     func address(for id: Console.ID) -> String? { addresses[id] }
-    func set(_ id: Console.ID, runner: EngineSessionRunner) {
-        runners[id] = runner
-        latest[id] = runner
-    }
-    func runner(for id: Console.ID) -> EngineSessionRunner? { runners[id] }
-    func latest(for id: Console.ID, forget: Bool) -> EngineSessionRunner? {
-        forget ? latest.removeValue(forKey: id) : latest[id]
-    }
-    func clear(_ id: Console.ID, runner: EngineSessionRunner) {
-        if runners[id] === runner { runners[id] = nil }
-    }
+    // Session runners are not kept here: `connect` hands the session's handle to its owner,
+    // and the owner holds it for the session's life (last-frame stills included).
 }
 
 private extension Array where Element: Sendable {

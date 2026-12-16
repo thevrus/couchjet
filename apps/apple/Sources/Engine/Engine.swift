@@ -1,8 +1,35 @@
 import os
 import SwiftUI
 
-/// What the UI needs from the Rust engine. `rp-ffi` (UniFFI) will provide the real
-/// implementation; until then `MockEngine` stands in so the shell can be built and judged.
+/// One open session, from `connect` to its end: everything the stream window does to it goes
+/// through here, so no call has to name which console it belongs to (the session knows).
+protocol SessionHandle: Sendable {
+    /// Puts the console into rest mode. Called with an open session, just before it ends.
+    func rest() async throws
+    /// The stream window became hidden (another Space, minimized, covered) or visible again.
+    /// Hidden: keep receiving and decoding, stop drawing; decoding keeps the picture current, so
+    /// it comes back on the next frame.
+    func setVideoVisible(_ visible: Bool) async
+    /// Voice chat on or off for the open session. Muted also stops using the Mac's microphone.
+    func setMicMuted(_ muted: Bool) async
+    /// Game sound on this Mac for the open session; volume is linear 0...1.
+    func setGameSound(muted: Bool, volume: Float) async
+    /// Restarts the open session's stream at `options`' size, quality and HDR, keeping the session:
+    /// `.reconnecting`, then `.streaming` at what the console gave. False when there is no session
+    /// to change (ended, or none).
+    func changePicture(_ options: StreamOptions) async -> Bool
+    /// Answers `.passcodeNeeded`: exactly 4 digits. Sent once, never logged or kept.
+    func submitPasscode(_ passcode: String) async throws
+    /// The newest picture of the console's latest session, as an SDR JPEG; nil before its first
+    /// frame. Still answers after the session ended. `final` is the last ask for that session:
+    /// the engine lets go of it, and of the frame it holds, afterwards. Encodes off the main actor.
+    func lastFrame(final: Bool) async -> Data?
+    /// Ends the session if it is still running ("Stop" without turning the console off).
+    func stop()
+}
+
+/// What the UI needs from the Rust engine. `rp-ffi` provides the real implementation
+/// (`LANEngine`); until then `MockEngine` stands in so the shell can be built and judged.
 protocol RemotePlayEngine: Sendable {
     func discover() async throws -> [Console]
     func probe(address: String) async throws -> Console
@@ -14,28 +41,10 @@ protocol RemotePlayEngine: Sendable {
     /// saved, and is never retried on its own.
     func pairThroughAccount(_ id: Console.ID, internetID: String) async throws
     func measure(_ id: Console.ID) async throws -> LinkInfo
-    func connect(_ console: Console, options: StreamOptions) -> AsyncThrowingStream<SessionEvent, Error>
-    /// Puts the console into rest mode. Called with an open session, just before it ends.
-    func rest(_ id: Console.ID) async throws
-    /// The stream window became hidden (another Space, minimized, covered) or visible again.
-    /// Hidden: keep receiving and decoding, stop drawing; decoding keeps the picture current, so
-    /// it comes back on the next frame.
-    func setVideoVisible(_ id: Console.ID, _ visible: Bool) async
-    /// Voice chat on or off for the open session. Muted also stops using the Mac's microphone.
-    func setMicMuted(_ id: Console.ID, _ muted: Bool) async
-    /// Game sound on this Mac for the open session; volume is linear 0...1.
-    func setGameSound(_ id: Console.ID, muted: Bool, volume: Float) async
-    /// Restarts the open session's stream at `options`' size, quality and HDR, keeping the session:
-    /// `.reconnecting`, then `.streaming` at what the console gave. False when there is no session
-    /// to change (ended, or none).
-    func changePicture(_ id: Console.ID, _ options: StreamOptions) async -> Bool
-    /// Answers `.passcodeNeeded`: exactly 4 digits. Sent once, never logged or kept.
-    func submitPasscode(_ id: Console.ID, _ passcode: String) async throws
-    /// The newest picture of the console's latest session, as an SDR JPEG; nil before its first
-    /// frame. Still answers after the session ended. `final` is the last ask for that session:
-    /// the engine lets go of it, and of the frame it holds, afterwards. Encodes off the main actor.
-    func lastFrame(_ id: Console.ID, final: Bool) async -> Data?
-    /// The PS5s linked to the signed-in PlayStation Network account, for play over the internet.
+    /// Starts (asynchronously, on the returned stream) and hands back the session's handle with
+    /// it: the handle is the same session the stream reports on, no by-console-id lookup.
+    func connect(_ console: Console, options: StreamOptions) -> (SessionHandle?, AsyncThrowingStream<SessionEvent, Error>)
+    /// The consoles linked to the signed-in PlayStation Network account, for play over the internet.
     /// Throws `EngineError.signInNeeded` when no sign-in is kept on this device, and
     /// `EngineError.psnUnavailable` when PlayStation Network didn't answer (a stream gets `psnRefused`, with the step and status).
     func internetConsoles() async throws -> [InternetConsole]
@@ -44,10 +53,6 @@ protocol RemotePlayEngine: Sendable {
 extension RemotePlayEngine {
     func internetConsoles() async throws -> [InternetConsole] { throw EngineError.signInNeeded }
     func pairThroughAccount(_ id: Console.ID, internetID: String) async throws { throw AccountPairingProblem.signInNeeded }
-    func setVideoVisible(_ id: Console.ID, _ visible: Bool) async {}
-    func setMicMuted(_ id: Console.ID, _ muted: Bool) async {}
-    func setGameSound(_ id: Console.ID, muted: Bool, volume: Float) async {}
-    func changePicture(_ id: Console.ID, _ options: StreamOptions) async -> Bool { false }
 }
 
 #if DEBUG
@@ -63,7 +68,7 @@ struct MockEngine: RemotePlayEngine {
     /// Where passcodes typed during a `passcode` mock session go; a new stream per connect.
     private static let passcodes = OSAllocatedUnfairLock<AsyncStream<String>.Continuation?>(initialState: nil)
 
-    func submitPasscode(_ id: Console.ID, _ passcode: String) async throws {
+    static func submitPasscode(_ passcode: String) {
         Self.passcodes.withLock { $0 }?.yield(passcode)
     }
 
@@ -138,16 +143,9 @@ struct MockEngine: RemotePlayEngine {
             wired: !wifi, resolution: wifi ? 720 : 1080, fps: 60, hdr: !wifi)
     }
 
-    func rest(_ id: Console.ID) async throws {
-        try await Task.sleep(for: .milliseconds(400))
-    }
-
-    /// The mock draws no picture, so it has none to keep.
-    func lastFrame(_ id: Console.ID, final: Bool) async -> Data? { nil }
-
-    func connect(_ console: Console, options: StreamOptions) -> AsyncThrowingStream<SessionEvent, Error> {
+    func connect(_ console: Console, options: StreamOptions) -> (SessionHandle?, AsyncThrowingStream<SessionEvent, Error>) {
         let mode = ProcessInfo.processInfo.environment["COUCHJET_MOCK"]
-        return AsyncThrowingStream { continuation in
+        return (MockHandle(), AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     if console.state == .resting {
@@ -231,7 +229,20 @@ struct MockEngine: RemotePlayEngine {
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
-        }
+        })
     }
+}
+
+/// The mock session's handle: nothing to steer but the passcode and the rest delay.
+private struct MockHandle: SessionHandle {
+    func rest() async throws { try? await Task.sleep(for: .milliseconds(400)) }
+    func setVideoVisible(_ visible: Bool) async {}
+    func setMicMuted(_ muted: Bool) async {}
+    func setGameSound(muted: Bool, volume: Float) async {}
+    func changePicture(_ options: StreamOptions) async -> Bool { false }
+    func submitPasscode(_ passcode: String) async throws { MockEngine.submitPasscode(passcode) }
+    /// The mock draws no picture, so it has none to keep.
+    func lastFrame(final: Bool) async -> Data? { nil }
+    func stop() {}
 }
 #endif

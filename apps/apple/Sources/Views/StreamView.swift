@@ -313,7 +313,7 @@ struct StreamView: View {
         .sheet(isPresented: Binding(get: { session.passcode != nil }, set: { _ in })) {
             PasscodeSheet(consoleName: console?.name ?? "your PlayStation",
                           prompt: session.passcode ?? .checking,
-                          submit: { session.submitPasscode($0, console: consoleID, library: library) },
+                          submit: { session.submitPasscode($0) },
                           cancel: {
                               // The session ends even if the window stays (a sheet attached).
                               session.end()
@@ -475,7 +475,7 @@ struct StreamView: View {
         // every change while streaming.
         .onChange(of: SoundState(streaming: session.phase == .streaming, muted: soundMuted, volume: soundVolume)) { _, state in
             guard state.streaming else { return }
-            session.setGameSound(muted: state.muted, volume: state.volume, console: consoleID, library: library)
+            session.setGameSound(muted: state.muted, volume: state.volume)
         }
         #if os(macOS)
         // Keys and the mouse play the game once it is up and full size; the quick menu, Picture
@@ -769,7 +769,7 @@ struct StreamView: View {
 
     private func toggleMic() {
         guard hasMic else { return }
-        session.setMicMuted(!session.micMuted, console: consoleID, library: library)
+        session.setMicMuted(!session.micMuted)
     }
 
     #if os(iOS)
@@ -821,7 +821,7 @@ struct StreamView: View {
         // while its animation still runs. Hiding is told at once; showing once the move settles.
         guard visible, !videoShown else {
             videoShown = visible
-            session.setVideoVisible(visible, console: consoleID, library: library)
+            session.setVideoVisible(visible)
             return
         }
         showAfterSettle = Task {
@@ -829,7 +829,7 @@ struct StreamView: View {
             guard !Task.isCancelled else { return }
             showAfterSettle = nil
             videoShown = true
-            session.setVideoVisible(true, console: consoleID, library: library)
+            session.setVideoVisible(true)
         }
         return
         #else
@@ -837,7 +837,7 @@ struct StreamView: View {
         guard window != nil else { return }
         let visible = scenePhase != .background
         #endif
-        session.setVideoVisible(visible, console: consoleID, library: library)
+        session.setVideoVisible(visible)
     }
 
     /// Picture and HDR are fixed when a stream starts, so the engine restarts the stream inside
@@ -863,7 +863,7 @@ struct StreamView: View {
         let options = options(for: console)
         withAnimation { switchingTo = name }
         Task {
-            if await session.changePicture(options, console: consoleID, library: library) {
+            if await session.changePicture(options) {
                 askedHDR = options.hdr
                 runningQuality = quality
             } else {

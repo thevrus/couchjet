@@ -645,6 +645,8 @@ final class StreamSession {
     var onFeedback: (@MainActor (SessionEvent) -> Void)?
 
     private var consumer: Task<Void, Never>?
+    /// This session's handle, handed back by `connect` with the event stream.
+    private(set) var handle: SessionHandle?
     private var watchdog: Task<Void, Never>?
 
     func run(_ console: Console, options: StreamOptions, library: Library) async {
@@ -675,7 +677,7 @@ final class StreamSession {
         turnOffError = nil
         defer { isTurningOff = false }
         do {
-            try await library.engine.rest(console.id)
+            try await handle?.rest()
         } catch {
             let message = "Couldn’t turn off \(console.name). It’s still on."
             turnOffError = message
@@ -698,40 +700,40 @@ final class StreamSession {
 
     private var micTask: Task<Void, Never>?
 
-    func setMicMuted(_ muted: Bool, console: Console.ID, library: Library) {
+    func setMicMuted(_ muted: Bool) {
         guard muted != micMuted else { return }
         micMuted = muted
         // In order: quick toggles (a held ⇧⌘M repeats) must end in the state the HUD shows.
         micTask = Task { [previous = micTask] in
             await previous?.value
-            await library.engine.setMicMuted(console, muted)
+            await handle?.setMicMuted(muted)
         }
     }
 
     private var soundTask: Task<Void, Never>?
 
     /// The Sound settings, applied to the open session. In order, so the last change wins.
-    func setGameSound(muted: Bool, volume: Double, console: Console.ID, library: Library) {
+    func setGameSound(muted: Bool, volume: Double) {
         soundTask = Task { [previous = soundTask] in
             await previous?.value
-            await library.engine.setGameSound(console, muted: muted, volume: Float(volume))
+            await handle?.setGameSound(muted: muted, volume: Float(volume))
         }
     }
 
     /// The window's visibility, forwarded to the engine on change.
     private var videoVisible = true
 
-    func setVideoVisible(_ visible: Bool, console: Console.ID, library: Library) {
+    func setVideoVisible(_ visible: Bool) {
         guard visible != videoVisible else { return }
         videoVisible = visible
-        Task { await library.engine.setVideoVisible(console, visible) }
+        Task { await handle?.setVideoVisible(visible) }
     }
 
     /// A new Picture or HDR setting for the running stream; the session carries on through it.
-    func changePicture(_ options: StreamOptions, console: Console.ID, library: Library) async -> Bool {
+    func changePicture(_ options: StreamOptions) async -> Bool {
         guard phase == .streaming else { return false }
         changingPicture = true
-        let changed = await library.engine.changePicture(console, options)
+        let changed = await handle?.changePicture(options) ?? false
         if !changed { changingPicture = false }
         return changed
     }
@@ -745,12 +747,13 @@ final class StreamSession {
     }
 
     /// Hands the passcode to the engine; the view has already cleared its copy.
-    func submitPasscode(_ code: String, console: Console.ID, library: Library) {
+    func submitPasscode(_ code: String) {
         guard case .asking = passcode else { return }
         passcode = .checking
         Task {
             do {
-                try await library.engine.submitPasscode(console, code)
+                guard let handle else { throw LANEngineError.notYet }
+                try await handle.submitPasscode(code)
             } catch {
                 // Refused only when the console stopped asking; the session's end follows.
                 streamLog.info("passcode not sent: the console is not asking")
@@ -767,7 +770,9 @@ final class StreamSession {
         // Once the picture is up: a save every minute, and one when the session ends.
         var frameSaver: Task<Void, Never>?
         do {
-            for try await event in library.engine.connect(console, options: options) {
+            let (sessionHandle, events) = library.engine.connect(console, options: options)
+            handle = sessionHandle
+            for try await event in events {
                 // A cancelled session (watchdog, End, window closed) must not overwrite its final phase.
                 if Task.isCancelled { break }
                 switch event {
@@ -850,7 +855,7 @@ final class StreamSession {
 
     /// The engine encodes off the main actor; only the save happens here.
     private func saveFrame(_ id: Console.ID, final: Bool, library: Library) async {
-        guard let jpeg = await library.engine.lastFrame(id, final: final) else { return }
+        guard let jpeg = await handle?.lastFrame(final: final) else { return }
         library.lastFrames.save(jpeg: jpeg, for: id)
     }
 

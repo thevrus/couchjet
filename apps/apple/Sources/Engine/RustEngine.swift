@@ -11,7 +11,7 @@ import UIKit
 
 /// Runs a stream through the Rust engine (`crates/rp-ffi`) and turns its events into the app's
 /// `SessionEvent`s. One instance per stream.
-final class EngineSessionRunner: Sendable {
+final class EngineSessionRunner: SessionHandle, Sendable {
     private let stream: EngineStream
     private let mic: MicCapture?
     /// Wired or Wi-Fi, for the connection verdict's advice.
@@ -155,9 +155,15 @@ final class EngineSessionRunner: Sendable {
         }
     }
 
-    func rest() throws { try stream.rest() }
+    /// Blocks for the console's answer: never on the main thread.
+    func rest() async throws {
+        let me = self
+        try await Task.detached { try me.restSync() }.value
+    }
 
-    func changePicture(_ options: StreamOptions) -> Bool {
+    private func restSync() throws { try stream.rest() }
+
+    func changePicture(_ options: StreamOptions) async -> Bool {
         streamLog.info("picture change to \(options.resolution, privacy: .public)p hq=\(options.highQuality, privacy: .public) hdr=\(options.hdr, privacy: .public)")
         do {
             try stream.changePicture(picture: options.enginePicture)
@@ -171,8 +177,13 @@ final class EngineSessionRunner: Sendable {
     /// Blocks for the read, the color conversion and the encode: never on the main thread.
     func lastFrameJpeg() -> Data? { stream.lastFrameJpeg() }
 
+    func lastFrame(final: Bool) async -> Data? {
+        let me = self
+        return await Task.detached { me.lastFrameJpeg() }.value
+    }
+
     /// Never logged: the engine sends it once and keeps nothing.
-    func submitPasscode(_ passcode: String) throws {
+    func submitPasscode(_ passcode: String) async throws {
         do {
             try stream.submitPasscode(passcode: passcode)
         } catch let error as FfiError {
@@ -196,20 +207,20 @@ final class EngineSessionRunner: Sendable {
         path.start(queue: DispatchQueue(label: "Couchjet.link"))
     }
 
-    func setVideoVisible(_ visible: Bool) {
+    func setVideoVisible(_ visible: Bool) async {
         streamLog.info("video visible=\(visible, privacy: .public)")
         stream.setVideoVisible(visible: visible)
     }
 
     /// Never blocks: the engine only stores the new level.
-    func setGameSound(muted: Bool, volume: Float) {
+    func setGameSound(muted: Bool, volume: Float) async {
         streamLog.info("sound muted=\(muted, privacy: .public) volume=\(volume, privacy: .public)")
         stream.setAudioVolume(volume: volume)
         stream.setAudioMuted(muted: muted)
     }
 
     /// Tells the console, and stops or restarts capture so the Mac's microphone is really off.
-    func setMicMuted(_ muted: Bool) {
+    func setMicMuted(_ muted: Bool) async {
         stream.setMicMuted(muted: muted)
         if muted { mic?.pause() } else { mic?.resume() }
     }
