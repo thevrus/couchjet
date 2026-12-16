@@ -589,4 +589,63 @@ mod tests {
         assert!(RegistFile::existing(&dir.join("missing"), Some("aabbccddeeff"), Some("Den")).unwrap().is_empty());
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn new_pairing_saves_in_place_when_nothing_is_paired_yet() {
+        let dir = temp_dir("newpair-clean");
+        let pairing = regist("aabbccddeeff", 1);
+        let path = pairing.save_new_pairing(&dir, Saved::Keep).unwrap();
+        assert_eq!(path, dir.join("aabbccddeeff.regist"));
+        assert_eq!(RegistFile::load(&path).unwrap(), RegistFile::parse(&pairing.to_text()).unwrap());
+        assert!(!dir.join("aabbccddeeff.regist.new").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// With [`Saved::Keep`], a pairing already there for the same console stands, and the
+    /// keys the console just handed out go to the side file instead of replacing it.
+    #[test]
+    fn new_pairing_kept_aside_when_already_paired() {
+        let dir = temp_dir("newpair-kept");
+        regist("aabbccddeeff", 1).save(&dir).unwrap();
+        match regist("aabbccddeeff", 2).save_new_pairing(&dir, Saved::Keep) {
+            Err(SaveError::AlreadyPaired { aside }) => {
+                let aside = aside.unwrap();
+                assert_eq!(aside, dir.join("aabbccddeeff.regist.new"));
+                assert_eq!(RegistFile::load(&aside).unwrap().regist_key, [2; 16]);
+            }
+            other => panic!("want AlreadyPaired, got {other:?}"),
+        }
+        assert_eq!(RegistFile::load(&dir.join("aabbccddeeff.regist")).unwrap().regist_key, [1; 16], "the pairing already there is untouched");
+        assert!(!dir.join("aabbccddeeff.regist.bak").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// When the pairing cannot be written in place, the keys still go to the side file.
+    #[test]
+    fn new_pairing_kept_aside_when_saving_in_place_fails() {
+        let dir = temp_dir("newpair-fail");
+        // A directory where the .regist file belongs: save() cannot move it aside.
+        fs::create_dir(dir.join("aabbccddeeff.regist")).unwrap();
+        match regist("aabbccddeeff", 2).save_new_pairing(&dir, Saved::Replace) {
+            Err(SaveError::NotSaved { aside, .. }) => {
+                let aside = aside.unwrap();
+                assert_eq!(aside, dir.join("aabbccddeeff.regist.new"));
+                assert_eq!(RegistFile::load(&aside).unwrap().regist_key, [2; 16]);
+            }
+            other => panic!("want NotSaved, got {other:?}"),
+        }
+        assert!(dir.join("aabbccddeeff.regist").is_dir());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A MAC that cannot name a file fails both ways; the failure is reported, not hidden.
+    #[test]
+    fn new_pairing_reports_when_neither_way_can_keep_the_keys() {
+        let dir = temp_dir("newpair-lost");
+        match regist("not-hex!", 1).save_new_pairing(&dir, Saved::Replace) {
+            Err(SaveError::NotSaved { aside, .. }) => assert!(aside.is_err()),
+            other => panic!("want NotSaved, got {other:?}"),
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
