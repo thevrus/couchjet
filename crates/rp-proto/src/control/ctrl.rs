@@ -127,7 +127,6 @@ pub struct CtrlConfig {
     pub did: [u8; session::DID_SIZE],
     pub codec: Codec,
     pub enable_dualsense: bool,
-    pub enable_keyboard: bool,
 }
 
 impl std::fmt::Debug for CtrlConfig {
@@ -419,13 +418,6 @@ impl Ctrl {
                 &[0xa0, 0xab, 0x51, 0xbd, 0xd1, 0x7e, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0],
             );
         }
-        if self.cfg.enable_keyboard {
-            self.send_message(
-                msg::KEYBOARD_ENABLE,
-                &[0, 0, 0, 1, 0, 0, 0x05, 0xae, 0, 0, 0, 0, 0, 0, 0, 0],
-            );
-            self.send_message(msg::KEYBOARD_ENABLE_TOGGLE, &[1]);
-        }
         self.send_mic_toggle(false);
         self.send_mic_toggle(false);
         self.send_message(msg::DISPLAY_DEVICES, &[0, 0, 0, 0]);
@@ -589,7 +581,6 @@ mod tests {
             did: session::make_did(&[9; 16]),
             codec: Codec::H265,
             enable_dualsense: true,
-            enable_keyboard: false,
         }
     }
 

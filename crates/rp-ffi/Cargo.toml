@@ -31,6 +31,7 @@ rp-core = { path = "../rp-core" }
 rp-media = { path = "../rp-media" }
 rp-mic = { path = "../rp-mic" }
 rp-psn = { path = "../rp-psn" }
+rp-sys = { path = "../rp-sys" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # `NativeWindow.init`: the JVM and app context for cpal's Android device listing.

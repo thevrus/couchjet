@@ -7,6 +7,19 @@
 use crate::target::{Console, Target};
 use std::net::{IpAddr, Ipv4Addr};
 
+/// Whether two console names (a [`Host::host_name`], a PSN device name, one a person typed) are
+/// one name: case, accents and the curly apostrophe are ignored, so the console's "Ann’s PS5" is
+/// the "ann's ps5" someone typed. The apps match the home-network console to the account's by
+/// this rule.
+pub fn same_console_name(a: &str, b: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization as _;
+    use unicode_normalization::char::is_combining_mark;
+    let plain = |s: &str| -> String {
+        s.replace('\u{2019}', "'").nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
+    };
+    plain(a) == plain(b)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostState {
     Ready,
@@ -231,5 +244,12 @@ mod tests {
     fn rejects_garbage() {
         assert!(parse_response("10.0.0.1".parse().unwrap(), b"SRCH * HTTP/1.1\n").is_none());
         assert!(parse_response("10.0.0.1".parse().unwrap(), b"\xff\xfe").is_none());
+    }
+
+    #[test]
+    fn names_match_without_case_accents_or_the_curly_apostrophe() {
+        assert!(same_console_name("Ann\u{2019}s PS5", "ann's ps5"));
+        assert!(same_console_name("Salle de séjour", "SALLE DE SEJOUR"));
+        assert!(!same_console_name("Den", "Den 2"));
     }
 }

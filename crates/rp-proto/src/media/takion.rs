@@ -454,14 +454,6 @@ pub enum SeqBits {
     U32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DropStrategy {
-    /// Drop the oldest entries to make room (and rebase an empty queue on a far jump).
-    Begin,
-    /// Drop the new entry.
-    End,
-}
-
 /// Fixed-size serial-number reorder window. Storage is allocated once in [`ReorderQueue::new`].
 pub(crate) struct ReorderQueue<T> {
     bits: SeqBits,
@@ -469,7 +461,6 @@ pub(crate) struct ReorderQueue<T> {
     count: u32,
     slots: Vec<Option<T>>,
     mask: u32,
-    strategy: DropStrategy,
 }
 
 impl<T> ReorderQueue<T> {
@@ -477,13 +468,9 @@ impl<T> ReorderQueue<T> {
         let size = 1usize << size_exp;
         let mut slots = Vec::with_capacity(size);
         slots.resize_with(size, || None);
-        Self { bits, begin: start, count: 0, slots, mask: (size - 1) as u32, strategy: DropStrategy::End }
+        Self { bits, begin: start, count: 0, slots, mask: (size - 1) as u32 }
     }
 
-    #[cfg(test)]
-    fn set_drop_strategy(&mut self, s: DropStrategy) {
-        self.strategy = s;
-    }
     #[cfg(test)]
     fn size(&self) -> usize {
         self.slots.len()
@@ -517,8 +504,8 @@ impl<T> ReorderQueue<T> {
         (seq & self.mask) as usize
     }
 
-    /// Inserts `item`. Items that are dropped (the new one, or old ones under
-    /// [`DropStrategy::Begin`]) are passed to `on_drop`.
+    /// Inserts `item`. An item that is late, a duplicate, or does not fit the window is passed
+    /// to `on_drop`; the queue never drops what it already holds to make room.
     pub fn push(&mut self, seq: u32, item: T, on_drop: &mut impl FnMut(u32, T)) {
         let size = self.slots.len() as u32;
         let mut end = self.add(self.begin, self.count);
@@ -531,42 +518,12 @@ impl<T> ReorderQueue<T> {
             }
             return;
         }
-        if self.lt(seq, self.begin) {
+        // Behind the head, exactly half the serial space away, or past the window's last slot.
+        let new_end = self.add(seq, 1);
+        if self.lt(seq, self.begin) || !self.ge(seq, end) || self.lt(self.add(end, size - self.count), new_end) {
             on_drop(seq, item);
             return;
         }
-        if !self.ge(seq, end) {
-            // Exactly half the serial space away: rebase an empty BEGIN queue, else drop.
-            if self.count == 0 && self.strategy == DropStrategy::Begin {
-                self.begin = seq;
-                end = seq;
-            } else {
-                on_drop(seq, item);
-                return;
-            }
-        }
-        let mut total_end = self.add(end, size - self.count);
-        let new_end = self.add(seq, 1);
-        if self.lt(total_end, new_end) {
-            if self.strategy == DropStrategy::End {
-                on_drop(seq, item);
-                return;
-            }
-            while self.count > 0 && self.lt(total_end, new_end) {
-                let b = self.begin;
-                let i = self.idx(b);
-                if let Some(old) = self.slots[i].take() {
-                    on_drop(b, old);
-                }
-                self.begin = self.add(b, 1);
-                self.count -= 1;
-                total_end = self.add(end, size - self.count);
-            }
-            if self.count == 0 {
-                self.begin = seq;
-            }
-        }
-        end = self.add(self.begin, self.count);
         while self.lt(end, new_end) {
             self.count += 1;
             let i = self.idx(end);
@@ -859,12 +816,12 @@ pub struct FeedbackTx<C> {
 }
 
 impl<C: PacketCrypto> FeedbackTx<C> {
-    /// As [`Takion::send_feedback_state`].
+    /// FEEDBACK_STATE (type 6) packet around a `controller::OutgoingFeedback::State` payload.
     pub fn send_state(&self, seq: u16, payload: &[u8], sink: &mut impl TakionSink) -> bool {
         lock_local(&self.local).send_feedback_state(seq, payload, sink)
     }
 
-    /// As [`Takion::send_feedback_history`].
+    /// FEEDBACK_HISTORY (type 1) packet; `event_count` goes into header byte 3.
     pub fn send_history(&self, seq: u16, event_count: u8, payload: &[u8], sink: &mut impl TakionSink) -> bool {
         lock_local(&self.local).send_feedback_history(seq, event_count, payload, sink)
     }
@@ -1288,23 +1245,6 @@ impl<C: PacketCrypto> Takion<C> {
         sink.transmit(&b);
     }
 
-    /// FEEDBACK_STATE (type 6) packet around a `controller::OutgoingFeedback::State` payload.
-    /// Returns false (nothing sent) before local crypto is installed.
-    pub fn send_feedback_state(&mut self, seq: u16, payload: &[u8], sink: &mut impl TakionSink) -> bool {
-        lock_local(&self.local).send_feedback_state(seq, payload, sink)
-    }
-
-    /// FEEDBACK_HISTORY (type 1) packet; `event_count` goes into header byte 3.
-    pub fn send_feedback_history(
-        &mut self,
-        seq: u16,
-        event_count: u8,
-        payload: &[u8],
-        sink: &mut impl TakionSink,
-    ) -> bool {
-        lock_local(&self.local).send_feedback_history(seq, event_count, payload, sink)
-    }
-
     /// Seals and sends one mic datagram.
     /// Returns false (nothing sent) before local crypto is installed.
     pub fn send_mic(&mut self, mut packet: crate::mic::MicPacket, sink: &mut impl TakionSink) -> bool {
@@ -1415,7 +1355,6 @@ mod tests {
         let mut q = ReorderQueue::<usize>::new(SeqBits::U16, 2, 42);
         assert_eq!(q.size(), 4);
         assert_eq!(q.count(), 0);
-        q.set_drop_strategy(DropStrategy::End);
         let mut rec = DropRecord::default();
 
         assert!(q.pull().is_none());
@@ -1440,7 +1379,7 @@ mod tests {
         q.push(43, 4, &mut rec.cb());
         assert!(rec.count.iter().all(|&c| c == 0));
 
-        // full, END strategy drops the new element
+        // full: the new element is dropped, the held ones stay
         q.push(47, 5, &mut rec.cb());
         for (i, &c) in rec.count.iter().enumerate() {
             assert_eq!(c, if i == 5 { 1 } else { 0 });
@@ -1448,40 +1387,18 @@ mod tests {
         assert_eq!(rec.seq[5], 47);
         rec = DropRecord::default();
 
-        // BEGIN strategy drops the oldest
-        q.set_drop_strategy(DropStrategy::Begin);
-        q.push(47, 5, &mut rec.cb());
-        for (i, &c) in rec.count.iter().enumerate() {
-            assert_eq!(c, if i == 4 { 1 } else { 0 });
-        }
-        assert_eq!(rec.seq[4], 43);
-        rec = DropRecord::default();
-
+        assert_eq!(q.pull(), Some((43, 4)));
         assert_eq!(q.pull(), Some((44, 3)));
         assert_eq!(q.pull(), Some((45, 2)));
         assert_eq!(q.pull(), Some((46, 1)));
-        assert_eq!(q.pull(), Some((47, 5)));
         assert!(q.pull().is_none());
         assert_eq!(q.count(), 0);
         assert!(rec.count.iter().all(|&c| c == 0));
 
-        // far jump relocates the queue
+        // a far jump past the empty window is dropped too
         q.push(1337, 6, &mut rec.cb());
-        assert_eq!(q.count(), 1);
-        assert!(rec.count.iter().all(|&c| c == 0));
-        assert_eq!(q.pull(), Some((1337, 6)));
         assert_eq!(q.count(), 0);
-
-        q.push(1338, 7, &mut rec.cb());
-        assert_eq!(q.count(), 1);
-        q.push(2000, 8, &mut rec.cb());
-        assert_eq!(q.count(), 1);
-        for (i, &c) in rec.count.iter().enumerate() {
-            assert_eq!(c, if i == 7 { 1 } else { 0 });
-        }
-        assert_eq!(rec.seq[7], 1338);
-        assert_eq!(q.pull(), Some((2000, 8)));
-        assert_eq!(q.count(), 0);
+        assert_eq!((rec.count[6], rec.seq[6]), (1, 1337));
     }
 
     #[test]
@@ -2068,10 +1985,11 @@ mod tests {
 
     #[test]
     fn feedback_headers_carry_the_entry_count() {
-        let (mut t, mut rec) = crypt_connected();
-        assert!(t.send_feedback_state(7, &[0x55; 0x1c], &mut rec));
-        assert!(t.send_feedback_history(9, 3, &[0x66; 8], &mut rec));
-        assert!(t.feedback_tx().send_history(10, 1, &[0x66; 3], &mut rec));
+        let (t, mut rec) = crypt_connected();
+        let fb = t.feedback_tx();
+        assert!(fb.send_state(7, &[0x55; 0x1c], &mut rec));
+        assert!(fb.send_history(9, 3, &[0x66; 8], &mut rec));
+        assert!(fb.send_history(10, 1, &[0x66; 3], &mut rec));
         let headers: Vec<(u8, u8)> = rec.tx.iter().map(|b| (b[0], b[3])).collect();
         assert_eq!(
             headers,
@@ -2083,14 +2001,7 @@ mod tests {
     fn feedback_tx_shares_the_local_key_position() {
         let state = [0x55u8; 0x1c];
         let history = [0x66u8; 5];
-        // Reference: everything through the Takion.
-        let (mut a, mut ra) = crypt_connected();
-        a.send_congestion(&CongestionPacket { word_0: 0, received: 1, lost: 2 }, &mut ra);
-        a.send_feedback_state(1, &state, &mut ra);
-        a.send_data(3, 1, 2, b"hb", &mut ra).unwrap();
-        a.send_feedback_history(2, 1, &history, &mut ra);
-        a.send_congestion(&CongestionPacket { word_0: 0, received: 1, lost: 2 }, &mut ra);
-        // The same sequence with the feedback going through a FeedbackTx.
+        // Feedback through a FeedbackTx interleaved with the Takion's own sends.
         let (mut b, mut rb) = crypt_connected();
         let fb = b.feedback_tx();
         b.send_congestion(&CongestionPacket { word_0: 0, received: 1, lost: 2 }, &mut rb);
@@ -2098,7 +2009,6 @@ mod tests {
         b.send_data(3, 1, 2, b"hb", &mut rb).unwrap();
         assert!(fb.send_history(2, 1, &history, &mut rb));
         b.send_congestion(&CongestionPacket { word_0: 0, received: 1, lost: 2 }, &mut rb);
-        assert_eq!(ra.tx, rb.tx, "same bytes, same key positions");
         // Positions: congestion 15 -> 30, state 28 + 16 = 44 -> 56, DATA 2 -> 4, history 21 -> 26.
         assert_eq!(be32(&rb.tx[0][0xb..]), 0);
         assert_eq!(be32(&rb.tx[1][4..]), 30);

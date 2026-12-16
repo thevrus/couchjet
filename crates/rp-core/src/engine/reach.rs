@@ -92,7 +92,7 @@ pub(super) fn session_init(
         }
     }
     let nonce = nonce.ok_or_else(|| other("session init: too many version mismatches"))?;
-    let rpcrypt = session::init_rpcrypt(target, &nonce, rp_key).map_err(|e| fatal(e.to_string()))?;
+    let rpcrypt = RpCrypt::init_auth(target, &nonce, rp_key).map_err(|e| fatal(format!("session: {e}")))?;
     Ok((target, rpcrypt))
 }
 
@@ -105,6 +105,5 @@ pub(super) fn ctrl_config(target: Target, host: String, regist_key: [u8; 16], co
         did: session::make_did(&random()?),
         codec,
         enable_dualsense: crate::stream::link::DUALSENSE,
-        enable_keyboard: false,
     })
 }

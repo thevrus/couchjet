@@ -1,61 +1,184 @@
-//! A bare macOS window around a `CAMetalLayer`, for the CLI and examples (the real app brings its
-//! own window and only hands over the layer).
+//! The macOS play window around a `CAMetalLayer`, for `rp play` and the examples (the real app
+//! brings its own window and only hands over the layer).
 //!
 //! AppKit is main-thread only, so the pattern is:
 //!
 //! ```no_run
 //! # use rp_media::apple::{VtMetalSink, window::{Window, run_app}};
+//! # use std::sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}};
 //! // main thread
 //! let window = Window::open("rp", 1280.0, 720.0)?;
 //! // SAFETY: the window's own live CAMetalLayer.
 //! let sink = unsafe { VtMetalSink::with_layer(window.layer_ptr())? };
+//! let done = Arc::new(AtomicBool::new(false));
+//! let finished = done.clone();
 //! std::thread::spawn(move || {
 //!     let mut sink = sink; // the sink is Send: configure / submit from this thread
 //!     # let _ = &mut sink;
+//!     finished.store(true, Relaxed);
 //! });
-//! run_app()?; // main thread pumps AppKit; returns when the window closes or on ⌘Q
+//! // Main thread pumps AppKit; returns when the window closes, on ⌘Q, or once `done` is set.
+//! let _ended = run_app(move || done.load(Relaxed))?;
 //! # Ok::<(), rp_media::Error>(())
 //! ```
 //!
-//! Only [`Window::open`] and [`run_app`] need the main thread. Everything on the sink, present
+//! - The layer's `drawableSize` follows view bounds × `backingScaleFactor` (resize, full screen,
+//!   moving between displays).
+//! - ⌘F toggles full screen. ⌘Q, a system quit and closing a window end [`run_app`] instead of
+//!   the process, so the caller can shut its session down cleanly.
+//!
+//! Only [`Window`] and [`run_app`] need the main thread. Everything on the sink, present
 //! included, runs elsewhere.
 
+use std::cell::{Cell, OnceCell};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
-use objc2::{MainThreadMarker, MainThreadOnly, sel};
+use objc2::runtime::ProtocolObject;
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent,
-    NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSWindow, NSWindowOcclusionState,
-    NSWindowStyleMask, NSWindowWillCloseNotification,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply,
+    NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOcclusionState, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
+use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSString, NSTimer};
 use objc2_quartz_core::{CALayer, CAMetalLayer};
 
 use crate::{Error, Result};
 
 const NOT_MAIN: Error = Error::Unsupported("AppKit windows need the main thread");
 
-/// A titled, resizable window whose content view is backed by a `CAMetalLayer`.
-/// Main-thread only (it is neither `Send` nor `Sync`); dropping it closes the window.
+/// How often [`run_app`] asks its `done` hook.
+const DONE_POLL_S: f64 = 0.1;
+
+/// Why [`run_app`] returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// A [`Window`] was closed.
+    WindowClosed,
+    /// ⌘Q, the menu's Quit, or a system / AppleEvent quit.
+    Quit,
+    /// The `done` hook returned true.
+    Done,
+}
+
+thread_local! {
+    /// The first reason the running [`run_app`] was asked to stop (main thread only).
+    static ENDED: Cell<Option<Ended>> = const { Cell::new(None) };
+    /// Keeps `terminate:` from killing the process; the application holds its delegate weakly.
+    static APP_DELEGATE: OnceCell<Retained<AppDelegate>> = const { OnceCell::new() };
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; `AppDelegate` does not implement Drop.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    struct AppDelegate;
+
+    // SAFETY: no safety requirements.
+    unsafe impl NSObjectProtocol for AppDelegate {}
+
+    // SAFETY: signatures match NSApplicationDelegate.
+    unsafe impl NSApplicationDelegate for AppDelegate {
+        /// ⌘Q: never let AppKit `exit()`; stop the loop so the caller disconnects cleanly.
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _sender: &NSApplication) -> NSApplicationTerminateReply {
+            stop(self.mtm(), Ended::Quit);
+            NSApplicationTerminateReply::TerminateCancel
+        }
+    }
+);
+
+impl AppDelegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSObject's `init` signature.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+struct Ivars {
+    window: OnceCell<Retained<NSWindow>>,
+    view: OnceCell<Retained<NSView>>,
+    layer: OnceCell<Retained<CAMetalLayer>>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; `WindowDelegate` does not implement Drop.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Ivars]
+    struct WindowDelegate;
+
+    // SAFETY: no safety requirements.
+    unsafe impl NSObjectProtocol for WindowDelegate {}
+
+    // SAFETY: signatures match NSWindowDelegate.
+    unsafe impl NSWindowDelegate for WindowDelegate {
+        #[unsafe(method(windowDidResize:))]
+        fn window_did_resize(&self, _n: &NSNotification) {
+            self.update_drawable();
+        }
+
+        #[unsafe(method(windowDidChangeBackingProperties:))]
+        fn window_did_change_backing(&self, _n: &NSNotification) {
+            self.update_drawable();
+        }
+
+        #[unsafe(method(windowWillClose:))]
+        fn window_will_close(&self, _n: &NSNotification) {
+            stop(self.mtm(), Ended::WindowClosed);
+        }
+    }
+);
+
+impl WindowDelegate {
+    fn new(mtm: MainThreadMarker, window: &Retained<NSWindow>, view: Retained<NSView>, layer: &Retained<CAMetalLayer>) -> Retained<Self> {
+        let ivars = Ivars { window: OnceCell::new(), view: OnceCell::new(), layer: OnceCell::new() };
+        let _ = ivars.window.set(window.clone());
+        let _ = ivars.view.set(view);
+        let _ = ivars.layer.set(layer.clone());
+        let this = Self::alloc(mtm).set_ivars(ivars);
+        // SAFETY: NSObject's `init` signature.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    /// drawableSize = view bounds × backing scale.
+    fn update_drawable(&self) {
+        let iv = self.ivars();
+        let (Some(w), Some(v), Some(l)) = (iv.window.get(), iv.view.get(), iv.layer.get()) else { return };
+        let b = v.bounds();
+        let scale = w.backingScaleFactor();
+        l.setFrame(b);
+        l.setContentsScale(scale);
+        l.setDrawableSize(CGSize::new((b.size.width * scale).max(1.0), (b.size.height * scale).max(1.0)));
+    }
+}
+
+/// A titled, resizable window whose content view hosts a `CAMetalLayer`. Main-thread only (it is
+/// neither `Send` nor `Sync`); dropping it closes the window.
 pub struct Window {
     window: Retained<NSWindow>,
     layer: Retained<CAMetalLayer>,
-    close_observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    _delegate: Retained<WindowDelegate>,
 }
 
 impl Window {
-    /// Opens a `width` × `height` point window and brings the app to the front. Must be called
-    /// on the main thread. Closing the window makes [`run_app`] return.
+    /// Opens a `width` × `height` point window that keeps that shape when resized and can go full
+    /// screen, and brings the app to the front. Must be called on the main thread. Closing the
+    /// window makes [`run_app`] return.
     pub fn open(title: &str, width: f64, height: f64) -> Result<Self> {
         let mtm = MainThreadMarker::new().ok_or(NOT_MAIN)?;
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-        app.setMainMenu(Some(&quit_menu(mtm, title)));
+        app.setMainMenu(Some(&main_menu(mtm, title)));
+        APP_DELEGATE.with(|d| {
+            let d = d.get_or_init(|| AppDelegate::new(mtm));
+            app.setDelegate(Some(ProtocolObject::from_ref(&**d)));
+        });
 
         let rect = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(width, height));
         let style = NSWindowStyleMask::Titled
@@ -75,32 +198,20 @@ impl Window {
         // SAFETY: we hold a strong reference, so AppKit must not also release on close.
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str(title));
+        window.setContentAspectRatio(CGSize::new(width, height));
+        window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
 
-        // Layer-hosting view: set the layer first, then ask for layer backing. AppKit then keeps
-        // the layer sized to the view, and CAMetalLayer derives `drawableSize` from its bounds
-        // and `contentsScale` for as long as nobody sets it explicitly.
+        // Layer-hosting view: set the layer first, then ask for layer backing.
+        let view = NSView::initWithFrame(NSView::alloc(mtm), rect);
         let layer = CAMetalLayer::new();
-        layer.setContentsScale(window.backingScaleFactor());
-        let view = window
-            .contentView()
-            .ok_or(Error::Unsupported("window has no content view"))?;
         let as_layer: &CALayer = &layer;
         view.setLayer(Some(as_layer));
         view.setWantsLayer(true);
+        window.setContentView(Some(&view));
 
-        let on_close = RcBlock::new(|_: NonNull<NSNotification>| stop_now());
-        let window_object: &AnyObject = &window;
-        // SAFETY: valid notification name and object; with a nil queue the block runs on the
-        // posting thread, which for window notifications is the main thread, so it does not
-        // need to be sendable.
-        let close_observer = unsafe {
-            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-                Some(NSWindowWillCloseNotification),
-                Some(window_object),
-                None,
-                &on_close,
-            )
-        };
+        let delegate = WindowDelegate::new(mtm, &window, view, &layer);
+        window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        delegate.update_drawable();
 
         window.center();
         window.makeKeyAndOrderFront(None);
@@ -110,11 +221,7 @@ impl Window {
         window.orderFrontRegardless();
         #[allow(deprecated)] // no non-deprecated call forces activation
         app.activateIgnoringOtherApps(true);
-        Ok(Self {
-            window,
-            layer,
-            close_observer,
-        })
+        Ok(Self { window, layer, _delegate: delegate })
     }
 
     /// The window's `CAMetalLayer *`, for [`VtMetalSink::with_layer`](super::VtMetalSink::with_layer).
@@ -155,9 +262,7 @@ impl Window {
 
     /// False when no part of the window is on screen (covered, minimised, on another Space).
     pub fn is_visible(&self) -> bool {
-        self.window
-            .occlusionState()
-            .contains(NSWindowOcclusionState::Visible)
+        self.window.occlusionState().contains(NSWindowOcclusionState::Visible)
     }
 
     /// True when this app is the active one and the window is its key window: nothing of another
@@ -175,19 +280,29 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
-        let observer: &AnyObject = self.close_observer.as_ref();
-        // SAFETY: `observer` is the token `addObserverForName…` returned.
-        unsafe { NSNotificationCenter::defaultCenter().removeObserver(observer) };
+        self.window.setDelegate(None);
         self.window.close();
     }
 }
 
-/// Runs the AppKit event loop on the calling (main) thread. Returns when a [`Window`] is closed
-/// or the user picks Quit (⌘Q), so the caller can shut its session down cleanly.
-pub fn run_app() -> Result<()> {
+/// Runs the AppKit event loop on the calling (main) thread until a [`Window`] is closed, the user
+/// quits (⌘Q), or `done` returns true (asked every 100 ms), and says which.
+pub fn run_app(done: impl Fn() -> bool + Send + 'static) -> Result<Ended> {
     let mtm = MainThreadMarker::new().ok_or(NOT_MAIN)?;
+    ENDED.set(None);
+    let tick = RcBlock::new(move |_: NonNull<NSTimer>| {
+        if done() {
+            // The timer fires on the main run loop it was scheduled on.
+            if let Some(mtm) = MainThreadMarker::new() {
+                stop(mtm, Ended::Done);
+            }
+        }
+    });
+    // SAFETY: the block is `Send` (its only capture is `done: Send`); the timer retains it.
+    let timer = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(DONE_POLL_S, true, &tick) };
     NSApplication::sharedApplication(mtm).run();
-    Ok(())
+    timer.invalidate();
+    Ok(ENDED.take().unwrap_or(Ended::Quit))
 }
 
 /// Runs `work` on the main thread, from any thread, the next time [`run_app`] turns its loop.
@@ -197,11 +312,7 @@ pub fn run_on_main<F: FnOnce() + Send + 'static>(work: F) {
     // from <dispatch/queue.h> (`dispatch_get_main_queue()` is a macro for `&_dispatch_main_q`).
     unsafe extern "C" {
         static _dispatch_main_q: c_void;
-        fn dispatch_async_f(
-            queue: *const c_void,
-            context: *mut c_void,
-            work: extern "C" fn(*mut c_void),
-        );
+        fn dispatch_async_f(queue: *const c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
     }
     extern "C" fn trampoline<F: FnOnce()>(context: *mut c_void) {
         // SAFETY: `context` is the `Box<F>` leaked below, and libdispatch calls this once.
@@ -214,11 +325,12 @@ pub fn run_on_main<F: FnOnce() + Send + 'static>(work: F) {
     unsafe { dispatch_async_f(&raw const _dispatch_main_q, context.cast(), trampoline::<F>) };
 }
 
-/// Makes [`run_app`] return. Main thread only; a no-op elsewhere.
-fn stop_now() {
-    let Some(mtm) = MainThreadMarker::new() else {
+/// Makes [`run_app`] return, remembering the first `why` it was asked for.
+fn stop(mtm: MainThreadMarker, why: Ended) {
+    if ENDED.get().is_some() {
         return;
-    };
+    }
+    ENDED.set(Some(why));
     let app = NSApplication::sharedApplication(mtm);
     app.stop(None);
     // `stop:` only takes effect once the loop handles another event; give it one.
@@ -238,23 +350,30 @@ fn stop_now() {
     }
 }
 
-/// A one-item menu bar so ⌘Q works. Quit sends `stop:`, which lets [`run_app`] return instead of
-/// killing the process.
-fn quit_menu(mtm: MainThreadMarker, title: &str) -> Retained<NSMenu> {
+/// App menu with Toggle Full Screen (⌘F) and Quit (⌘Q). Both actions go to the responder chain
+/// (the key window for `toggleFullScreen:`, the application for `terminate:`, which the app
+/// delegate turns into a stop).
+fn main_menu(mtm: MainThreadMarker, title: &str) -> Retained<NSMenu> {
     let bar = NSMenu::new(mtm);
     let app_item = NSMenuItem::new(mtm);
     let app_menu = NSMenu::new(mtm);
-    // SAFETY: plain initialiser; `stop:` is an NSApplication action reached through the
-    // responder chain (nil target).
-    let quit = unsafe {
-        NSMenuItem::initWithTitle_action_keyEquivalent(
+    // SAFETY: plain initialisers; the selectors are AppKit's standard responder actions.
+    unsafe {
+        let fs = NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str("Toggle Full Screen"),
+            Some(sel!(toggleFullScreen:)),
+            &NSString::from_str("f"),
+        );
+        app_menu.addItem(&fs);
+        let quit = NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
             &NSString::from_str(&format!("Quit {title}")),
-            Some(sel!(stop:)),
+            Some(sel!(terminate:)),
             &NSString::from_str("q"),
-        )
-    };
-    app_menu.addItem(&quit);
+        );
+        app_menu.addItem(&quit);
+    }
     app_item.setSubmenu(Some(&app_menu));
     bar.addItem(&app_item);
     bar

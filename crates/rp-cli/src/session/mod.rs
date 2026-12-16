@@ -2,8 +2,6 @@
 //! events, answer the console's passcode request, stop it and wait for the console to hear.
 //! Also the headless preset `rp rest`, `rp screenshot` and `rp press` share, and Ctrl-C.
 
-#[cfg(target_os = "macos")]
-pub mod app_window;
 pub mod headless;
 pub mod live;
 mod passcode_prompt;
@@ -73,7 +71,7 @@ impl rp_core::EventSink for CliEvents {
     fn on_event(&self, ev: SessionEvent) {
         if !matches!(ev, SessionEvent::Stats(_) | SessionEvent::Rumble(_) | SessionEvent::Triggers(_)) {
             // Fails only once the `Run` is gone, and then nobody is left to tell.
-            let _ = self.0.lock().unwrap_or_else(|e| e.into_inner()).send(ev);
+            let _ = rp_sys::lock(&self.0).send(ev);
         }
     }
 }

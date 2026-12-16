@@ -191,7 +191,7 @@ mod macos {
                 std::process::exit(0);
             })
             .map_err(|e| e.to_string())?;
-        run_app().map_err(|e| e.to_string())
+        run_app(|| false).map(drop).map_err(|e| e.to_string())
     }
 
     /// Owns the sink: configures it from the stream's leading parameter sets, then submits one

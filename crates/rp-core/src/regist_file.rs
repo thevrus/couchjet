@@ -3,6 +3,7 @@
 //! keys as hex. `Debug` never shows key bytes. The files live in [`config_dir`], one per
 //! console, named `<mac>.regist`.
 
+use rp_proto::discovery::same_console_name;
 use rp_proto::regist::RegistResult;
 use rp_proto::target::Target;
 use rp_sys::atomic_file::{self, Existing};
@@ -113,18 +114,6 @@ fn config_dir_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<Path
         Some(x) => Some(PathBuf::from(x).join("rp")),
         None => home.filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".config").join("rp")),
     }
-}
-
-/// Whether two console names are one name: case, accents and the curly apostrophe are
-/// ignored, so the console's "Ann’s PS5" is the "ann's ps5" someone typed. The apps match the
-/// home-network console to the account's by this rule.
-pub fn same_console_name(a: &str, b: &str) -> bool {
-    use unicode_normalization::UnicodeNormalization as _;
-    use unicode_normalization::char::is_combining_mark;
-    let plain = |s: &str| -> String {
-        s.replace('\u{2019}', "'").nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
-    };
-    plain(a) == plain(b)
 }
 
 /// Why [`RegistFile::save_new_pairing`] did not save the pairing in place. Either way the keys
@@ -408,13 +397,6 @@ mod tests {
         assert_eq!(config_dir_from(o("/x"), o("/h")), Some(PathBuf::from("/x/rp")));
         assert_eq!(config_dir_from(o(""), o("/h")), Some(PathBuf::from("/h/.config/rp")));
         assert_eq!(config_dir_from(None, None), None);
-    }
-
-    #[test]
-    fn names_match_without_case_accents_or_the_curly_apostrophe() {
-        assert!(same_console_name("Ann\u{2019}s PS5", "ann's ps5"));
-        assert!(same_console_name("Salle de séjour", "SALLE DE SEJOUR"));
-        assert!(!same_console_name("Den", "Den 2"));
     }
 
     #[test]

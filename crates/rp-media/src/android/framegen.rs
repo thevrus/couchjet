@@ -117,13 +117,13 @@ struct Signal {
 
 impl Signal {
     fn raise(&self) {
-        *self.arrived.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        *rp_sys::lock(&self.arrived) = true;
         self.wake.notify_one();
     }
 
     /// Returns when a frame has arrived since the last call, or after `longest`.
     fn wait(&self, longest: Duration) {
-        let mut arrived = self.arrived.lock().unwrap_or_else(|p| p.into_inner());
+        let mut arrived = rp_sys::lock(&self.arrived);
         if !*arrived {
             arrived = self.wake.wait_timeout(arrived, longest).unwrap_or_else(|p| p.into_inner()).0;
         }

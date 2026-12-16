@@ -66,7 +66,7 @@ pub fn playable<'a>(consoles: &'a [PsnConsole], by: ConsoleRef<'_>) -> Result<&'
     let console = consoles
         .iter()
         .find(|c| match by {
-            ConsoleRef::Name(name) => c.name.eq_ignore_ascii_case(name),
+            ConsoleRef::Name(name) => rp_proto::discovery::same_console_name(&c.name, name),
             ConsoleRef::Duid(duid) => c.duid.eq_ignore_ascii_case(duid),
         })
         .ok_or(NotPlayable::NotLinked)?;

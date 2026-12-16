@@ -54,7 +54,7 @@ struct FileSink {
 
 impl FileSink {
     fn write(&mut self, b: &[u8]) {
-        let mut err = self.err.lock().unwrap_or_else(|e| e.into_inner());
+        let mut err = rp_sys::lock(&self.err);
         if err.is_none()
             && let Err(e) = self.file.write_all(b)
         {
@@ -96,7 +96,7 @@ impl VideoSink for FileSink {
 impl Drop for FileSink {
     fn drop(&mut self) {
         if let Err(e) = self.file.flush() {
-            let mut err = self.err.lock().unwrap_or_else(|e| e.into_inner());
+            let mut err = rp_sys::lock(&self.err);
             err.get_or_insert(format!("write {}: {e}", self.path));
         }
     }
@@ -150,7 +150,7 @@ pub fn run(ip: &str, regist_path: &str, rest: &[&str]) -> Result<(), String> {
     let tuning = Tuning { no_audio: true, ..live::tuning(&opts.live, dump_report()) };
     let mut run = Run::start(|events| Session::start_with(cfg, events, Box::new(sink), tuning));
     let r = live::drive(&mut run, opts.live.seconds, &AtomicBool::new(false));
-    if let Some(e) = err.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    if let Some(e) = rp_sys::lock(&err).take() {
         return Err(e);
     }
     r?;
