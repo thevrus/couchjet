@@ -25,3 +25,5 @@ Note: main checkout has uncommitted edits in apps/apple (Controllers, Library, Q
 |---|---|---|---|
 | W2a rp-core R4 + R1/R2 consumers + rp-media Codec drop | couchjet-w2a untangle/w2a | reason/opus medium | DONE, merged |
 | W1d rp-cli Button/Console + rp-media window poll | couchjet-w1d untangle/w1d | build/sonnet medium | PARTIAL, merged (step 3 deferred) |
+| W2b rp-core R5/R6/R7 (+carried) | couchjet-w2b untangle/w2b | reason/opus medium | sent |
+| gates on refactor/untangle after W2a | - | bg shell bj96i7tgz | running |
