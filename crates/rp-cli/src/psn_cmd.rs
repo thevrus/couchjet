@@ -7,7 +7,7 @@ use crate::args::{Fail, plain};
 use crate::consoles;
 use crate::session::interrupt;
 use rp_core::{RegistFile, RemoteLink};
-use rp_psn::Account;
+use rp_psn::{Account, ConsoleRef, NotPlayable};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -21,17 +21,15 @@ pub fn account_id() -> Result<(), String> {
 
 /// Sign in and keep the sign-in in the Keychain.
 pub fn login() -> Result<(), String> {
-    Account::keychain().sign_in(&prompt_code()?).map_err(code_hint)?;
+    let (_, kept) = Account::keychain().sign_in(&prompt_code()?).map_err(code_hint)?;
+    kept.map_err(|e| format!("Signed in, but the sign-in could not be saved: {e}"))?;
     println!("\nSigned in. The sign-in is saved in your Keychain; `rp psn logout` removes it.");
     Ok(())
 }
 
 /// `--json` prints only each console's name and whether Remote Play is on, never its PSN id.
 pub fn consoles(json: bool) -> Result<(), String> {
-    let list = Account::keychain().consoles().map_err(|e| match e {
-        rp_psn::Error::NotSignedIn | rp_psn::Error::SignInExpired => format!("{e}\nRun `rp psn login`."),
-        e => e.to_string(),
-    })?;
+    let list = Account::keychain().consoles().map_err(login_hint)?;
     if json {
         let items: Vec<_> = list.iter().map(|c| serde_json::json!({ "name": c.name, "remote_play": c.remote_play })).collect();
         println!("{}", serde_json::Value::Array(items));
@@ -157,22 +155,16 @@ fn refuse_existing(dir: &Path, name: &str) -> Result<(), Fail> {
 /// A PSN session with the console named `name` and the first hole punched. Setting `stop`
 /// ends the punch early. Prints no ids, tokens or addresses.
 pub fn link(name: &str, stop: &'static AtomicBool) -> Result<RemoteLink, String> {
-    let hint = |e: rp_psn::Error| match e {
-        rp_psn::Error::NotSignedIn | rp_psn::Error::SignInExpired => format!("{e}\nRun `rp psn login`."),
-        e => e.to_string(),
-    };
-    let consoles = Account::keychain().consoles().map_err(hint)?;
-    let console = consoles
-        .iter()
-        .find(|c| c.name.eq_ignore_ascii_case(name))
-        .ok_or_else(|| format!("No PS5 named \"{}\" is linked to this account. `rp psn consoles` lists them.", plain(name)))?;
-    if !console.remote_play {
-        return Err(format!("Remote Play is off on {}. Turn it on in the PS5's settings.", plain(&console.name)));
-    }
+    let account = Account::keychain();
+    let consoles = account.consoles().map_err(login_hint)?;
+    let console = rp_psn::playable(&consoles, ConsoleRef::Name(name)).map_err(|e| match e {
+        NotPlayable::NotLinked => format!("No PS5 named \"{}\" is linked to this account. `rp psn consoles` lists them.", plain(name)),
+        NotPlayable::RemotePlayOff(c) => format!("Remote Play is off on {}. Turn it on in the PS5's settings.", plain(&c.name)),
+    })?;
     eprintln!("asking PSN for a session with {}", plain(&console.name));
-    let mut remote = Account::keychain().remote(console).map_err(hint)?;
+    let mut remote = account.remote(console, stop).map_err(login_hint)?;
     eprintln!("finding a path to the console");
-    let punched = remote.punch(stop).map_err(hint)?;
+    let punched = remote.punch(stop).map_err(login_hint)?;
     let secret = remote.regist_secret();
     eprintln!("path found ({}), connecting", if punched.same_network { "home network" } else { "over the internet" });
     Ok(RemoteLink {
@@ -185,6 +177,11 @@ pub fn link(name: &str, stop: &'static AtomicBool) -> Result<RemoteLink, String>
         // Owns the PSN session: it is left when whoever holds the link drops it.
         punch_data: Box::new(move |stop| remote.punch(stop).map(|p| p.socket).map_err(|e| e.to_string())),
     })
+}
+
+/// The error, and what to do when only signing in again helps.
+fn login_hint(e: rp_psn::Error) -> String {
+    if e.needs_sign_in() { format!("{e}\nRun `rp psn login`.") } else { e.to_string() }
 }
 
 fn code_hint(e: rp_psn::Error) -> String {

@@ -54,8 +54,8 @@ pub struct PsnAccount {
 #[uniffi::export]
 pub fn psn_sign_in(redirect: String) -> Result<PsnAccount, PairingError> {
     let code = rp_psn::extract_code(&redirect).map_err(sign_in)?;
-    let (who, kept) = crate::remote::account().sign_in_as(&code).map_err(sign_in)?;
-    Ok(PsnAccount { account_id: who.account_id, online_id: who.online_id, kept })
+    let (who, kept) = crate::remote::account().sign_in(&code).map_err(sign_in)?;
+    Ok(PsnAccount { account_id: who.account_id, online_id: who.online_id, kept: kept.is_ok() })
 }
 
 /// A console that was just paired. `mac` is lowercase hex without separators, the form the
@@ -202,10 +202,10 @@ impl From<SessionError> for PsnPairingError {
 pub fn pair_console_psn(console_id: String, keys_dir: String) -> Result<PairedConsole, PsnPairingError> {
     let _running = one_at_a_time()?;
     let consoles = crate::remote::account().consoles().map_err(|e| failure(&e, Stage::Account))?;
-    let console = consoles.iter().find(|c| c.duid.eq_ignore_ascii_case(&console_id)).ok_or(PsnPairingError::NotLinked)?;
-    if !console.remote_play {
-        return Err(PsnPairingError::RemotePlayOff);
-    }
+    let console = rp_psn::playable(&consoles, rp_psn::ConsoleRef::Duid(&console_id)).map_err(|e| match e {
+        rp_psn::NotPlayable::NotLinked => PsnPairingError::NotLinked,
+        rp_psn::NotPlayable::RemotePlayOff(_) => PsnPairingError::RemotePlayOff,
+    })?;
     // Never set: the app keeps its setup sheet open until this returns.
     let stop = AtomicBool::new(false);
     register_and_save(Path::new(&keys_dir), &console.name, || {

@@ -16,7 +16,7 @@ mod store;
 mod stun_io;
 
 pub use account::{Account, SignedIn};
-pub use devices::{Platform, PsnConsole};
+pub use devices::{ConsoleRef, NotPlayable, Platform, PsnConsole, playable};
 pub use nat::{NatCheck, NatMapping, nat_check, nat_check_default};
 pub use remote::{Punched, RegistSecret, Remote};
 pub use store::TokenStore;
@@ -52,6 +52,16 @@ pub enum Error {
 }
 
 impl Error {
+    /// The saved sign-in is missing, ended, or could not be read, or PSN refused it: signing in
+    /// again is the way on. Every shell asks for that on exactly these errors.
+    pub fn needs_sign_in(&self) -> bool {
+        match self {
+            Error::NotSignedIn | Error::SignInExpired | Error::Store(_) | Error::Status(401) => true,
+            Error::At(_, inner) => inner.needs_sign_in(),
+            _ => false,
+        }
+    }
+
     /// Names the request a request error came from. Sign-in and Keychain errors are about the
     /// account, not the request, and stay as they are.
     pub(crate) fn at(self, step: &'static str) -> Error {
@@ -200,12 +210,7 @@ fn tls_config() -> Result<std::sync::Arc<rustls::ClientConfig>, rustls::Error> {
 /// Exchanges the sign-in code for a token, looks up `user_id`, and returns the account ID.
 /// Nothing is saved; use `Account::sign_in` to stay signed in.
 pub fn fetch_account_id(code: &str) -> Result<String, Error> {
-    fetch_signed_in(code).map(|who| who.account_id)
-}
-
-/// As [`fetch_account_id`], with the PSN online ID too, for an app to show who signed in.
-pub fn fetch_signed_in(code: &str) -> Result<SignedIn, Error> {
-    account::Tokens::exchange(&http::Ureq::new(), code, 0).map(|(_, who)| who)
+    account::Tokens::exchange(&http::Ureq::new(), code, 0).map(|(_, who)| who.account_id)
 }
 
 #[cfg(test)]

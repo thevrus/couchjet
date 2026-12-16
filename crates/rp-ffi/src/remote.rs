@@ -169,7 +169,8 @@ pub(crate) fn failure(e: &rp_psn::Error, stage: Stage) -> EngineFailure {
     use rp_psn::Error as E;
     match e {
         // A Keychain that refuses leaves no sign-in to use; signing in again writes a new item.
-        E::NotSignedIn | E::SignInExpired | E::Store(_) | E::Status(401) => EngineFailure::SignInNeeded,
+        e if e.needs_sign_in() => EngineFailure::SignInNeeded,
+        E::NotSignedIn | E::SignInExpired | E::Store(_) => unreachable!("rp-psn counts these as needing a sign-in"),
         E::Remote(_) => match stage {
             Stage::Path => EngineFailure::NoPath,
             Stage::Account | Stage::Console => EngineFailure::Unreachable,
@@ -209,10 +210,12 @@ fn detail(e: &rp_psn::Error, stage: Stage) -> String {
 
 /// The console `id` names among the account's, if it can be played.
 pub(crate) fn pick<'a>(consoles: &'a [PsnConsole], id: &str) -> Result<&'a PsnConsole, EngineFailure> {
-    let console = consoles.iter().find(|c| c.duid.eq_ignore_ascii_case(id)).ok_or_else(|| EngineFailure::Other {
-        message: "This PlayStation is no longer linked to your PlayStation Network account.".into(),
-    })?;
-    if console.remote_play { Ok(console) } else { Err(EngineFailure::RemotePlayOff) }
+    rp_psn::playable(consoles, rp_psn::ConsoleRef::Duid(id)).map_err(|e| match e {
+        rp_psn::NotPlayable::NotLinked => {
+            EngineFailure::Other { message: "This PlayStation is no longer linked to your PlayStation Network account.".into() }
+        }
+        rp_psn::NotPlayable::RemotePlayOff(_) => EngineFailure::RemotePlayOff,
+    })
 }
 
 /// One attempt at a time opens a PSN session: a second one (a quick Try Again) waits here until
@@ -271,7 +274,7 @@ pub(crate) fn link_to(
         return Err(None);
     }
     let open = Open::new();
-    let mut remote = account().remote_until(console, stop).map_err(|e| (!stopped()).then(|| failure(&e, Stage::Console)))?;
+    let mut remote = account().remote(console, stop).map_err(|e| (!stopped()).then(|| failure(&e, Stage::Console)))?;
     if stopped() {
         return Err(None);
     }

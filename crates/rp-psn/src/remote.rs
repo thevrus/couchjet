@@ -115,20 +115,10 @@ pub struct Remote {
 
 impl Remote {
     /// Creates the session and waits for the console to join it. `stun_servers` replaces the
-    /// built-in list (tests).
-    pub(crate) fn open(
-        signal: Box<dyn Signal>,
-        notices: Box<dyn Notices>,
-        console: &PsnConsole,
-        stun_servers: Option<Vec<(String, u16)>>,
-    ) -> Result<Remote, Error> {
-        Remote::open_until(signal, notices, console, stun_servers, &AtomicBool::new(false))
-    }
-
-    /// [`Remote::open`], given up early when `give_up` is set: the waits for PSN and for the
+    /// built-in list (tests). Given up early when `give_up` is set: the waits for PSN and for the
     /// console end within [`STOP_POLL`], and the session, if one was made, is left. A PSN
     /// request already on its way is not interrupted.
-    pub(crate) fn open_until(
+    pub(crate) fn open(
         signal: Box<dyn Signal>,
         mut notices: Box<dyn Notices>,
         console: &PsnConsole,
@@ -632,7 +622,7 @@ mod tests {
     fn a_stopped_open_gives_up_within_the_poll_and_leaves_the_session() {
         let (psn, channel) = psn(None);
         let started = Instant::now();
-        let stopped = Remote::open_until(Box::new(psn.clone()), channel, &console(), None, &AtomicBool::new(true));
+        let stopped = Remote::open(Box::new(psn.clone()), channel, &console(), None, &AtomicBool::new(true));
         assert!(matches!(stopped, Err(Error::Remote(STOPPED))));
         assert!(started.elapsed() <= Duration::from_secs(2), "took {:?}", started.elapsed());
         assert_eq!(*psn.sent.lock().unwrap(), ["create", "leave"]);
@@ -646,7 +636,7 @@ mod tests {
                 give_up.store(true, Ordering::Relaxed);
             });
             let started = Instant::now();
-            let stopped = Remote::open_until(Box::new(psn.clone()), channel, &console(), None, &give_up);
+            let stopped = Remote::open(Box::new(psn.clone()), channel, &console(), None, &give_up);
             (stopped, started.elapsed())
         });
         assert!(matches!(stopped, Err(Error::Remote(STOPPED))));
@@ -658,7 +648,7 @@ mod tests {
     fn a_console_is_reached_for_control_and_then_for_the_stream() {
         let console_at = console_udp();
         let (psn, channel) = psn(Some(console_at));
-        let mut remote = Remote::open(Box::new(psn.clone()), channel, &console(), Some(vec![stun_server(), stun_server()])).unwrap();
+        let mut remote = Remote::open(Box::new(psn.clone()), channel, &console(), Some(vec![stun_server(), stun_server()]), &AtomicBool::new(false)).unwrap();
         let secret = remote.regist_secret();
         assert_eq!(secret.custom_data1, SECRET);
         assert_eq!(secret.account_id, 42u64.to_le_bytes());
@@ -696,7 +686,7 @@ mod tests {
         let console_at = console_udp();
         let (psn, channel) = psn(Some(console_at));
         let mut remote =
-            Remote::open(Box::new(psn.clone()), channel, &PsnConsole::main_ps4(), Some(vec![stun_server(), stun_server()])).unwrap();
+            Remote::open(Box::new(psn.clone()), channel, &PsnConsole::main_ps4(), Some(vec![stun_server(), stun_server()]), &AtomicBool::new(false)).unwrap();
         assert_eq!(remote.console.duid, DUID.to_ascii_lowercase());
         assert_eq!(remote.regist_secret().custom_data1, SECRET);
         assert_eq!(remote.punch(&AtomicBool::new(false)).unwrap().peer, console_at);
@@ -714,7 +704,7 @@ mod tests {
             let _ = push.send(Notification::SessionDeleted { session_id: Some("another-session".into()) });
             let _ = push.send(Notification::SessionDeleted { session_id: Some(SESSION.into()) });
         });
-        let error = Remote::open(Box::new(psn.clone()), channel, &console(), Some(vec![])).err().unwrap();
+        let error = Remote::open(Box::new(psn.clone()), channel, &console(), Some(vec![]), &AtomicBool::new(false)).err().unwrap();
         assert_eq!(error.to_string(), "PSN ended the session");
         assert_eq!(psn.sent.lock().unwrap().clone(), ["create", "start", "leave"]);
     }
@@ -732,7 +722,7 @@ mod tests {
     #[test]
     fn without_a_stun_answer_the_punch_fails_before_any_offer() {
         let (psn, channel) = psn(Some(console_udp()));
-        let mut remote = Remote::open(Box::new(psn.clone()), channel, &console(), Some(vec![])).unwrap();
+        let mut remote = Remote::open(Box::new(psn.clone()), channel, &console(), Some(vec![]), &AtomicBool::new(false)).unwrap();
         assert!(remote.punch(&AtomicBool::new(false)).err().unwrap().to_string().contains("public address"));
         assert_eq!(psn.sent.lock().unwrap().clone(), ["create", "start"]);
     }
@@ -755,7 +745,7 @@ mod tests {
     #[test]
     fn stop_ends_a_punch_that_waits_for_the_console() {
         let (psn, channel) = psn(Some(console_udp()));
-        let mut remote = Remote::open(Box::new(psn.clone()), channel, &console(), Some(vec![stun_server(), stun_server()])).unwrap();
+        let mut remote = Remote::open(Box::new(psn.clone()), channel, &console(), Some(vec![stun_server(), stun_server()]), &AtomicBool::new(false)).unwrap();
         remote.punch(&AtomicBool::new(false)).unwrap();
         // No second offer comes: without the stop this waits for the console's full limit.
         let stop = AtomicBool::new(false);

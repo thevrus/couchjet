@@ -43,6 +43,36 @@ impl PsnConsole {
     }
 }
 
+/// How a shell names the console it wants: the person typed its name, or an app kept its id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleRef<'a> {
+    /// The console's name, any letter case.
+    Name(&'a str),
+    /// Its `duid`, any letter case.
+    Duid(&'a str),
+}
+
+/// Why [`playable`] found no console to play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotPlayable<'a> {
+    /// No console linked to the account matches.
+    NotLinked,
+    /// It is linked, but Remote Play is off in its settings.
+    RemotePlayOff(&'a PsnConsole),
+}
+
+/// The console `by` names among the account's `consoles`, when it can be played.
+pub fn playable<'a>(consoles: &'a [PsnConsole], by: ConsoleRef<'_>) -> Result<&'a PsnConsole, NotPlayable<'a>> {
+    let console = consoles
+        .iter()
+        .find(|c| match by {
+            ConsoleRef::Name(name) => c.name.eq_ignore_ascii_case(name),
+            ConsoleRef::Duid(duid) => c.duid.eq_ignore_ascii_case(duid),
+        })
+        .ok_or(NotPlayable::NotLinked)?;
+    if console.remote_play { Ok(console) } else { Err(NotPlayable::RemotePlayOff(console)) }
+}
+
 /// Parses the `clients` list. Entries without a hex `duid`, a `device.name` or a
 /// `device.enabledFeatures` list are skipped rather than failing the whole list.
 pub(crate) fn parse(body: &str) -> Result<Vec<PsnConsole>, Error> {

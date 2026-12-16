@@ -84,11 +84,6 @@ impl Tokens {
         Ok((tokens, who))
     }
 
-    /// Remote Play's account ID (base64), for pairing.
-    pub(crate) fn account_id(&self) -> &str {
-        &self.account_id
-    }
-
     fn stale(&self, now: u64) -> bool {
         now.saturating_add(REFRESH_MARGIN_SECS) >= self.expires_at
     }
@@ -127,19 +122,12 @@ impl Account {
     }
 
     /// Finishes a sign-in with the code from the redirect URL (see `login_url`,
-    /// `extract_code`), saves it, and returns the account ID that pairing needs.
-    pub fn sign_in(&self, code: &str) -> Result<String, Error> {
-        let (tokens, _) = Tokens::exchange(&*self.http, code, (self.now)())?;
-        self.store.save(&tokens.to_blob())?;
-        Ok(tokens.account_id().to_owned())
-    }
-
-    /// As [`Account::sign_in`], for an app: says who signed in, and whether the sign-in could
-    /// be kept. Pairing only needs the account ID, so a store that refuses (or a platform with
-    /// none) does not undo the sign-in; play away from home then asks to sign in again.
-    pub fn sign_in_as(&self, code: &str) -> Result<(SignedIn, bool), Error> {
+    /// `extract_code`) and says who signed in, with whether the sign-in could be kept. Pairing
+    /// only needs the account ID, so a store that refuses (or a platform with none) does not
+    /// undo the sign-in; play away from home then asks to sign in again.
+    pub fn sign_in(&self, code: &str) -> Result<(SignedIn, Result<(), Error>), Error> {
         let (tokens, who) = Tokens::exchange(&*self.http, code, (self.now)())?;
-        let kept = self.store.save(&tokens.to_blob()).is_ok();
+        let kept = self.store.save(&tokens.to_blob());
         Ok((who, kept))
     }
 
@@ -259,18 +247,12 @@ impl Account {
 
     /// Starts reaching `console` through PSN: opens the push channel and a session, and
     /// waits for the console to join. Takes the account along; the session ends when the
-    /// returned value is dropped.
-    pub fn remote(self, console: &PsnConsole) -> Result<crate::Remote, Error> {
+    /// returned value is dropped. Gives up early when `stop` is set (from another thread):
+    /// within a fraction of a second while it waits for PSN or the console, and after the
+    /// request when one is on its way. A session already made is left.
+    pub fn remote(self, console: &PsnConsole, stop: &std::sync::atomic::AtomicBool) -> Result<crate::Remote, Error> {
         let push = self.open_push()?;
-        crate::Remote::open(Box::new(self), Box::new(push), console, None)
-    }
-
-    /// [`Account::remote`] that gives up early when `stop` is set (from another thread): within
-    /// a fraction of a second while it waits for PSN or the console, and after the request
-    /// when one is on its way. A session already made is left.
-    pub fn remote_until(self, console: &PsnConsole, stop: &std::sync::atomic::AtomicBool) -> Result<crate::Remote, Error> {
-        let push = self.open_push()?;
-        crate::Remote::open_until(Box::new(self), Box::new(push), console, None, stop)
+        crate::Remote::open(Box::new(self), Box::new(push), console, None, stop)
     }
 
     fn fresh_tokens(&self) -> Result<Tokens, Error> {
@@ -406,7 +388,7 @@ mod tests {
     fn signed_in_store() -> MemoryStore {
         let store = MemoryStore::default();
         let http = FakeHttp::new([Ok(TOKEN), Ok(INFO)]);
-        account(&http, &store, at_now).sign_in("CODE").unwrap();
+        account(&http, &store, at_now).sign_in("CODE").unwrap().1.unwrap();
         store
     }
 
@@ -420,8 +402,10 @@ mod tests {
         let acct = account(&http, &store, at_now);
         assert!(!acct.signed_in().unwrap());
 
-        let id = acct.sign_in("CODE").unwrap();
+        let (who, kept) = acct.sign_in("CODE").unwrap();
+        let id = who.account_id;
 
+        assert!(kept.is_ok());
         assert_eq!(id, account_id_from_user_id(72623859790382856));
         assert_eq!(http.seen(), ["token authorization_code CODE", "info FIXTURE-ACCESS-1"]);
         assert!(acct.signed_in().unwrap());
@@ -437,9 +421,9 @@ mod tests {
         let (store, http) = (MemoryStore::default(), FakeHttp::new([Ok(TOKEN), Ok(INFO), Ok(CLIENTS)]));
         let acct = account(&http, &store, at_now);
 
-        let (who, kept) = acct.sign_in_as("CODE").unwrap();
+        let (who, kept) = acct.sign_in("CODE").unwrap();
 
-        assert!(kept);
+        assert!(kept.is_ok());
         assert_eq!(who.online_id.as_deref(), Some("fixture_user"));
         assert_eq!(saved(&store).account_id, who.account_id);
         assert_eq!(acct.consoles().unwrap().len(), 2);
@@ -454,9 +438,9 @@ mod tests {
         let http = FakeHttp::new([Ok(REFRESHED), Ok(INFO), Ok(CLIENTS)]);
         let app = account(&http, &store, at_now);
 
-        let (_, kept) = app.sign_in_as("APP-CODE").unwrap();
+        let (_, kept) = app.sign_in("APP-CODE").unwrap();
 
-        assert!(kept);
+        assert!(kept.is_ok());
         let now = saved(&store);
         assert_ne!(now.access, cli.access);
         assert!(!now.refresh.is_empty() && now.account_id == cli.account_id && now.expires_at >= cli.expires_at);
@@ -465,7 +449,7 @@ mod tests {
 
         // The reverse: `rp psn login` after the app.
         let http = FakeHttp::new([Ok(TOKEN), Ok(INFO), Ok(CLIENTS)]);
-        account(&http, &store, at_now).sign_in("CLI-CODE").unwrap();
+        account(&http, &store, at_now).sign_in("CLI-CODE").unwrap().1.unwrap();
         assert_eq!(saved(&store).access, cli.access);
         assert_eq!(account(&http, &store, at_now).consoles().unwrap().len(), 2);
     }
@@ -477,7 +461,7 @@ mod tests {
         let before = store.0.lock().unwrap().clone();
         for replies in [vec![Err(Error::Status(400))], vec![Ok(TOKEN), Err(Error::Http("timeout".into()))], vec![Ok("{}")]] {
             let http = FakeHttp::new(replies);
-            assert!(account(&http, &store, at_now).sign_in_as("BAD").is_err());
+            assert!(account(&http, &store, at_now).sign_in("BAD").is_err());
             assert_eq!(*store.0.lock().unwrap(), before);
         }
     }
