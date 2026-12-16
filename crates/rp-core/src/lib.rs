@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 use rp_proto::target::Console;
 
-pub use engine::remote::{RemoteLink, register_remote};
+pub use engine::reach::psn::{RemoteLink, register_remote};
 pub use pair::{PairError, Pairing, pair};
 pub use regist_file::{RegistFile, hex};
 pub use netcheck::{Fix, Grade, Link, NetCheck};
@@ -425,8 +425,8 @@ impl PictureSlot {
 
 pub struct Session {
     inner: Arc<Inner>,
-    /// Reached through PSN: one attempt, no restarts.
-    remote: bool,
+    /// The reach can start another stream (`Reach::can_restart`): a picture change may restart it.
+    can_restart: bool,
 }
 
 impl Session {
@@ -466,7 +466,11 @@ impl Session {
         video: Box<dyn VideoSink + Send>,
         mut tuning: Tuning,
     ) -> Session {
-        let remote = link.is_some();
+        let reach: Box<dyn engine::reach::Reach> = match link {
+            None => Box::new(engine::reach::lan::Lan),
+            Some(link) => Box::new(engine::reach::psn::Psn::new(link)),
+        };
+        let can_restart = reach.can_restart();
         let queue = events::spawn(events, tuning.report.take());
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (mic, mic_cmds) = MicState::new(cfg.microphone);
@@ -483,7 +487,7 @@ impl Session {
                 .name("rp-session".into())
                 .spawn(move || {
                     qos::set_current(qos::Qos::UserInteractive);
-                    engine::run(cfg, video, audio, tuning, i, cmd_rx, link)
+                    engine::run(cfg, video, audio, tuning, i, cmd_rx, reach)
                 })
                 .map_err(|e| format!("spawn: {e}")),
         };
@@ -491,7 +495,7 @@ impl Session {
             inner.ended.store(true, Ordering::SeqCst);
             inner.events.push(SessionEvent::Ended { error: Some(SessionError::Other(e)) });
         }
-        Session { inner, remote }
+        Session { inner, can_restart }
     }
 
     /// How this device reaches the network (from NWPathMonitor etc.); only changes the
@@ -572,7 +576,7 @@ impl Session {
         if !PICTURE_HEIGHTS.contains(&picture.height) {
             return Err(SessionError::Other(format!("no {}p stream", picture.height)));
         }
-        if self.remote {
+        if !self.can_restart {
             return Err(SessionError::Other("a session over the internet cannot change its picture".into()));
         }
         if self.inner.over() {
@@ -657,11 +661,12 @@ mod picture_tests {
     }
 
     fn session(remote: bool) -> Session {
+        let can_restart = !remote;
         let (cmd_tx, _) = mpsc::channel();
         let (mic, _) = MicState::new(false);
         let audio = rp_audio::NullAudioSink::new();
         let inner = Arc::new(Inner::new(events::spawn(Arc::new(NoEvents), None), cmd_tx, mic, audio.control()));
-        Session { inner, remote }
+        Session { inner, can_restart }
     }
 
     const P720: Picture = Picture { height: 720, high_quality: false, hdr: false };
