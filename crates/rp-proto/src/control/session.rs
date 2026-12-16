@@ -8,7 +8,7 @@
 //!    (timeout [`RESPONSE_TIMEOUT`]), then close the connection.
 //! 3. On [`InitResult::VersionMismatch`] retry with the server's target (at most 3 requests total,
 //!    see [`MAX_INIT_REQUESTS`]). On success build the ctrl crypto with
-//!    [`RpCrypt::init_auth`]`(target, nonce, rp_key)` and continue in [`crate::ctrl`].
+//!    [`crate::rpcrypt::RpCrypt::init_auth`]`(target, nonce, rp_key)` and continue in [`crate::ctrl`].
 
 use crate::http;
 use crate::rpcrypt;

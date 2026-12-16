@@ -876,4 +876,5 @@ impl HevcRefs {
 }
 
 #[cfg(test)]
+#[path = "hevc/tests.rs"]
 mod tests;

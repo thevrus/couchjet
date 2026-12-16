@@ -290,7 +290,7 @@ mod tests {
 
     fn cases() -> Vec<Case> {
         let b64 = base64::engine::general_purpose::STANDARD;
-        include_str!("../testdata/fec_cases.txt")
+        include_str!("../../testdata/fec_cases.txt")
             .lines()
             .map(|l| {
                 let f: Vec<&str> = l.split(' ').collect();

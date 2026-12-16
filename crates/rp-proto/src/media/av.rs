@@ -314,7 +314,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn real_video() -> Vec<(Vec<u8>, Vec<u8>)> {
-        let txt = include_str!("../testdata/real_video.txt");
+        let txt = include_str!("../../testdata/real_video.txt");
         let b64 = base64::engine::general_purpose::STANDARD;
         txt.lines()
             .filter(|l| !l.starts_with('#') && !l.starts_with("handshake_key") && !l.starts_with("ecdh_secret"))

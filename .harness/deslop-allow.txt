@@ -12,8 +12,7 @@ field-leak rp_media::apple::VtMetalSink::synchronous
 # kept: take_outgoing is the sans-IO output drain
 field-leak rp_proto::ctrl::Ctrl::out
 shallow-module rp_proto::ctrl
-wide-directory crates/rp-proto/src/
 long-file crates/rp-media/src/apple/present.rs
-long-file crates/rp-proto/src/takion.rs
+long-file crates/rp-proto/src/media/takion.rs
 # kept: AudioControl::set_muted is the cross-thread mute switch the app drives
 field-leak rp_audio::Shared::muted
