@@ -20,15 +20,17 @@ pub const VIDEO_PROFILES_MAX: usize = 8;
 /// Launch-spec JSON buffer.
 const LAUNCH_SPEC_JSON_BUF_SIZE: usize = 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The stream codec, the one definition every crate shares (the console offers these three).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Codec {
     H264,
     H265,
+    /// HEVC Main 10 with BT.2020 primaries and the PQ transfer function (HDR10).
     H265Hdr,
 }
 
 impl Codec {
-    pub fn is_h265(self) -> bool {
+    pub fn is_hevc(self) -> bool {
         matches!(self, Codec::H265 | Codec::H265Hdr)
     }
     pub fn is_hdr(self) -> bool {
@@ -68,7 +70,7 @@ pub fn launch_spec_json(ls: &LaunchSpec, handshake_key: &[u8; 16]) -> String {
     let (e0, e1, e2) = if ls.target.is_ps5() {
         (
             ",\"adaptiveStreamMode\": \"resize\"",
-            if ls.codec.is_h265() { "\"videoCodec\":\"hevc\"," } else { "\"videoCodec\":\"avc\"," },
+            if ls.codec.is_hevc() { "\"videoCodec\":\"hevc\"," } else { "\"videoCodec\":\"avc\"," },
             if ls.codec.is_hdr() { "\"dynamicRange\":\"HDR\"," } else { "\"dynamicRange\":\"SDR\"," },
         )
     } else {
