@@ -15,10 +15,14 @@ pub fn load_all() -> Result<Consoles, Fail> {
 }
 
 /// `rp use <name>` switches the default. `rp use <name> <ip> <regist-file> [ps4]` saves the
-/// console, replacing one of the same name, and makes it the default.
-pub fn use_console(args: &[&str]) -> Result<(), Fail> {
+/// console, replacing one of the same name, and makes it the default. A new name must not be
+/// a word `reserved` holds.
+pub fn use_console(args: &[&str], reserved: impl Fn(&str) -> bool) -> Result<(), Fail> {
     if !matches!(args, [_] | [_, _, _] | [_, _, _, "ps4"]) {
         return Err(Fail::usage("usage: rp use <name> [<ip> <regist-file> [ps4]]"));
+    }
+    if let [name, _, ..] = args {
+        consoles::check_new_name(name, reserved).map_err(Fail::usage)?;
     }
     // The lock covers load, change and save, so two runs at once cannot drop each other's console.
     let name = consoles::modify(&consoles::config_dir()?, |all| match *args {
@@ -36,8 +40,8 @@ pub fn use_console(args: &[&str]) -> Result<(), Fail> {
     Ok(())
 }
 
+/// `name` has passed `consoles::check_new_name`.
 fn add<'a>(all: &mut Consoles, name: &'a str, ip: &str, regist: &str, ps4: bool) -> Result<&'a str, Fail> {
-    consoles::check_new_name(name).map_err(Fail::usage)?;
     let ip: IpAddr = ip.parse().map_err(|e| Fail::usage(format!("bad ip: {e}")))?;
     // The path is stored, never opened here. A relative path would break from another directory.
     let path = std::path::absolute(regist).map_err(|e| format!("bad regist path: {e}"))?;

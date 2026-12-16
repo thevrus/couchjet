@@ -41,16 +41,16 @@ pub fn check_name(name: &str) -> Result<(), String> {
     if bad { Err(format!("bad console name {name:?} (no spaces, not an address, not `default`)")) } else { Ok(()) }
 }
 
-/// For a console being saved now: also not a button, an output file name or a partial
-/// address, which `rp press`, `rp screenshot` and the address-first forms read as such before
-/// they read a console name. Names already in the file still load (`check_name`), and those
-/// commands refuse to guess when one collides.
-pub fn check_new_name(name: &str) -> Result<(), String> {
+/// For a console being saved now: also not a partial address, which the address-first forms
+/// read as such, and not a word `reserved` holds (what other commands read before a console
+/// name, a button or an output file). Names already in the file still load (`check_name`), and
+/// those commands refuse to guess when one collides.
+pub fn check_new_name(name: &str, reserved: impl Fn(&str) -> bool) -> Result<(), String> {
     check_name(name)?;
     if name.chars().all(|c| c.is_ascii_digit() || c == '.') {
         return Err(format!("bad console name {name:?} (digits and dots only reads as an address)"));
     }
-    if crate::press_cmd::is_button(name) || crate::screenshot_cmd::is_out_path(name) {
+    if reserved(name) {
         return Err(format!("bad console name {name:?} (it reads as a button or a .jpg/.jpeg file name)"));
     }
     Ok(())
@@ -245,11 +245,10 @@ mod tests {
     }
 
     #[test]
-    fn new_names_cannot_be_buttons_or_jpeg_paths() {
-        for bad in ["cross", "l2", "share", "ps", "a.jpg", "shot.JPEG"] {
-            assert!(check_new_name(bad).is_err(), "{bad}");
-        }
-        assert!(check_new_name("den").is_ok() && check_new_name("jpg").is_ok());
+    fn new_names_cannot_be_reserved_words() {
+        let reserved = |n: &str| n == "cross";
+        assert!(check_new_name("cross", reserved).is_err());
+        assert!(check_new_name("den", reserved).is_ok());
         // An existing file with such a name still loads.
         assert!(Consoles::parse("cross 10.0.0.7 /k/r\n").is_ok());
     }
@@ -429,9 +428,9 @@ mod tests {
     #[test]
     fn new_names_cannot_be_digits_and_dots() {
         for bad in ["10", "10.0", "1.2.3", "...", "0"] {
-            assert!(check_new_name(bad).is_err(), "{bad}");
+            assert!(check_new_name(bad, |_| false).is_err(), "{bad}");
         }
-        assert!(check_new_name("ps5").is_ok() && check_new_name("1a").is_ok());
+        assert!(check_new_name("ps5", |_| false).is_ok() && check_new_name("1a", |_| false).is_ok());
         assert!(Consoles::parse("10 10.0.0.7 /k/r\n").is_ok());
     }
 }

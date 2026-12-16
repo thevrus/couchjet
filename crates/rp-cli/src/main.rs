@@ -146,7 +146,7 @@ fn run(args: &[&str], json: bool) -> Result<(), Fail> {
         ["status"] => status_target(None, json),
         ["status", target] => status_target(Some(target), json),
         ["consoles"] => named_cmd::list(json),
-        ["use", rest @ ..] => named_cmd::use_console(rest),
+        ["use", rest @ ..] => named_cmd::use_console(rest, reserved_word),
         ["wake", ip, key] if ip.parse::<IpAddr>().is_ok() => s(wake(ip, key, Console::Ps5)),
         ["wake", ip, key, "ps4"] if ip.parse::<IpAddr>().is_ok() => s(wake(ip, key, Console::Ps4)),
         ["wake"] => wake_saved(None),
@@ -192,6 +192,12 @@ fn run(args: &[&str], json: bool) -> Result<(), Fail> {
         [cmd, ..] if KNOWN.contains(cmd) => Err(usage_hint(&format!("wrong arguments for rp {cmd}"))),
         [cmd, ..] => Err(usage_hint(&format!("unknown command {cmd}"))),
     }
+}
+
+/// A word `rp press` or `rp screenshot` reads as a button or an output file before it reads a
+/// console name, so a new saved console may not be called that.
+fn reserved_word(a: &str) -> bool {
+    press_cmd::is_button(a) || screenshot_cmd::is_out_path(a)
 }
 
 /// An address is probed as given. A name, or nothing for the default, is looked up first.
@@ -269,6 +275,15 @@ mod tests {
         assert_eq!(run(&["discover", "not-an-ip"], false).unwrap_err().code, 2);
         let wrong = run(&["wake", "a", "b", "c", "d"], false).unwrap_err();
         assert_eq!((wrong.code, wrong.msg.lines().next()), (2, Some("wrong arguments for rp wake")));
+    }
+
+    #[test]
+    fn new_console_names_cannot_be_buttons_or_jpeg_paths() {
+        for bad in ["cross", "l2", "share", "ps", "a.jpg", "shot.JPEG"] {
+            let e = run(&["use", bad, "10.0.0.7", "/k/r"], false).unwrap_err();
+            assert!(e.code == 2 && e.msg.contains("button"), "{bad}: {e:?}");
+        }
+        assert!(!reserved_word("den") && !reserved_word("jpg"));
     }
 
     #[test]
