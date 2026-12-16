@@ -88,11 +88,6 @@ impl Reach for Lan {
     }
 }
 
-/// The wake credential: the regist key's ASCII bytes up to the NUL, read as hex.
-fn wake_credential(regist_key: &[u8; 16]) -> Option<u64> {
-    let len = regist_key.iter().position(|&b| b == 0).unwrap_or(16);
-    u64::from_str_radix(std::str::from_utf8(&regist_key[..len]).ok()?, 16).ok()
-}
 
 /// Waits the whole `timeout` even after the console answers: the wake loop is paced by it.
 fn find(ip: IpAddr, timeout: Duration) -> Option<Host> {
@@ -133,7 +128,7 @@ fn wake_and_find(cx: &Ctx<'_>) -> Result<Host, Fail> {
         Some(h) => h,
         None if cx.tuning.no_wake || !rp_net::on_physical_lan(ip) => return Err(SessionError::Unreachable.into()),
         None => {
-            let cred = wake_credential(&cx.cfg.regist_key).ok_or(SessionError::Unreachable)?;
+            let cred = rp_proto::discovery::wake_credential(&cx.cfg.regist_key).ok_or(SessionError::Unreachable)?;
             log!(cx.v, "no answer; sending wake-ups for up to {} s", SILENT_WAIT.as_secs());
             cx.inner.events().push(SessionEvent::Waking);
             waking = true;
@@ -167,7 +162,7 @@ fn wake_and_find(cx: &Ctx<'_>) -> Result<Host, Fail> {
         if !waking {
             cx.inner.events().push(SessionEvent::Waking);
         }
-        let cred = wake_credential(&cx.cfg.regist_key).ok_or(SessionError::CannotWake)?;
+        let cred = rp_proto::discovery::wake_credential(&cx.cfg.regist_key).ok_or(SessionError::CannotWake)?;
         let deadline = Instant::now() + WAKE_TIMEOUT;
         let mut next_wake = Instant::now();
         loop {
