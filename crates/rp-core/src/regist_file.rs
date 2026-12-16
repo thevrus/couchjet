@@ -115,6 +115,18 @@ fn config_dir_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<Path
     }
 }
 
+/// Whether two console names are one name: case, accents and the curly apostrophe are
+/// ignored, so the console's "Ann’s PS5" is the "ann's ps5" someone typed. The apps match the
+/// home-network console to the account's by this rule.
+pub fn same_console_name(a: &str, b: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization as _;
+    use unicode_normalization::char::is_combining_mark;
+    let plain = |s: &str| -> String {
+        s.replace('\u{2019}', "'").nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
+    };
+    plain(a) == plain(b)
+}
+
 /// Why [`RegistFile::save_new_pairing`] did not save the pairing in place. Either way the keys
 /// went to a side file when that could be written (`aside`): keys a console handed out are
 /// never dropped.
@@ -155,8 +167,8 @@ impl RegistFile {
     }
 
     /// The `.regist` files in `dir` that are already a pairing for this console: the file
-    /// [`Self::save`] would write to, and any whose `mac` (any case) or `nickname` (ASCII case
-    /// ignored) matches. Files are read for those two lines only, keys or not. A missing
+    /// [`Self::save`] would write to, and any whose `mac` (any case) or `nickname`
+    /// ([`same_console_name`]) matches. Files are read for those two lines only, keys or not. A missing
     /// `dir` has none.
     pub fn existing(dir: &Path, mac: Option<&str>, nickname: Option<&str>) -> io::Result<Vec<PathBuf>> {
         let entries = match fs::read_dir(dir) {
@@ -164,16 +176,18 @@ impl RegistFile {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
-        let same = |a: Option<&str>, b: Option<&str>| matches!((a, b), (Some(a), Some(b)) if !a.is_empty() && a.eq_ignore_ascii_case(b));
+        let (mac, nickname) = (mac.filter(|s| !s.is_empty()), nickname.filter(|s| !s.is_empty()));
         let mut found = Vec::new();
         for entry in entries {
             let path = entry?.path();
             if !path.extension().is_some_and(|e| e == "regist") {
                 continue;
             }
-            let named_for_mac = mac.is_some_and(|m| !m.is_empty() && path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(m)));
+            let named_for_mac = mac.is_some_and(|m| path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(m)));
             let f = fs::read_to_string(&path).map(|t| Fields::parse(&t)).unwrap_or_default();
-            if named_for_mac || same(mac, f.mac.as_deref()) || same(nickname, f.nickname.as_deref()) {
+            let same_mac = matches!((mac, f.mac.as_deref()), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b));
+            let same_name = matches!((nickname, f.nickname.as_deref()), (Some(a), Some(b)) if same_console_name(a, b));
+            if named_for_mac || same_mac || same_name {
                 found.push(path);
             }
         }
@@ -201,7 +215,7 @@ impl RegistFile {
 
     /// The keys for a console found by discovery: the file in `dir` whose `mac` matches
     /// `host_id` (any case); else, only when either side has no MAC, the file whose `nickname`
-    /// is `name`. Files that don't parse are skipped; files are tried in name order.
+    /// is `name` ([`same_console_name`]). Files that don't parse are skipped; files are tried in name order.
     pub fn find(dir: &Path, host_id: Option<&str>, name: &str) -> Option<RegistFile> {
         let mut paths: Vec<PathBuf> = fs::read_dir(dir)
             .ok()?
@@ -217,7 +231,7 @@ impl RegistFile {
             return files.into_iter().nth(i);
         }
         // By name only where a MAC can't decide: two consoles may share a name.
-        files.into_iter().find(|f| (host_id.is_none() || f.mac.is_none()) && f.nickname.as_deref() == Some(name))
+        files.into_iter().find(|f| (host_id.is_none() || f.mac.is_none()) && f.nickname.as_deref().is_some_and(|n| same_console_name(n, name)))
     }
 
     /// One `key value` per line, keys as lowercase hex.
@@ -394,6 +408,13 @@ mod tests {
         assert_eq!(config_dir_from(o("/x"), o("/h")), Some(PathBuf::from("/x/rp")));
         assert_eq!(config_dir_from(o(""), o("/h")), Some(PathBuf::from("/h/.config/rp")));
         assert_eq!(config_dir_from(None, None), None);
+    }
+
+    #[test]
+    fn names_match_without_case_accents_or_the_curly_apostrophe() {
+        assert!(same_console_name("Ann\u{2019}s PS5", "ann's ps5"));
+        assert!(same_console_name("Salle de séjour", "SALLE DE SEJOUR"));
+        assert!(!same_console_name("Den", "Den 2"));
     }
 
     #[test]
