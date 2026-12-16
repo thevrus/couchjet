@@ -64,15 +64,14 @@ use super::hud::Hud;
 use super::still::Locked;
 use super::{Counters, Frame, FrameTimes, Shared, interactive_qos, lock, present};
 use crate::counters::{Count, Level};
+use crate::overrides::{FrameGen as Wanted, Overrides};
 use crate::dedup::{Detector, Seen};
 use crate::pace::{self, Arrival, DueFrame, DueVerdict, Gone, Pacer, Progress, Turn};
 
-const ENV: &str = "RP_MEDIA_FRAMEGEN";
-
-/// Set to 1 for a line on stderr for every generated frame that was not made because of a cut
-/// or a still picture, with what the detector measured, so its calls can be checked against
-/// what was on screen.
-const TRACE_ENV: &str = "RP_MEDIA_FRAMEGEN_TRACE";
+// `RP_MEDIA_FRAMEGEN` overrides the layer's ask (`crate::overrides`). `RP_MEDIA_FRAMEGEN_TRACE=1`
+// gives a line on stderr for every generated frame that was not made because of a cut or a
+// still picture, with what the detector measured, so its calls can be checked against what was
+// on screen.
 
 /// The display's refresh rate when the layer's owner has not said (`Flight::refresh_hz`).
 /// The app says on every display it asks for generated frames on, 60 Hz and up.
@@ -126,7 +125,7 @@ pub(super) struct FrameGen {
     active: AtomicBool,
     /// The first thread's verdict that the game renders 30 pictures a second ([`Pacer::generating`]).
     generating: AtomicBool,
-    /// [`ENV`] is `always`: generate whatever the game's rate.
+    /// `RP_MEDIA_FRAMEGEN=always`: generate whatever the game's rate.
     always: bool,
     /// Counts the times generated frames were switched off. A frame taken before a switch-off
     /// is older than what the decode thread has shown since, and is not queued.
@@ -135,8 +134,8 @@ pub(super) struct FrameGen {
     dead: AtomicBool,
     /// The two threads, for [`FrameGen::stop`] to wait for.
     threads: Mutex<Vec<JoinHandle<()>>>,
-    /// [`ENV`] forces generated frames on, whatever the layer says.
-    forced: bool,
+    /// `RP_MEDIA_FRAMEGEN` forces generated frames on or off, whatever the layer says.
+    forced: Option<bool>,
 }
 
 impl FrameGen {
@@ -144,6 +143,7 @@ impl FrameGen {
     pub(super) fn new() -> Option<Arc<Self>> {
         // SAFETY: a class property that takes no arguments.
         let supported = unsafe { VTLowLatencyFrameInterpolationConfiguration::isSupported() };
+        let framegen = Overrides::read().framegen;
         supported.then(|| {
             Arc::new(Self {
                 newest: Mutex::new(None),
@@ -155,11 +155,11 @@ impl FrameGen {
                 handed_back: AtomicU32::new(0),
                 active: AtomicBool::new(false),
                 generating: AtomicBool::new(false),
-                always: std::env::var(ENV).as_deref() == Ok("always"),
+                always: framegen == Some(Wanted::Always),
                 epoch: AtomicU64::new(0),
                 dead: AtomicBool::new(false),
                 threads: Mutex::new(Vec::new()),
-                forced: matches!(std::env::var(ENV).as_deref(), Ok("1" | "always")),
+                forced: framegen.map(|f| f != Wanted::Off),
             })
         })
     }
@@ -187,7 +187,7 @@ impl FrameGen {
     /// how many decoded frames not shown yet were replaced by a newer one on the way in;
     /// frames forgotten on handing presenting back go to `dropped_handover` instead.
     pub(super) fn route(&self, shared: &Shared, flight: &present::Flight, frame: Frame) -> u64 {
-        let asked = !self.dead.load(Relaxed) && (self.forced || flight.framegen_asked());
+        let asked = !self.dead.load(Relaxed) && self.forced.unwrap_or_else(|| flight.framegen_asked());
         if asked && (self.always || self.generating.load(Relaxed)) {
             self.active.store(true, Relaxed);
             let replaced = self.push(frame, false);
@@ -406,7 +406,7 @@ impl FrameGen {
         let mut before: Option<CFRetained<CVImageBuffer>> = None;
         let mut detector = Detector::default();
         let mut pacer = Pacer::new(self.always);
-        let trace = std::env::var(TRACE_ENV).as_deref() == Ok("1");
+        let trace = Overrides::read().framegen_trace;
         // When the first frame arrived, for the trace's times.
         let mut started_us = None;
         let mut report = Progress::default();

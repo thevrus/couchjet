@@ -46,8 +46,6 @@ use objc2_metal::{
     MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 
-/// `RP_MEDIA_FRAMEGEN_HUD=0` leaves generated frames as the interpolator made them.
-const ENV: &str = "RP_MEDIA_FRAMEGEN_HUD";
 
 const SHADER: &str = r#"
 #include <metal_stdlib>
@@ -147,10 +145,10 @@ pub(super) struct Hud {
 }
 
 impl Hud {
-    /// `None` when switched off by [`ENV`] or when Metal refuses any part of it. With `done`,
+    /// `None` when switched off (`RP_MEDIA_FRAMEGEN_HUD=0`, [`crate::overrides`]) or when Metal refuses any part of it. With `done`,
     /// the presenter's event, a pass signals it instead of being waited for.
     pub(super) fn new(done: Option<Done>) -> Option<Self> {
-        if std::env::var(ENV).as_deref() == Ok("0") {
+        if crate::overrides::Overrides::read().framegen_hud_off {
             return None;
         }
         let device = MTLCreateSystemDefaultDevice()?;

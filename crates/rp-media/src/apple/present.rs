@@ -43,18 +43,15 @@ use super::{Frame, FrameTimes, Shared, interactive_qos, lock};
 use crate::skip::Skip;
 use crate::color::YuvToRgb;
 use crate::counters::{Count, Peak, Timing};
+use crate::overrides::{Overrides, Present};
 use crate::{ColorSpace, Error, PixelFormat, Result, VideoFormat};
 
-/// Diagnostic override for the swap-queue depth (`2` or `3`, see [`DrawableLedger::depth`]),
-/// read once per sink.
-const MAX_DRAWABLES_ENV: &str = "RP_MEDIA_MAX_DRAWABLES";
-
-/// Present mode override, read once per sink; unset, or any other value, means
-/// [`default_present`]. `direct`: the decode callback draws, and a frame that finds every
-/// drawable claimed is held until a drawable is shown or a newer frame replaces it (see
-/// `policy`). `link`: a `CAMetalDisplayLink`
-/// (macOS 14 / iOS 17) hands out the drawables.
-const PRESENT_ENV: &str = "RP_MEDIA_PRESENT";
+// Diagnostic overrides, read once per sink ([`crate::overrides`]): the swap-queue depth
+// (`RP_MEDIA_MAX_DRAWABLES`, `2` or `3`, see [`DrawableLedger::depth`]), and the present mode
+// (`RP_MEDIA_PRESENT`; unset, or any other value, means [`default_present`]). `direct`: the
+// decode callback draws, and a frame that finds every drawable claimed is held until a drawable
+// is shown or a newer frame replaces it (see `policy`). `link`: a `CAMetalDisplayLink`
+// (macOS 14 / iOS 17) hands out the drawables.
 
 /// `link` on iOS and iPadOS: measured on an iPad mini (A20 Pro, 1080p60 upscaled by
 /// MetalFX), `direct` dropped 12.5% of frames for want of a drawable, in bursts and with the
@@ -70,21 +67,15 @@ fn default_present(layer: &CAMetalLayer) -> &'static str {
     }
 }
 
-/// Diagnostic: `0` / `1` forces the layer's `displaySyncEnabled` (macOS).
-#[cfg(target_os = "macos")]
-const DISPLAY_SYNC_ENV: &str = "RP_MEDIA_DISPLAY_SYNC";
-
 /// Frames of latency the display link aims for between its callback and the screen
 /// (`CAMetalDisplayLink.preferredFrameLatency`). Diagnostic override: `RP_MEDIA_LINK_LATENCY`.
 const LINK_FRAME_LATENCY: f32 = 1.0;
-const LINK_LATENCY_ENV: &str = "RP_MEDIA_LINK_LATENCY";
 
 /// Callback rate asked of the display link as (minimum, maximum, preferred) Hz. The minimum
 /// keeps an adaptive-refresh display from settling below a 60 fps stream; preferring the
 /// display's top rate halves the wait for the next callback on a 120 Hz panel. The system clamps
 /// to what the display can do. Diagnostic override: `RP_MEDIA_LINK_FPS=min:max:preferred`.
 const LINK_FPS: (f32, f32, f32) = (60.0, 120.0, 120.0);
-const LINK_FPS_ENV: &str = "RP_MEDIA_LINK_FPS";
 
 /// How often the present thread looks up from its run loop to see whether the sink is gone.
 const LINK_POLL: Duration = Duration::from_millis(50);
@@ -115,20 +106,18 @@ const SHARPEN: f32 = 0.75;
 /// picture by eye yet. The value is the largest luma difference, as a fraction of the sample
 /// range, that is taken for a band and not for detail: one and a half 8-bit steps.
 const DEBAND: f32 = 1.5 / 255.0;
-const DEBAND_ENV: &str = "RP_MEDIA_DEBAND";
 
-/// Catmull-Rom instead of bilinear for the half-size colour planes: crisper edges on saturated
-/// text and icons. On when the layer's owner sets the boolean `rpChroma` on the layer, or when
-/// `RP_MEDIA_CHROMA=cubic` forces it (read once per sink). Off by default: see `shader_cost`
-/// in the tests for what its taps cost.
-const CHROMA_ENV: &str = "RP_MEDIA_CHROMA";
+// Catmull-Rom instead of bilinear for the half-size colour planes: crisper edges on saturated
+// text and icons. On when the layer's owner sets the boolean `rpChroma` on the layer, or when
+// `RP_MEDIA_CHROMA=cubic` forces it (read once per sink). Off by default: see `shader_cost`
+// in the tests for what its taps cost.
 
-/// MetalFX's spatial scaler enlarges an SDR picture instead of the bilinear sampler when the
-/// layer's owner sets the boolean `rpUpscale` on the layer (read per frame, like `rpSharpen`),
-/// or when `RP_MEDIA_UPSCALE=metalfx` forces it (read once per sink). Probed on an M5 at about
-/// 1 ms of GPU time for 1080p to 4K (tools/metalfx-probe, 2026-11-27). HDR keeps the plain
-/// path: the scaler's `hdr` mode is undocumented for PQ-encoded values.
-const UPSCALE_ENV: &str = "RP_MEDIA_UPSCALE";
+// MetalFX's spatial scaler enlarges an SDR picture instead of the bilinear sampler when the
+// layer's owner sets the boolean `rpUpscale` on the layer (read per frame, like `rpSharpen`),
+// or when `RP_MEDIA_UPSCALE=metalfx` forces it (read once per sink). Probed on an M5 at about
+// 1 ms of GPU time for 1080p to 4K (tools/metalfx-probe, 2026-11-27). HDR keeps the plain
+// path: the scaler's `hdr` mode is undocumented for PQ-encoded values. `RP_MEDIA_UPSCALE=off`
+// keeps it off whatever the layer says.
 
 /// One full-screen triangle; the fragment stage samples the Y and CbCr planes and applies the
 /// matrix in [`YuvToRgb`]. The output stays gamma- or PQ-encoded: the layer's colour space tells
@@ -302,17 +291,17 @@ pub(super) struct Presenter {
     /// Texture formats of the Y and CbCr planes.
     planes: (MTLPixelFormat, MTLPixelFormat),
     uniforms: YuvToRgb,
-    /// [`DEBAND_ENV`] forces debanding on, whatever the layer says.
+    /// [`Overrides::deband`] forces debanding on, whatever the layer says.
     deband_forced: bool,
-    /// [`CHROMA_ENV`] forces the Catmull-Rom chroma filter on, whatever the layer says.
+    /// [`Overrides::chroma_cubic`] forces the Catmull-Rom chroma filter on, whatever the layer says.
     chroma_forced: bool,
     governor: Governor,
     /// Frames drawn through `rp_fragment`, for its noise.
     tick: Cell<u32>,
     /// The GPU supports MetalFX's spatial scaler.
     upscale: bool,
-    /// [`UPSCALE_ENV`] forces the scaler on, whatever the layer says.
-    upscale_forced: bool,
+    /// [`Overrides::upscale`]: forces the scaler on or off, whatever the layer says.
+    upscale_forced: Option<bool>,
     /// Draws the scaler's output into the drawable; built by `configure` when `upscale` is set.
     copy_pipeline: Option<Retained<ProtocolObject<dyn MTLRenderPipelineState>>>,
     /// The scaler for the sizes last drawn, or `None` under its key when MetalFX refused them.
@@ -574,19 +563,22 @@ impl Presenter {
         });
 
         // CAMetalDisplayLink.h: macOS 14 / iOS 17. Looked up by name so older systems still load.
-        let env = std::env::var(PRESENT_ENV).ok();
-        let forced = env.as_deref().filter(|mode| matches!(*mode, "link" | "direct"));
-        if let (Some(value), None) = (env.as_deref(), forced) {
-            eprintln!("rp-media: {PRESENT_ENV}={value} is not a present mode, using the default");
+        let o = Overrides::read();
+        if let Some(value) = &o.bad_present {
+            eprintln!("rp-media: RP_MEDIA_PRESENT={value} is not a present mode, using the default");
         }
-        let mode = forced.unwrap_or_else(|| default_present(&layer));
+        let mode = match o.present {
+            Some(Present::Link) => "link",
+            Some(Present::Direct) => "direct",
+            None => default_present(&layer),
+        };
         let display_link = mode == "link" && AnyClass::get(c"CAMetalDisplayLink").is_some();
 
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         layer.setDevice(Some(&device));
         let max_drawables =
-            DrawableLedger::depth(env_parse::<usize>(MAX_DRAWABLES_ENV), display_link);
+            DrawableLedger::depth(o.max_drawables, display_link);
         layer.setMaximumDrawableCount(max_drawables);
         layer.setFramebufferOnly(true);
         layer.setPresentsWithTransaction(false);
@@ -597,7 +589,7 @@ impl Presenter {
         // always syncs.
         #[cfg(target_os = "macos")]
         layer.setDisplaySyncEnabled(
-            env_parse::<u8>(DISPLAY_SYNC_ENV).map_or(display_link, |v| v != 0),
+            o.display_sync.unwrap_or(display_link),
         );
         CATransaction::commit();
         CATransaction::flush();
@@ -624,12 +616,12 @@ impl Presenter {
             pipeline: None,
             planes: (MTLPixelFormat::R8Unorm, MTLPixelFormat::RG8Unorm),
             uniforms: YuvToRgb::new(8, ColorSpace::Sdr709, false),
-            deband_forced: std::env::var(DEBAND_ENV).as_deref() == Ok("1"),
-            chroma_forced: std::env::var(CHROMA_ENV).as_deref() == Ok("cubic"),
+            deband_forced: o.deband,
+            chroma_forced: o.chroma_cubic,
             governor: Governor::new(),
             tick: Cell::new(0),
             upscale,
-            upscale_forced: std::env::var(UPSCALE_ENV).as_deref() == Ok("metalfx"),
+            upscale_forced: o.upscale,
             copy_pipeline: None,
             upscaler: None,
             display_link,
@@ -784,7 +776,7 @@ impl Presenter {
         let wanted = self.upscale
             && !hdr
             && enlarged
-            && (self.upscale_forced || layer_flag(&self.layer, ns_string!("rpUpscale")));
+            && self.upscale_forced.unwrap_or_else(|| layer_flag(&self.layer, ns_string!("rpUpscale")));
         let scaled = if wanted {
             let shown = (
                 viewport.width.round() as usize,
@@ -1600,8 +1592,9 @@ pub(super) fn run_display_link(shared: &Arc<Shared>) {
         let link = CAMetalDisplayLink::initWithMetalLayer(CAMetalDisplayLink::alloc(), &layer);
         // The link holds its delegate weakly; `delegate` lives until this function returns.
         link.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        link.setPreferredFrameLatency(env_parse(LINK_LATENCY_ENV).unwrap_or(LINK_FRAME_LATENCY));
-        let (min, max, preferred) = link_fps();
+        let o = Overrides::read();
+        link.setPreferredFrameLatency(o.link_latency.unwrap_or(LINK_FRAME_LATENCY));
+        let (min, max, preferred) = o.link_fps.unwrap_or(LINK_FPS);
         link.setPreferredFrameRateRange(CAFrameRateRange::new(min, max, preferred));
 
         let run_loop = NSRunLoop::currentRunLoop();
@@ -1626,22 +1619,6 @@ pub(super) fn run_display_link(shared: &Arc<Shared>) {
         }
         link.invalidate();
     });
-}
-
-/// The frame rate range for the display link; a malformed override falls back to [`LINK_FPS`]
-/// (CAFrameRateRange raises on a range that is not `0 < min <= preferred <= max`).
-fn link_fps() -> (f32, f32, f32) {
-    let parsed = std::env::var(LINK_FPS_ENV).ok().and_then(|v| {
-        let mut parts = v.split(':').map(|p| p.trim().parse::<f32>().ok());
-        Some((parts.next()??, parts.next()??, parts.next()??))
-    });
-    parsed
-        .filter(|&(min, max, preferred)| min > 0.0 && min <= preferred && preferred <= max)
-        .unwrap_or(LINK_FPS)
-}
-
-fn env_parse<T: std::str::FromStr>(name: &str) -> Option<T> {
-    std::env::var(name).ok()?.trim().parse().ok()
 }
 
 #[cfg(test)]

@@ -138,7 +138,7 @@ The A/B has to use **one clock for both paths**. The EGL display-present time an
   - `upscaler_available() -> bool`, read from the cached probe.
   - Both are exposed through rp-ffi.
 - `set_output_size(w, h)` exists only if `ANativeWindow_getWidth` falls short (see Pipeline).
-- `RP_MEDIA_UPSCALE` gains the values `sgsr` and `off` on Android. It is the same variable Apple reads with `metalfx` (`apple/present.rs:130`).
+- `RP_MEDIA_UPSCALE` takes `metalfx` or `sgsr` (on) and `off` on every platform, parsed once in `rp-media/src/overrides.rs`.
 - Stats:
   - `upscale: off | sgsr | bilinear-fallback`
   - `upscale_gpu_p95_us`

@@ -116,9 +116,6 @@ const REFCON_TIME_SHIFT: u32 = 24;
 const REFCON_TIME_MASK: u64 = (1 << 40) - 1;
 const IDR_GENERATION_MASK: u64 = (1 << 23) - 1;
 
-/// Diagnostic: when set, `configure` leaves decoder creation to the first `submit` (the old
-/// behaviour), for measuring what eager creation buys.
-const LAZY_SESSION_ENV: &str = "RP_MEDIA_LAZY_SESSION";
 
 /// Whether this machine has a hardware decoder for the codec at all (not for a specific profile;
 /// `configure` plus the first IDR give the final answer).
@@ -520,7 +517,9 @@ impl VideoSink for VtMetalSink {
                 // Build the decoder now, while the caller still waits for the first IDR, so
                 // the first `submit` does not pay for it. A failure is not reported here:
                 // the first `submit` tries again and returns the error.
-                if std::env::var_os(LAZY_SESSION_ENV).is_none() {
+                // Diagnostic `RP_MEDIA_LAZY_SESSION`: leave it to the first `submit` (the old
+                // behaviour), for measuring what eager creation buys.
+                if !crate::overrides::Overrides::read().lazy_session {
                     let _ = self.ensure_session();
                 }
                 Ok(format)

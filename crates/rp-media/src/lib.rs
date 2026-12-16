@@ -35,6 +35,7 @@ mod latency;
 mod motion;
 #[cfg(any(target_vendor = "apple", target_os = "android", test))]
 mod pace;
+pub mod overrides;
 pub mod skip;
 mod sps;
 #[cfg(any(target_os = "android", test))]
