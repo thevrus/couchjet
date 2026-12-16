@@ -1,4 +1,3 @@
-import CryptoKit
 import SwiftUI
 
 enum ConsoleModel: String, Sendable {
@@ -117,16 +116,14 @@ struct Console: Identifiable, Hashable, Sendable {
     var internetID: String? { internet?.id }
 
     /// Consoles added by address carry this id until discovery tells their own.
-    static func manualID(address: String) -> String { "manual-\(address)" }
+    static func manualID(address: String) -> String { manualConsoleId(address: address) }
     var isManual: Bool { id.hasPrefix("manual-") }
 
     /// A console known only from the account carries this id: it has never answered on a
     /// network this device was on. The id is kept (the last selection, the consoles taken off
     /// the list) and may be shown to Shortcuts, so it is a digest of the account's id for the
     /// console, not that id itself.
-    static func internetOnlyID(_ internetID: String) -> String {
-        "psn-" + SHA256.hash(data: Data(internetID.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-    }
+    static func internetOnlyID(_ internetID: String) -> String { internetOnlyId(internetId: internetID) }
     var isInternetOnly: Bool { id.hasPrefix("psn-") }
 
     /// It didn't answer on this network and the account can reach it: Play goes through
@@ -265,6 +262,8 @@ struct InternetConsole: Hashable, Sendable {
     var name: String
     /// Remote Play is turned on in the console's settings.
     var remotePlay: Bool
+    /// The console is a PS5 (not a PS4): HDR asks and the failure wording follow it.
+    var isPs5 = true
 }
 
 extension EngineStats {

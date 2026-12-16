@@ -27,33 +27,31 @@ enum LastCrash {
         MXMetricManager.shared.add(subscriber)
     }
 
-    /// The report's crash section, or `nil` with no recent crash on record.
+    /// The report's crash section, or `nil` with no recent crash on record. The engine panic
+    /// is read back through rp-ffi (`lastPanic`); the file's age decides "recent" either way.
     static func section(now: Date = .now) -> String? {
-        let recent = { (url: URL) -> String? in
+        func recent(_ url: URL) -> Bool {
             let changed = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            guard let changed, now.timeIntervalSince(changed) < keepDays * 86_400 else { return nil }
-            return try? String(contentsOf: url, encoding: .utf8)
+            return changed.map { now.timeIntervalSince($0) < keepDays * 86_400 } ?? false
         }
-        return text(panic: recent(panicFile), system: recent(systemFile))
+        let system = recent(systemFile) ? (try? String(contentsOf: systemFile, encoding: .utf8)) : nil
+        return text(panic: recent(panicFile) ? lastPanic() : nil, system: system)
     }
 
-    static func text(panic: String?, system: String?) -> String? {
+    static func text(panic: PanicRecord?, system: String?) -> String? {
         var parts: [String] = []
-        if let panic, !panic.isEmpty { parts.append(panicText(panic)) }
+        if let panic { parts.append(panicText(panic)) }
         if let system, !system.isEmpty { parts.append(system.trimmingCharacters(in: .newlines)) }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 
-    /// The engine's `key=value` panic file as two lines.
-    static func panicText(_ file: String) -> String {
-        var fields: [String: String] = [:]
-        for line in file.split(separator: "\n") {
-            guard let eq = line.firstIndex(of: "=") else { continue }
-            fields[String(line[..<eq])] = String(line[line.index(after: eq)...])
-        }
-        let when = fields["at"].flatMap(TimeInterval.init).map { Date(timeIntervalSince1970: $0).ISO8601Format() } ?? "unknown time"
-        return "Engine panicked, \(when), thread \(fields["thread"] ?? "unknown") at \(fields["location"] ?? "unknown")\n"
-            + "  \(fields["message"] ?? "(no message)")"
+    /// The engine's last panic as two lines. `at` 0 means the file carried no time.
+    static func panicText(_ panic: PanicRecord) -> String {
+        let when = panic.at > 0 ? Date(timeIntervalSince1970: Double(panic.at)).ISO8601Format() : "unknown time"
+        let thread = panic.thread.isEmpty ? "unknown" : panic.thread
+        let location = panic.location.isEmpty ? "unknown" : panic.location
+        let message = panic.message.isEmpty ? "(no message)" : panic.message
+        return "Engine panicked, \(when), thread \(thread) at \(location)\n  \(message)"
     }
 
     /// The system's crash report in a few lines: what stopped the app, and where.

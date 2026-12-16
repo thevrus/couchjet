@@ -320,16 +320,16 @@ enum InputRoute {
             try? await Task.sleep(for: .milliseconds(120))
             deliver(state(0))
             try? await Task.sleep(for: .seconds(3))
-            for (bit, name) in [(UInt32(1 << 5), "right"), (1 << 5, "right"), (1 << 5, "right"),
-                                (1 << 4, "left"), (1 << 4, "left"), (1 << 4, "left")] {
+            for (bit, name) in [(Controllers.rightBit, "right"), (Controllers.rightBit, "right"), (Controllers.rightBit, "right"),
+                                (Controllers.leftBit, "left"), (Controllers.leftBit, "left"), (Controllers.leftBit, "left")] {
                 await press(bit, name)
                 try? await Task.sleep(for: .milliseconds(880))
             }
             // Second burst for the hide/show check (84): right then left at 25 s and 26 s.
             try? await Task.sleep(until: start + .seconds(25), clock: .continuous)
-            await press(1 << 5, "right")
+            await press(Controllers.rightBit, "right")
             try? await Task.sleep(until: start + .seconds(26), clock: .continuous)
-            await press(1 << 4, "left")
+            await press(Controllers.leftBit, "left")
             streamLog.info("smoke done")
         }
     }

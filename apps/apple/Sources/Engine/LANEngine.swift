@@ -99,7 +99,7 @@ struct LANEngine: RemotePlayEngine {
         guard Pairing.accountID != nil else { throw EngineError.signInNeeded }
         do {
             return try await Task.detached { try psnConsoles() }.value
-                .map { InternetConsole(id: $0.id, name: $0.name, remotePlay: $0.remotePlay) }
+                .map { InternetConsole(id: $0.id, name: $0.name, remotePlay: $0.remotePlay, isPs5: $0.isPs5) }
         } catch PsnError.SignInNeeded {
             throw EngineError.signInNeeded
         } catch {

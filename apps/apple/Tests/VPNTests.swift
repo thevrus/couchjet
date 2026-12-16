@@ -4,9 +4,10 @@ import Testing
 
 struct VPNTests {
     @Test func tunnelInterfaceMeansVPN() {
-        #expect(VPN.tunnelUp(types: [.wifi, .other]))
-        #expect(!VPN.tunnelUp(types: [.wifi, .wiredEthernet, .cellular, .loopback]))
-        #expect(!VPN.tunnelUp(types: []))
+        #expect(VPN.tunnelUp(names: ["en0", "utun4"]))
+        #expect(VPN.tunnelUp(names: ["tailscale0"]))
+        #expect(!VPN.tunnelUp(names: ["en0", "en7", "lo0", "awdl0"]))
+        #expect(!VPN.tunnelUp(names: []))
     }
 
     @Test func silentUnlessSomethingFailed() {

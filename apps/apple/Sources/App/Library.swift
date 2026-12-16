@@ -158,10 +158,7 @@ final class Library {
 
     /// Console names compare without case, accents or the curly apostrophe: the PlayStation's
     /// "Ann’s PS5" and a typed "Ann's PS5" are one name.
-    static func sameName(_ a: String, _ b: String) -> Bool {
-        func straight(_ s: String) -> String { s.replacingOccurrences(of: "\u{2019}", with: "'") }
-        return straight(a).compare(straight(b), options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
-    }
+    static func sameName(_ a: String, _ b: String) -> Bool { sameConsoleName(a: a, b: b) }
 
     /// The list with the account folded in. A console has one name on its own network and on
     /// the account, and nothing else ties the two together, so a console here takes the
@@ -210,7 +207,7 @@ final class Library {
         }
         for console in alone where !out.contains(where: { $0.id == Console.internetOnlyID(console.id) }) {
             out.append(Console(
-                id: Console.internetOnlyID(console.id), name: console.name, model: .ps5, address: "",
+                id: Console.internetOnlyID(console.id), name: console.name, model: console.isPs5 ? .ps5 : .ps4, address: "",
                 firmware: "", state: .unreachable, runningApp: nil, isPaired: false, link: nil,
                 internet: console))
         }

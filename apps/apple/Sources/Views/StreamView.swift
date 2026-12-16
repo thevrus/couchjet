@@ -894,15 +894,16 @@ struct StreamView: View {
 
     /// Ask for what the picture will actually fill, capped by the console and the Picture setting.
     private func options(for console: Console) -> StreamOptions {
-        // 1080p is the most a console streams. A PS5 Pro refuses 1440p (live run 2026-11-26:
-        // "AvCap failed to initialize video"), and asking for it costs a failed attempt first.
-        let maxRows = 1080
-        // Smallest size that covers the picture: downscaling looks better than upscaling.
-        let fit = [540, 720, 1080].first { $0 >= targetPixelHeight } ?? maxRows
+        // The size ladder, the 1080 cap (a PS5 Pro refuses 1440p; asking costs a failed attempt
+        // first) and the HDR gate are the engine's (`pictureFor`); Automatic fits the view
+        // height, the other qualities name their rows.
+        let wanted = quality.resolution(max: 1080) ?? targetPixelHeight
+        let picture = pictureFor(
+            targetRows: UInt32(wanted), fps: UInt32(frameRate), wantHdr: hdr,
+            screenHdr: screenShowsHDR, isPs5: console.model == .ps5, sharpest: quality.highQuality)
         return StreamOptions(
-            resolution: quality.resolution(max: maxRows) ?? fit, fps: frameRate,
-            hdr: hdr && console.model == .ps5 && screenShowsHDR, microphone: microphone,
-            highQuality: quality.highQuality,
+            resolution: Int(picture.height), fps: Int(picture.fps), hdr: picture.codec == .h265Hdr,
+            microphone: microphone, highQuality: picture.highQuality,
             bitrateKbps: StreamBitrate.kbps(manual: bitrateManual, mbps: bitrateMbps),
             videoLayer: video.address,
             soundMuted: soundMuted, soundVolume: Float(soundVolume), overInternet: overInternet)

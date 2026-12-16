@@ -4,12 +4,14 @@ import os
 /// Glue between the setup sheets and `rp-ffi`'s pairing calls. All logic (sign-in exchange,
 /// registration, saving keys) lives in Rust; this only picks threads, paths and wording.
 enum Pairing {
-    /// Where pairing keys live; `RegistKeys.load` reads the same place.
+    /// Where pairing keys live; `RegistKeys.load` reads the same place. On macOS that is
+    /// rp-core's config directory (the place `rp` keeps them); on iPadOS the container's top
+    /// level is read-only, so Application Support instead.
     static var keysDirectory: URL {
         #if os(macOS)
-        FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config/rp")
+        if let path = configDir() { return URL(fileURLWithPath: path, isDirectory: true) }
+        return FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config/rp")
         #else
-        // The container's top level is read-only on iPadOS; Application Support is writable.
         URL.applicationSupportDirectory.appending(path: "rp")
         #endif
     }
@@ -31,17 +33,37 @@ enum Pairing {
 
     /// The defaults key for `accountID`, for views that watch it.
     static let accountIDKey = "psnAccountID"
-    /// The PSN account ID registration needs. Not a secret, but personal: kept on this Mac only.
-    static var accountID: String? {
-        get { UserDefaults.standard.string(forKey: accountIDKey) }
-        set { UserDefaults.standard.set(newValue, forKey: accountIDKey) }
-    }
-
     /// The defaults key for `onlineID`.
     static let onlineIDKey = "psnOnlineID"
+    /// The app has forgotten the sign-in here (without touching the shared Keychain, so `rp`
+    /// keeps its sign-in): the store's account stops counting in this app until the next sign-in.
+    private static let forgottenKey = "psnForgottenInApp"
+    private static var forgotten: Bool {
+        get { UserDefaults.standard.bool(forKey: forgottenKey) }
+        set { UserDefaults.standard.set(newValue, forKey: forgottenKey) }
+    }
+
+    /// The PSN account ID registration needs. Not a secret, but personal: kept on this Mac only.
+    /// The sign-in itself is the token store's (`psnAccount()`); the defaults copy a sign-in
+    /// made here leaves behind is only what views watch, and a sign-in `rp` made shows through
+    /// the fallback until this app forgets it.
+    static var accountID: String? {
+        get {
+            if forgotten { return nil }
+            return UserDefaults.standard.string(forKey: accountIDKey) ?? psnAccount()?.accountId
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: accountIDKey)
+            if newValue != nil { forgotten = false }
+        }
+    }
+
     /// The PSN name of the account signed in, to show. Missing for a sign-in from before it was kept.
     static var onlineID: String? {
-        get { UserDefaults.standard.string(forKey: onlineIDKey) }
+        get {
+            if forgotten { return nil }
+            return UserDefaults.standard.string(forKey: onlineIDKey) ?? psnAccount()?.onlineId
+        }
         set { UserDefaults.standard.set(newValue, forKey: onlineIDKey) }
     }
 
@@ -49,13 +71,14 @@ enum Pairing {
     /// The library listens: the account decides which consoles play over the internet.
     static let accountChanged = Notification.Name("Couchjet.Pairing.accountChanged")
 
-    /// Forgets the account. Consoles already set up keep their keys and keep working. The
-    /// sign-in kept in the Keychain is left alone (`rp` shares it); the app stops using it,
-    /// and the next sign-in here replaces it.
+    /// Forgets the account in this app. Consoles already set up keep their keys and keep
+    /// working. The sign-in kept in the Keychain is left alone (`rp` shares it); the app stops
+    /// using it, and the next sign-in here replaces it.
     @MainActor
     static func signOut() {
-        accountID = nil
-        onlineID = nil
+        forgotten = true
+        UserDefaults.standard.removeObject(forKey: accountIDKey)
+        UserDefaults.standard.removeObject(forKey: onlineIDKey)
         NotificationCenter.default.post(name: accountChanged, object: false)
     }
 

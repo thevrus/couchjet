@@ -425,22 +425,22 @@ final class Controllers {
 
     // MARK: PS button
 
-    nonisolated static let crossBit: UInt32 = 1 << 0
-    nonisolated static let circleBit: UInt32 = 1 << 1
-    nonisolated static let squareBit: UInt32 = 1 << 2
-    nonisolated static let triangleBit: UInt32 = 1 << 3
-    nonisolated static let leftBit: UInt32 = 1 << 4
-    nonisolated static let rightBit: UInt32 = 1 << 5
-    nonisolated static let upBit: UInt32 = 1 << 6
-    nonisolated static let downBit: UInt32 = 1 << 7
-    nonisolated static let l1Bit: UInt32 = 1 << 8
-    nonisolated static let r1Bit: UInt32 = 1 << 9
-    nonisolated static let l3Bit: UInt32 = 1 << 10
-    nonisolated static let r3Bit: UInt32 = 1 << 11
-    nonisolated static let optionsBit: UInt32 = 1 << 12
-    nonisolated static let createBit: UInt32 = 1 << 13
-    nonisolated static let touchpadBit: UInt32 = 1 << 14
-    nonisolated static let psBit: UInt32 = 1 << 15
+    nonisolated static let crossBit: UInt32 = buttonBit(button: .cross)
+    nonisolated static let circleBit: UInt32 = buttonBit(button: .circle)
+    nonisolated static let squareBit: UInt32 = buttonBit(button: .square)
+    nonisolated static let triangleBit: UInt32 = buttonBit(button: .triangle)
+    nonisolated static let leftBit: UInt32 = buttonBit(button: .left)
+    nonisolated static let rightBit: UInt32 = buttonBit(button: .right)
+    nonisolated static let upBit: UInt32 = buttonBit(button: .up)
+    nonisolated static let downBit: UInt32 = buttonBit(button: .down)
+    nonisolated static let l1Bit: UInt32 = buttonBit(button: .l1)
+    nonisolated static let r1Bit: UInt32 = buttonBit(button: .r1)
+    nonisolated static let l3Bit: UInt32 = buttonBit(button: .l3)
+    nonisolated static let r3Bit: UInt32 = buttonBit(button: .r3)
+    nonisolated static let optionsBit: UInt32 = buttonBit(button: .options)
+    nonisolated static let createBit: UInt32 = buttonBit(button: .create)
+    nonisolated static let touchpadBit: UInt32 = buttonBit(button: .touchpad)
+    nonisolated static let psBit: UInt32 = buttonBit(button: .ps)
     /// While streaming, holding PS this long shows or hides the stream bar.
     private static let psHoldTime = Duration.milliseconds(600)
     /// Pads whose home button the system keeps even when asked not to; on these, holding Menu

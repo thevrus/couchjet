@@ -109,6 +109,7 @@ struct MockEngine: RemotePlayEngine {
         return [
             InternetConsole(id: "mock-cabin", name: "Cabin", remotePlay: true),
             InternetConsole(id: "mock-lake-house", name: "Lake House", remotePlay: false),
+            InternetConsole(id: "ps4-main", name: "PS4", remotePlay: true, isPs5: false),
         ]
     }
 
