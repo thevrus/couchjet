@@ -165,7 +165,7 @@ mod sink {
             self.stream = None;
             self.tx = None;
             self.fallback = None;
-            self.shared.device_fast.store(0, Relaxed);
+            self.shared.device_fast.set(None);
             let (tx, rx) = RingBuffer::new(RING_SLOTS);
             let playout = Playout::new(rx, &f, self.shared.clone())?;
             match open(playout, f.rate, &self.shared) {
@@ -262,7 +262,7 @@ mod sink {
                         }
                     }
                     sh.device_xruns.store(xruns.max(0) as u64, Relaxed);
-                    sh.device_buffer_ms.store(math::frames_to_ms(size, rate).to_bits(), Relaxed);
+                    sh.device_buffer_ms.set(math::frames_to_ms(size, rate));
                     let written = stream.frames_written();
                     if let Ok(ts) = stream.timestamp(Clockid::Monotonic) {
                         let ms = math::presentation_latency_ms(
@@ -272,10 +272,10 @@ mod sink {
                             now_nanos(),
                             rate,
                         );
-                        sh.device_ms.store(ms.to_bits(), Relaxed);
+                        sh.device_ms.set(ms);
                     }
                     let q = math::queued_ms(written, stream.frames_read(), rate);
-                    sh.device_queued_ms.store(q.to_bits(), Relaxed);
+                    sh.device_queued_ms.set(q);
                 }
                 AudioCallbackResult::Continue
             }))
@@ -299,9 +299,9 @@ mod sink {
         }
         let initial = math::initial_buffer_frames(stream.frames_per_burst(), stream.buffer_capacity_in_frames());
         let size = stream.set_buffer_size_in_frames(initial).unwrap_or_else(|_| stream.buffer_size_in_frames());
-        shared.device_buffer_ms.store(math::frames_to_ms(size, rate).to_bits(), Relaxed);
+        shared.device_buffer_ms.set(math::frames_to_ms(size, rate));
         let fast = stream.performance_mode() == AudioPerformanceMode::LowLatency;
-        shared.device_fast.store(if fast { 2 } else { 1 }, Relaxed);
+        shared.device_fast.set(Some(fast));
         let owned = OwnedStream(std::mem::ManuallyDrop::new(stream));
         owned.0.request_start().map_err(dev)?;
         let _ = owned.0.wait_for_state_change(AudioStreamState::Starting, 2_000_000_000);

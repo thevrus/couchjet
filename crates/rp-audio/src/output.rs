@@ -167,7 +167,7 @@ where
                 // latency (CoreAudio, AVAudioSession and AAudio alike).
                 let ts = info.timestamp();
                 let ms = ts.playback.duration_since(ts.callback).as_secs_f32() * 1000.0;
-                delay.device_ms.store(ms.to_bits(), Relaxed);
+                delay.device_ms.set(ms);
                 mixer.fill(&mut playout, data)
             },
             move |_e: cpal::Error| {
