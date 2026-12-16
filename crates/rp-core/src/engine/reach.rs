@@ -3,7 +3,7 @@
 //! [`Reach`], and what they share (the session request and the ctrl config) is here.
 
 use super::ctrl_io::CtrlIo;
-use super::{Ctx, Fail, fatal, other, random, wait_unless_stopped};
+use super::{Ctx, Fail, fatal, other, random};
 use rp_proto::ctrl::{Ctrl, CtrlConfig};
 use rp_proto::rpcrypt::RpCrypt;
 use rp_proto::senkusha::SenkushaResult;
@@ -11,7 +11,6 @@ use rp_proto::session::{self, InitResult};
 use rp_proto::stream::Codec;
 use rp_proto::target::{Console, Target};
 use std::net::{IpAddr, UdpSocket};
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 pub(crate) mod lan;
@@ -61,7 +60,7 @@ pub(super) fn session_init(
     let mut busy_left = busy_retries;
     let mut tries = 0;
     while tries < session::MAX_INIT_REQUESTS {
-        if cx.inner.stop.load(Ordering::SeqCst) {
+        if cx.inner.stopped() {
             return Err(Fail::Stopped);
         }
         tries += 1;
@@ -79,7 +78,7 @@ pub(super) fn session_init(
                 busy_left -= 1;
                 tries -= 1;
                 log!(cx.v, "console busy (a session closing?); retrying");
-                if !wait_unless_stopped(cx.inner, busy_wait) {
+                if !cx.inner.sleep_unless_stopped(busy_wait) {
                     return Err(Fail::Stopped);
                 }
             }

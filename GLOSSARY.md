@@ -11,7 +11,7 @@ Domain terms for the Couchjet engine. Protocol terms (Takion, Senkusha, Ctrl, ID
 - **IdrGate**: the pure rule on the Apple submit thread for when to drop access units until an IDR arrives and when to ask the console for one.
 - **DrawableLedger**: the pure count of Metal drawables in flight. It decides Draw, Wait, Drop or probe a stuck layer. Only the link and direct present modes remain.
 - **DueVerdict**: the pure framegen show-time rule next to `pace.rs`. It decides whether to present a due frame or drop it as late, a handover, hidden or superseded.
-- **Lifecycle**, **MicLine**, **InputLine**: the planned owners of rp-core's cross-thread session state, replacing pub fields on `Inner`:
-  - Lifecycle: stop and ended.
+- **Lifecycle**, **MicLine**, **InputLine**: the owners of rp-core's cross-thread session state, behind `Inner`'s methods (`state.rs`):
+  - Lifecycle: stop and ended. Stopping also wakes the InputLine, and ending pushes `Ended`.
   - MicLine: the mic state, its lock-free open flag and the frame queue.
   - InputLine: the controller queue and its condvar.

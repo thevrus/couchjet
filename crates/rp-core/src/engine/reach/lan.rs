@@ -4,7 +4,7 @@
 
 use super::{Opened, Reach, ctrl_config, session_init};
 use crate::engine::ctrl_io::CtrlIo as _;
-use crate::engine::{Ctx, Fail, LoginLimits, ctrl_login, fatal, other, wait_unless_stopped};
+use crate::engine::{Ctx, Fail, LoginLimits, ctrl_login, fatal, other};
 use crate::{SessionError, SessionEvent};
 use rp_proto::ctrl::Ctrl;
 use rp_proto::discovery::{Host, HostState};
@@ -14,7 +14,6 @@ use rp_proto::stream::Codec;
 use rp_proto::target::{Console, Target};
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
-use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -53,7 +52,7 @@ impl Reach for Lan {
         thread::sleep(session::CTRL_CONNECT_DELAY);
         let mut ctrl = Ctrl::new(ctrl_config(target, host, cx.cfg.regist_key, codec)?, rpcrypt.clone());
         let req = ctrl.connect_request().map_err(|e| fatal(e.to_string()))?;
-        if cx.inner.stop.load(Ordering::SeqCst) {
+        if cx.inner.stopped() {
             return Err(Fail::Stopped);
         }
         let mut tcp = TcpStream::connect_timeout(&addr, session::CONNECT_TIMEOUT).map_err(|_| SessionError::Unreachable)?;
@@ -105,7 +104,7 @@ fn find(ip: IpAddr, timeout: Duration) -> Option<Host> {
 fn find_paced(cx: &Ctx<'_>, ip: IpAddr) -> Result<Option<Host>, Fail> {
     let start = Instant::now();
     let found = find(ip, Duration::from_secs(1));
-    if found.is_none() && start.elapsed() < Duration::from_millis(100) && !wait_unless_stopped(cx.inner, Duration::from_millis(250)) {
+    if found.is_none() && start.elapsed() < Duration::from_millis(100) && !cx.inner.sleep_unless_stopped(Duration::from_millis(250)) {
         return Err(Fail::Stopped);
     }
     Ok(found)
@@ -118,7 +117,7 @@ fn find_paced(cx: &Ctx<'_>, ip: IpAddr) -> Result<Option<Host>, Fail> {
 /// never answered across a VPN or the internet. Emits Waking / Connecting.
 fn wake_and_find(cx: &Ctx<'_>) -> Result<Host, Fail> {
     let ip = cx.cfg.host;
-    let stop = || cx.inner.stop.load(Ordering::SeqCst);
+    let stop = || cx.inner.stopped();
     let mut host = None;
     for _ in 0..3 {
         if stop() {
@@ -136,7 +135,7 @@ fn wake_and_find(cx: &Ctx<'_>) -> Result<Host, Fail> {
         None => {
             let cred = wake_credential(&cx.cfg.regist_key).ok_or(SessionError::Unreachable)?;
             log!(cx.v, "no answer; sending wake-ups for up to {} s", SILENT_WAIT.as_secs());
-            cx.inner.events.push(SessionEvent::Waking);
+            cx.inner.events().push(SessionEvent::Waking);
             waking = true;
             let deadline = Instant::now() + SILENT_WAIT;
             let mut next_wake = Instant::now();
@@ -166,7 +165,7 @@ fn wake_and_find(cx: &Ctx<'_>) -> Result<Host, Fail> {
             return Err(SessionError::Unreachable.into());
         }
         if !waking {
-            cx.inner.events.push(SessionEvent::Waking);
+            cx.inner.events().push(SessionEvent::Waking);
         }
         let cred = wake_credential(&cx.cfg.regist_key).ok_or(SessionError::CannotWake)?;
         let deadline = Instant::now() + WAKE_TIMEOUT;
@@ -191,7 +190,7 @@ fn wake_and_find(cx: &Ctx<'_>) -> Result<Host, Fail> {
             }
         }
     }
-    cx.inner.events.push(SessionEvent::Connecting);
+    cx.inner.events().push(SessionEvent::Connecting);
     Ok(host)
 }
 

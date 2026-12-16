@@ -28,16 +28,16 @@ mod passcode;
 mod pipeline;
 mod qos;
 mod regist_file;
+mod state;
 /// The stream's media half, its seam and its recordings, for `rp-bench`. Not a stable API.
 #[doc(hidden)]
 pub mod stream;
 pub mod rudp_channel;
 
-use events::EventQueue;
 use mic::MicState;
+use state::Inner;
 use std::fmt;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 use rp_proto::target::Console;
@@ -281,127 +281,6 @@ pub(crate) enum CtrlCmd {
     GotoBed,
 }
 
-/// The session's state shared between [`Session`] (any app thread) and the session's own
-/// threads. A record, not an abstraction: each part keeps its own invariant (and lock), and
-/// nothing here ties two parts together.
-pub(crate) struct Inner {
-    /// [`Session::stop`]: every loop checks it.
-    pub stop: AtomicBool,
-    /// `Ended` has been pushed.
-    pub ended: AtomicBool,
-    pub events: Arc<EventQueue>,
-    pub ctrl: CtrlCmds,
-    pub mic: mic::MicIn,
-    /// Controller states for the input thread.
-    pub pad: input::Pad,
-    /// UI visibility. While false the sink keeps decoding (references stay current) but skips
-    /// present; no IDR is needed on return. Read by the decode thread, which owns the sink.
-    pub video_visible: AtomicBool,
-    /// Mute/volume for the audio sink, which the rx thread owns.
-    pub audio: rp_audio::AudioControl,
-    /// The DualSense haptics switch and strength, for the session's `HapticsOut`.
-    pub haptics: rp_audio::HapticsControl,
-    /// [`Link`] as u8, set by the shell for the verdict text.
-    pub link: AtomicU8,
-    /// The console model, once the reach learned it; see [`Session::console`].
-    pub(crate) console: ConsoleCell,
-    /// The console's login passcode request and the person's answer.
-    pub passcode: passcode::Exchange,
-    pub picture: PictureSlot,
-}
-
-/// The session's console model, written once by the session thread and read from any thread.
-/// A PS5 until the reach learns otherwise.
-#[derive(Default)]
-pub(crate) struct ConsoleCell(AtomicBool);
-
-impl ConsoleCell {
-    pub(crate) fn set(&self, console: Console) {
-        self.0.store(console == Console::Ps4, Ordering::Relaxed);
-    }
-
-    pub(crate) fn get(&self) -> Console {
-        if self.0.load(Ordering::Relaxed) { Console::Ps4 } else { Console::Ps5 }
-    }
-}
-
-impl Inner {
-    pub(crate) fn new(
-        events: Arc<EventQueue>,
-        cmd_tx: mpsc::Sender<CtrlCmd>,
-        mic: MicState,
-        audio: rp_audio::AudioControl,
-    ) -> Self {
-        Inner {
-            stop: AtomicBool::new(false),
-            ended: AtomicBool::new(false),
-            events,
-            ctrl: CtrlCmds(Mutex::new(cmd_tx)),
-            mic: mic::MicIn::new(mic),
-            pad: input::Pad::new(),
-            video_visible: AtomicBool::new(true),
-            audio,
-            haptics: rp_audio::HapticsControl::default(),
-            link: AtomicU8::new(Link::Unknown as u8),
-            passcode: passcode::Exchange::default(),
-            console: ConsoleCell::default(),
-            picture: PictureSlot::default(),
-        }
-    }
-
-    /// Stopped, or already ended.
-    fn over(&self) -> bool {
-        self.ended.load(Ordering::SeqCst) || self.stop.load(Ordering::SeqCst)
-    }
-}
-
-/// Commands for the ctrl thread of the current stream, queued from any thread.
-pub(crate) struct CtrlCmds(Mutex<mpsc::Sender<CtrlCmd>>);
-
-impl CtrlCmds {
-    pub(crate) fn send(&self, cmds: impl IntoIterator<Item = CtrlCmd>) {
-        let tx = lock(&self.0);
-        for c in cmds {
-            let _ = tx.send(c);
-        }
-    }
-
-    /// A new channel for a new ctrl thread; commands sent from now on go to it.
-    pub(crate) fn reopen(&self) -> mpsc::Receiver<CtrlCmd> {
-        let (tx, rx) = mpsc::channel();
-        *lock(&self.0) = tx;
-        rx
-    }
-}
-
-/// The latest [`Session::change_picture`] not yet applied.
-#[derive(Default)]
-pub(crate) struct PictureSlot {
-    slot: Mutex<Option<Picture>>,
-    /// `slot.is_some()`, for the stream loop, which checks it without the lock.
-    pending: AtomicBool,
-}
-
-impl PictureSlot {
-    /// A later request replaces one not yet applied.
-    pub(crate) fn request(&self, p: Picture) {
-        let mut slot = lock(&self.slot);
-        *slot = Some(p);
-        self.pending.store(true, Ordering::SeqCst);
-    }
-
-    pub(crate) fn take(&self) -> Option<Picture> {
-        let mut slot = lock(&self.slot);
-        self.pending.store(false, Ordering::SeqCst);
-        slot.take()
-    }
-
-    /// A request is waiting. Never locks.
-    pub(crate) fn pending(&self) -> bool {
-        self.pending.load(Ordering::SeqCst)
-    }
-}
-
 pub struct Session {
     inner: Arc<Inner>,
     /// The reach can start another stream (`Reach::can_restart`): a picture change may restart it.
@@ -458,7 +337,7 @@ impl Session {
             if tuning.no_audio { Box::new(rp_audio::NullAudioSink::new()) } else { rp_audio::open_default() };
         let inner = Arc::new(Inner::new(queue, cmd_tx, mic, audio.control()));
         // Queued until ctrl has its session id (after the two MIC_TOGGLEs).
-        inner.ctrl.send(mic_cmds.into_iter().map(CtrlCmd::Mic));
+        inner.send_ctrl(mic_cmds.into_iter().map(CtrlCmd::Mic));
         let i = inner.clone();
         let spawned = match tuning.record.as_deref().map(stream::recording::check_path) {
             Some(Err(e)) => Err(format!("Tuning::record: {e}")),
@@ -471,8 +350,7 @@ impl Session {
                 .map_err(|e| format!("spawn: {e}")),
         };
         if let Err(e) = spawned {
-            inner.ended.store(true, Ordering::SeqCst);
-            inner.events.push(SessionEvent::Ended { error: Some(SessionError::Other(e)) });
+            inner.end(Some(SessionError::Other(e)));
         }
         Session { inner, can_restart }
     }
@@ -480,58 +358,57 @@ impl Session {
     /// How this device reaches the network (from NWPathMonitor etc.); only changes the
     /// connection verdict's advice text. Never blocks; any thread.
     pub fn set_link(&self, link: Link) {
-        self.inner.link.store(link as u8, Ordering::Relaxed);
+        self.inner.set_link(link);
     }
 
     /// The console this session streams from: PS5 until discovery says otherwise (before any
     /// input reaches it). Never blocks; any thread.
     pub fn console(&self) -> Console {
-        self.inner.console.get()
+        self.inner.console()
     }
 
     /// Game audio mute. Never blocks; any thread.
     pub fn set_audio_muted(&self, muted: bool) {
-        self.inner.audio.set_muted(muted);
+        self.inner.audio().set_muted(muted);
     }
 
     /// Game audio volume, linear 0.0..=1.0 (clamped; NaN is 0). Never blocks; any thread.
     pub fn set_audio_volume(&self, gain: f32) {
-        self.inner.audio.set_volume(gain);
+        self.inner.audio().set_volume(gain);
     }
 
     /// DualSense haptics on the pad's own actuators (USB only); on by default. Off, the
     /// haptics stream arrives as `Rumble` events instead. Never blocks; any thread.
     pub fn set_haptics_enabled(&self, on: bool) {
-        self.inner.haptics.set_enabled(on);
+        self.inner.haptics().set_enabled(on);
     }
 
     /// Strength of the DualSense actuator haptics, 0.0..=1.0 (full by default). Never blocks;
     /// any thread.
     pub fn set_haptics_gain(&self, gain: f32) {
-        self.inner.haptics.set_gain(gain);
+        self.inner.haptics().set_gain(gain);
     }
 
     /// Never blocks. Queues the state for the input thread: stick and motion changes coalesce,
     /// button, trigger and touch edges are kept in order (bounded, oldest dropped when full).
     pub fn set_controller(&self, state: &ControllerState) {
-        self.inner.pad.push(state);
+        self.inner.input().push(state);
     }
 
     /// Never blocks; bounded queue, oldest dropped. Dropped silently before MIC_CONNECT or
     /// while muted.
     pub fn push_mic_frame(&self, frame: &[u8; 40]) {
-        self.inner.mic.push_frame(frame);
+        self.inner.mic().push_frame(frame);
+    }
+
+    /// Never blocks. Hidden: decode continues, present is skipped (see `docs/rp-core-api.md`).
+    pub fn set_video_visible(&self, visible: bool) {
+        self.inner.set_video_visible(visible);
     }
 
     /// MIC_TOGGLE (and MIC_CONNECT on the first unmute).
-    /// Never blocks. Hidden: decode continues, present is skipped (see `docs/rp-core-api.md`).
-    pub fn set_video_visible(&self, visible: bool) {
-        self.inner.video_visible.store(visible, Ordering::Release);
-    }
-
     pub fn set_mic_muted(&self, muted: bool) {
-        let cmds = self.inner.mic.set_muted(muted);
-        self.inner.ctrl.send(cmds.into_iter().map(CtrlCmd::Mic));
+        self.inner.set_mic_muted(muted);
     }
 
     /// Puts the console into rest mode, then the session ends.
@@ -539,7 +416,7 @@ impl Session {
         if self.inner.over() {
             return Err(SessionError::Other("the session has ended".into()));
         }
-        self.inner.ctrl.send([CtrlCmd::GotoBed]);
+        self.inner.send_ctrl([CtrlCmd::GotoBed]);
         self.stop();
         Ok(())
     }
@@ -558,7 +435,7 @@ impl Session {
         if self.inner.over() {
             return Err(SessionError::Other("the session has ended".into()));
         }
-        self.inner.picture.request(picture);
+        self.inner.picture().request(picture);
         Ok(())
     }
 
@@ -566,13 +443,12 @@ impl Session {
     /// console is not asking or the input is not 4 digits; the error never contains the input.
     /// Never blocks; any thread. The passcode is sent once and not kept.
     pub fn submit_passcode(&self, passcode: &str) -> Result<(), PasscodeError> {
-        self.inner.passcode.submit(passcode)
+        self.inner.passcode().submit(passcode)
     }
 
     /// Idempotent; `Ended` follows. Also cancels a pending passcode request.
     pub fn stop(&self) {
-        self.inner.stop.store(true, Ordering::SeqCst);
-        self.inner.pad.wake();
+        self.inner.stop();
     }
 }
 
@@ -651,13 +527,13 @@ mod picture_tests {
     #[test]
     fn the_latest_request_wins_and_taking_clears_it() {
         let s = session(false);
-        assert_eq!(s.inner.picture.take(), None);
+        assert_eq!(s.inner.picture().take(), None);
         s.change_picture(P720).unwrap();
         s.change_picture(P1080).unwrap();
-        assert!(s.inner.picture.pending());
-        assert_eq!(s.inner.picture.take(), Some(P1080));
-        assert!(!s.inner.picture.pending());
-        assert_eq!(s.inner.picture.take(), None);
+        assert!(s.inner.picture().pending());
+        assert_eq!(s.inner.picture().take(), Some(P1080));
+        assert!(!s.inner.picture().pending());
+        assert_eq!(s.inner.picture().take(), None);
     }
 
     #[test]
@@ -667,9 +543,9 @@ mod picture_tests {
         s.stop();
         assert!(s.change_picture(P720).is_err());
         let s = session(false);
-        s.inner.ended.store(true, Ordering::SeqCst);
+        s.inner.end(None);
         assert!(s.change_picture(P720).is_err());
-        assert!(!s.inner.picture.pending());
+        assert!(!s.inner.picture().pending());
     }
 }
 

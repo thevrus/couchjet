@@ -46,7 +46,7 @@ impl Probe {
 }
 
 /// Runs the probe; `abort` (ctrl ended) cuts it short as [`Outcome::Aborted`].
-pub(crate) fn run(host: IpAddr, stop: &AtomicBool, abort: &AtomicBool, tag: u32, rng: u64) -> Outcome {
+pub(crate) fn run(host: IpAddr, stop: impl Fn() -> bool, abort: &AtomicBool, tag: u32, rng: u64) -> Outcome {
     outcome(measure_at(SocketAddr::new(host, senkusha::PORT), stop, abort, tag, rng), abort)
 }
 
@@ -54,7 +54,7 @@ pub(crate) fn run(host: IpAddr, stop: &AtomicBool, abort: &AtomicBool, tag: u32,
 /// through PSN, connected to the console, which answers there before the switch to the
 /// stream connection. A console that does not answer within [`PSN_FIRST_ANSWER_CAP`] is
 /// not waited for: the stream has a fallback, and the connect should not stall on it.
-pub(crate) fn run_on(sock: &UdpSocket, stop: &AtomicBool, abort: &AtomicBool, tag: u32, rng: u64) -> Outcome {
+pub(crate) fn run_on(sock: &UdpSocket, stop: impl Fn() -> bool, abort: &AtomicBool, tag: u32, rng: u64) -> Outcome {
     outcome(measure_on(sock, PSN_FIRST_ANSWER_CAP, stop, abort, tag, rng), abort)
 }
 
@@ -67,7 +67,7 @@ fn outcome(measured: Result<SenkushaResult, String>, abort: &AtomicBool) -> Outc
 }
 
 /// The probe against an explicit console address (the port is injectable for tests).
-fn measure_at(addr: SocketAddr, stop: &AtomicBool, abort: &AtomicBool, tag: u32, rng: u64) -> Result<SenkushaResult, String> {
+fn measure_at(addr: SocketAddr, stop: impl Fn() -> bool, abort: &AtomicBool, tag: u32, rng: u64) -> Result<SenkushaResult, String> {
     let any: IpAddr = if addr.is_ipv6() { Ipv6Addr::UNSPECIFIED.into() } else { Ipv4Addr::UNSPECIFIED.into() };
     let sock = UdpSocket::bind((any, 0)).map_err(|e| format!("bind: {e}"))?;
     // Connected, so ICMP frag-needed reaches us as an error on a later call (see rp-net).
@@ -80,7 +80,7 @@ fn measure_at(addr: SocketAddr, stop: &AtomicBool, abort: &AtomicBool, tag: u32,
 fn measure_on(
     sock: &UdpSocket,
     first_answer_cap: Duration,
-    stop: &AtomicBool,
+    stop: impl Fn() -> bool,
     abort: &AtomicBool,
     tag: u32,
     rng: u64,
@@ -99,7 +99,7 @@ fn measure_loop(
     sock: &UdpSocket,
     measure_mtu: bool,
     first_answer_cap: Duration,
-    stop: &AtomicBool,
+    stop: impl Fn() -> bool,
     abort: &AtomicBool,
     tag: u32,
     rng: u64,
@@ -117,7 +117,7 @@ fn measure_loop(
     };
     let mut buf = [0u8; 2048];
     loop {
-        if stop.load(Ordering::Acquire) || abort.load(Ordering::Acquire) {
+        if stop() || abort.load(Ordering::Acquire) {
             // Tell the console we are leaving (a no-op before BANG), so it frees the slot.
             sk.abort(now_us(), &mut send);
             return Err("stopped".into());
@@ -339,7 +339,7 @@ mod tests {
         let (seen, quit) = (Arc::new(Seen::default()), Arc::new(AtomicBool::new(false)));
         let (addr, h) = spawn_console(Mode::Full, seen.clone(), quit.clone());
         let t = Instant::now();
-        let r = measure_at(addr, &AtomicBool::new(false), &AtomicBool::new(false), CLIENT_TAG, 42);
+        let r = measure_at(addr, || false, &AtomicBool::new(false), CLIENT_TAG, 42);
         quit.store(true, Ordering::Release);
         h.join().unwrap();
         let r = r.expect("probe against the fake console");
@@ -358,7 +358,7 @@ mod tests {
             s.local_addr().unwrap()
         };
         let t = Instant::now();
-        let r = measure_at(addr, &AtomicBool::new(false), &AtomicBool::new(false), CLIENT_TAG, 42);
+        let r = measure_at(addr, || false, &AtomicBool::new(false), CLIENT_TAG, 42);
         assert_eq!(r, Err("console refused the probe port".to_string()));
         assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
     }
@@ -380,7 +380,7 @@ mod tests {
                 Instant::now()
             })
         };
-        let r = measure_at(addr, &stop, &AtomicBool::new(false), CLIENT_TAG, 42);
+        let r = measure_at(addr, || stop.load(Ordering::Acquire), &AtomicBool::new(false), CLIENT_TAG, 42);
         let stopped_at = stopper.join().unwrap();
         assert_eq!(r, Err("stopped".to_string()));
         assert!(stopped_at.elapsed() < Duration::from_secs(2), "{:?}", stopped_at.elapsed());

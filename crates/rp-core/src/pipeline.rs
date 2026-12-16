@@ -11,8 +11,9 @@
 
 use crate::idr::IdrGate;
 use crate::lock;
+use crate::state::Visibility;
 use rp_media::{SinkStats, VideoSink};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed}};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -210,8 +211,8 @@ pub(crate) struct Pipeline {
 }
 
 impl Pipeline {
-    /// `inner.video_visible` drives `sink.set_presenting` from the decode thread.
-    pub(crate) fn new(sink: Box<dyn VideoSink + Send>, base: Instant, inner: Arc<crate::Inner>) -> Result<Self, String> {
+    /// `visible` drives `sink.set_presenting` from the decode thread.
+    pub(crate) fn new(sink: Box<dyn VideoSink + Send>, base: Instant, visible: Visibility) -> Result<Self, String> {
         let (free_tx, free_rx) = sync_channel(POOL);
         for _ in 0..POOL {
             let b = Buf { data: Vec::with_capacity(BUF_CAPACITY), frame_index: 0, is_idr: None, arrival: base, generation: 0 };
@@ -226,7 +227,7 @@ impl Pipeline {
             .spawn(move || {
                 // It only submits to VideoToolbox, but every frame on screen passes through it.
                 crate::qos::set_current(crate::qos::Qos::UserInteractive);
-                decode_loop(sink, full_rx, free_tx, &sh, &inner.video_visible)
+                decode_loop(sink, full_rx, free_tx, &sh, &visible)
             })
             .map_err(|e| format!("spawn decode thread: {e}"))?;
         Ok(Self { full: Some(full_tx), free: free_rx, shared, decoder: Some(decoder) })
@@ -305,13 +306,13 @@ fn decode_loop(
     full: Receiver<Msg>,
     free: SyncSender<Buf>,
     sh: &Shared,
-    visible: &AtomicBool,
+    visible: &Visibility,
 ) {
     let mut last_publish = Instant::now();
     let mut presenting = true;
     loop {
         // Before each frame and at least every STATS_PUBLISH; a sink starts presenting.
-        let want = visible.load(Acquire);
+        let want = visible.get();
         if want != presenting {
             sink.set_presenting(want);
             presenting = want;
@@ -376,7 +377,7 @@ mod tests {
             full_tx.try_send(Msg::Frame(b)).unwrap();
         }
         drop(full_tx);
-        decode_loop(Box::new(Recorder(submitted.clone())), full_rx, free_tx, sh, &AtomicBool::new(true));
+        decode_loop(Box::new(Recorder(submitted.clone())), full_rx, free_tx, sh, &crate::state::Visibility::default());
     }
 
     /// The live signature (docs/video-stall-late-gate.md): 0 loss, 0 decode errors, yet the
@@ -436,7 +437,7 @@ mod tests {
         drop(full_tx);
 
         let submitted = Arc::new(Mutex::new(vec![]));
-        decode_loop(Box::new(Recorder(submitted.clone())), full_rx, free_tx, &sh, &AtomicBool::new(true));
+        decode_loop(Box::new(Recorder(submitted.clone())), full_rx, free_tx, &sh, &crate::state::Visibility::default());
 
         assert_eq!(*submitted.lock().unwrap(), [0, 1, 2, 3], "frames before the drop still decode; P 5 does not");
         assert_eq!(sh.dropped_gated.load(Relaxed), 1);

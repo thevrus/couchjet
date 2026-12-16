@@ -79,14 +79,14 @@ impl InputQueue {
 }
 
 /// The queue as the app and the input thread share it, with the wakeup for new states.
-pub(crate) struct Pad {
+pub(crate) struct InputLine {
     queue: Mutex<InputQueue>,
     cv: Condvar,
 }
 
-impl Pad {
+impl InputLine {
     pub(crate) fn new() -> Self {
-        Pad { queue: Mutex::new(InputQueue::new()), cv: Condvar::new() }
+        InputLine { queue: Mutex::new(InputQueue::new()), cv: Condvar::new() }
     }
 
     /// Queues a state and wakes the input thread.
@@ -110,7 +110,7 @@ impl Pad {
         lock(&self.queue).take()
     }
 
-    /// Sleeps until a new state, a [`Pad::wake`], or `timeout()` passes; at once if a state is
+    /// Sleeps until a new state, a [`InputLine::wake`], or `timeout()` passes; at once if a state is
     /// already queued. False if `stopped()` (checked under the queue lock): the thread is done.
     pub(crate) fn wait(&self, stopped: impl Fn() -> bool, timeout: impl FnOnce() -> Duration) -> bool {
         let q = lock(&self.queue);

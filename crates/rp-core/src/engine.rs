@@ -417,7 +417,7 @@ pub(crate) fn run(
     mut reach: Box<dyn Reach>,
 ) {
     let base = Instant::now();
-    let result = match Pipeline::new(video, base, inner.clone()) {
+    let result = match Pipeline::new(video, base, inner.visibility()) {
         Err(e) => Err(SessionError::Other(e)),
         Ok(mut pipe) => {
             let mut cx = Ctx {
@@ -441,12 +441,11 @@ pub(crate) fn run(
             let r = session(&mut cx, &mut *reach);
             let Ctx { mut meter, audio, .. } = cx;
             pipe.finish();
-            inner.events.push_report(meter.report(&pipe.stats(), us_since(base), true, audio.stats()));
+            inner.events().push_report(meter.report(&pipe.stats(), us_since(base), true, audio.stats()));
             r
         }
     };
-    inner.ended.store(true, Ordering::SeqCst);
-    inner.events.push(SessionEvent::Ended { error: result.err() });
+    inner.end(result.err());
 }
 
 fn session(cx: &mut Ctx<'_>, reach: &mut dyn Reach) -> Result<(), SessionError> {
@@ -454,14 +453,14 @@ fn session(cx: &mut Ctx<'_>, reach: &mut dyn Reach) -> Result<(), SessionError> 
         Ok(console) => console,
         Err(f) => return f.end(),
     };
-    cx.inner.console.set(cx.console);
+    cx.inner.set_console(cx.console);
     let cfg = cx.cfg;
     let mut policy = Policy::new(cfg, cx.console, cx.v);
     loop {
-        if cx.inner.stop.load(Ordering::SeqCst) {
+        if cx.inner.stopped() {
             return Ok(());
         }
-        if let Some(p) = cx.inner.picture.take() {
+        if let Some(p) = cx.inner.picture().take() {
             policy.set_picture(p);
         }
         // Each attempt that comes up says so, at the size it got.
@@ -476,13 +475,13 @@ fn session(cx: &mut Ctx<'_>, reach: &mut dyn Reach) -> Result<(), SessionError> 
         match policy.after(r, up_for, Instant::now()) {
             Next::End(r) => return r,
             Next::Fallback(wait) => {
-                if !wait_unless_stopped(cx.inner, wait) {
+                if !cx.inner.sleep_unless_stopped(wait) {
                     return Ok(());
                 }
             }
             Next::Reconnect(wait) => {
-                cx.inner.events.push(SessionEvent::Reconnecting);
-                if !wait_unless_stopped(cx.inner, wait) {
+                cx.inner.events().push(SessionEvent::Reconnecting);
+                if !cx.inner.sleep_unless_stopped(wait) {
                     return Ok(());
                 }
                 // Put to rest (from the console itself, or it slept while we waited): an ending, not a drop.
@@ -493,18 +492,6 @@ fn session(cx: &mut Ctx<'_>, reach: &mut dyn Reach) -> Result<(), SessionError> 
             }
         }
     }
-}
-
-/// Sleeps for `d`; false if `stop()` came first.
-fn wait_unless_stopped(inner: &Inner, d: Duration) -> bool {
-    let until = Instant::now() + d;
-    while Instant::now() < until {
-        if inner.stop.load(Ordering::SeqCst) {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(50).min(until.saturating_duration_since(Instant::now())));
-    }
-    !inner.stop.load(Ordering::SeqCst)
 }
 
 /// How long ctrl login may take.
@@ -527,7 +514,7 @@ impl LoginLimits {
 fn ctrl_login(ctrl: &mut Ctrl, tcp: &mut dyn CtrlIo, inner: &Inner, v: bool, limits: LoginLimits) -> Result<bool, Fail> {
     let r = login_loop(ctrl, tcp, inner, v, limits);
     // Whatever ended the login, a passcode typed now has nowhere to go.
-    inner.passcode.close();
+    inner.passcode().close();
     r
 }
 
@@ -547,13 +534,13 @@ fn login_loop(ctrl: &mut Ctrl, tcp: &mut dyn CtrlIo, inner: &Inner, v: bool, lim
     let mut deadline = start + limits.session_id;
     let log = CtrlLog { start, v };
     while ctrl.session_id().is_none() {
-        if inner.stop.load(Ordering::SeqCst) {
+        if inner.stopped() {
             return Err(Fail::Stopped);
         }
         let now = Instant::now();
         match phase {
             Phase::Asking { until } => {
-                let typed = inner.passcode.take();
+                let typed = inner.passcode().take();
                 if let Some(p) = typed {
                     ctrl.send_login_pin(p.bytes()).map_err(|e| other(e.to_string()))?;
                     log!(v, "[{:>5} ms] ctrl passcode sent", start.elapsed().as_millis());
@@ -589,8 +576,8 @@ fn login_loop(ctrl: &mut Ctrl, tcp: &mut dyn CtrlIo, inner: &Inner, v: bool, lim
                         return Err(Fail::Passcode);
                     }
                     let wrong = matches!(phase, Phase::Sent);
-                    inner.passcode.ask();
-                    inner.events.push(SessionEvent::PasscodeNeeded { wrong });
+                    inner.passcode().ask();
+                    inner.events().push(SessionEvent::PasscodeNeeded { wrong });
                     phase = Phase::Asking { until: Instant::now() + limits.passcode };
                 }
                 _ => {}
@@ -679,16 +666,16 @@ fn run_opened(
 ) -> Result<(), Fail> {
     cx.passcode_login |= asked;
     // Asked for while logging in: restart now rather than stream the old picture first.
-    if reach.can_restart() && cx.inner.picture.pending() {
+    if reach.can_restart() && cx.inner.picture().pending() {
         return Err(Fail::NewPicture);
     }
     let session_id = ctrl.session_id().ok_or_else(|| other("no session id"))?.to_string();
     if retry {
         // A new console session has never seen MIC_CONNECT.
-        cx.inner.ctrl.send(cx.inner.mic.replay().into_iter().map(CtrlCmd::Mic));
+        cx.inner.replay_mic();
     }
     let done = Arc::new(AtomicBool::new(false));
-    let rx_cmds = cx.cmd_rx.take().unwrap_or_else(|| cx.inner.ctrl.reopen());
+    let rx_cmds = cx.cmd_rx.take().unwrap_or_else(|| cx.inner.reopen_ctrl());
     let ctrl_thread = spawn_ctrl(ctrl, io, done.clone(), rx_cmds, cx.v).map_err(|e| other(format!("spawn: {e}")))?;
     let r = stream(cx, reach, LoggedIn { target, rpcrypt, session_id }, level, codec, &done);
     done.store(true, Ordering::Release);
@@ -726,7 +713,7 @@ fn stream(
     if let Probe::Pending = cx.probe {
         let t = Instant::now();
         let (tag, rng) = (u32::from_le_bytes(random()?), u64::from_le_bytes(random()?));
-        match probe::run(cfg.host, &cx.inner.stop, ctrl_done, tag, rng) {
+        match probe::run(cfg.host, || cx.inner.stopped(), ctrl_done, tag, rng) {
             Outcome::Measured(r) => {
                 log!(v, "senkusha: rtt {} us, mtu in {} out {}, pings {}/{}, {} ms", r.rtt_us, r.mtu_in, r.mtu_out, r.pings_ok, r.pings_sent, t.elapsed().as_millis());
                 cx.probe = Probe::Measured(r);
@@ -737,7 +724,7 @@ fn stream(
             }
             Outcome::Aborted(e) => log!(v, "senkusha cut short ({e}); using defaults for this attempt"),
         }
-        if cx.inner.stop.load(Ordering::Acquire) {
+        if cx.inner.stopped() {
             return Err(Fail::Stopped);
         }
     }
@@ -813,7 +800,7 @@ fn stream(
     }
     cx.meter.stream_started();
     let path = PathFacts { probe_rtt_ms: probe.map(|r| r.rtt_us as f32 / 1000.0), mtu: path_mtu, through_vpn: vpn.is_some(), link: Link::Unknown };
-    let actuators = if cx.tuning.no_audio { HapticsOut::off() } else { HapticsOut::open(cx.inner.haptics.clone()) };
+    let actuators = if cx.tuning.no_audio { HapticsOut::off() } else { HapticsOut::open(cx.inner.haptics().clone()) };
     let mut io = LiveIo::new(
         live_io::Stream { sock: &sock, pipe: cx.pipe, base, path, inner: cx.inner.clone(), v },
         live_io::Session { audio: &mut *cx.audio, actuators, meter: &mut cx.meter, packetizer: cx.packetizer.get_or_insert_with(|| MicPacketizer::new(target)), streaming_at: &mut cx.streaming_at },
@@ -867,9 +854,9 @@ impl Halts<'_> {
     fn pending(&self) -> Option<Halt> {
         if self.ctrl_done.load(Ordering::Acquire) {
             Some(Halt::CtrlEnded)
-        } else if self.inner.stop.load(Ordering::SeqCst) {
+        } else if self.inner.stopped() {
             Some(Halt::Stop)
-        } else if self.restartable && self.inner.picture.pending() {
+        } else if self.restartable && self.inner.picture().pending() {
             Some(Halt::NewPicture)
         } else {
             None

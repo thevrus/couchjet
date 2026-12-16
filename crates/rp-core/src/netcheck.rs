@@ -13,12 +13,26 @@ pub enum Link {
 }
 
 impl Link {
-    pub(crate) fn from_u8(v: u8) -> Self {
+    fn from_u8(v: u8) -> Self {
         match v {
             1 => Link::Wired,
             2 => Link::WiFi,
             _ => Link::Unknown,
         }
+    }
+}
+
+/// The latest [`Link`] the shell reported, readable from any thread without a lock.
+#[derive(Default)]
+pub(crate) struct LinkCell(std::sync::atomic::AtomicU8);
+
+impl LinkCell {
+    pub(crate) fn set(&self, link: Link) {
+        self.0.store(link as u8, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn get(&self) -> Link {
+        Link::from_u8(self.0.load(std::sync::atomic::Ordering::Relaxed))
     }
 }
 

@@ -119,7 +119,7 @@ impl Psn {
 impl Reach for Psn {
     /// PSN already found the console, and woke it.
     fn find(&mut self, cx: &mut Ctx<'_>) -> Result<Console, Fail> {
-        cx.inner.events.push(SessionEvent::Connecting);
+        cx.inner.events().push(SessionEvent::Connecting);
         // Measured on the stream socket during `open`; until then (and if that fails) the
         // stream uses `unmeasured`.
         cx.probe = Probe::Failed;
@@ -169,7 +169,7 @@ impl Psn {
             return Err(fatal("the PSN connection was already used"));
         }
         let link = &mut self.link;
-        let stopped = || cx.inner.stop.load(Ordering::SeqCst);
+        let stopped = || cx.inner.stopped();
         let (mut channel, keys) = regist_on(link)?;
         log!(cx.v, "registered through PSN");
 
@@ -261,7 +261,7 @@ fn login_punch_switch(
     inner: &Inner,
     v: bool,
 ) -> Result<(bool, UdpSocket, Option<SenkushaResult>), Fail> {
-    let stopped = || inner.stop.load(Ordering::SeqCst);
+    let stopped = || inner.stopped();
     let log = CtrlLog { start: Instant::now(), v };
     let give_up = AtomicBool::new(false);
     let (tag, rng) = (u32::from_le_bytes(random()?), u64::from_le_bytes(random()?));
@@ -269,7 +269,7 @@ fn login_punch_switch(
         let punching = scope.spawn(|| {
             let sock = punch(&give_up)?;
             let t = Instant::now();
-            let measured = match probe::run_on(&sock, &inner.stop, &give_up, tag, rng) {
+            let measured = match probe::run_on(&sock, || inner.stopped(), &give_up, tag, rng) {
                 Outcome::Measured(r) => {
                     log!(v, "senkusha on the stream socket: rtt {} us, mtu in {} out {}, {} ms", r.rtt_us, r.mtu_in, r.mtu_out, t.elapsed().as_millis());
                     Some(r)
@@ -516,7 +516,7 @@ mod tests {
         // A punch that would take two minutes, as one waiting for a silent console does.
         let mut punch: DataPunch = Box::new(move |give_up| {
             thread::sleep(Duration::from_millis(200));
-            stopper.stop.store(true, Ordering::SeqCst);
+            stopper.stop();
             let until = Instant::now() + Duration::from_secs(120);
             while Instant::now() < until {
                 if give_up.load(Ordering::SeqCst) {
