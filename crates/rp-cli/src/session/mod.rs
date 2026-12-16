@@ -2,8 +2,6 @@
 //! events, answer the console's passcode request, stop it and wait for the console to hear.
 //! Also the headless preset `rp rest`, `rp screenshot` and `rp press` share, and Ctrl-C.
 
-#[cfg(target_os = "macos")]
-pub mod app_window;
 pub mod headless;
 pub mod live;
 mod passcode_prompt;

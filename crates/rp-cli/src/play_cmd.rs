@@ -1,7 +1,7 @@
 //! `rp play <ip> <regist-file> [...]`: the live stream in a window (macOS only, video only).
 //! `rp play --psn <console name> [...]`: the same with the console reached through PSN.
 //!
-//! A thin wrapper over rp-core: the main thread runs AppKit (`app_window`) and owns the
+//! A thin wrapper over rp-core: the main thread runs AppKit (`rp_media::apple::window`) and owns the
 //! `CAMetalLayer`; a driver thread starts the rp-core session with a `VtMetalSink` on that
 //! layer and waits for it to end. rp-core owns the network, decode and present threads.
 
@@ -20,13 +20,13 @@ pub use mac::{run, run_psn};
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use crate::session::app_window;
     use crate::session::live::{self, LiveOpts};
     use crate::psn_cmd;
     use crate::session::{CliEvents, Run, interrupt};
     use rp_core::{RegistFile, Report, Session};
     use rp_media::SinkStats;
     use rp_media::apple::VtMetalSink;
+    use rp_media::apple::window::{Ended, Window, run_app};
     use std::net::IpAddr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -62,7 +62,7 @@ mod mac {
         opts: LiveOpts,
         start: impl FnOnce(VtMetalSink, Arc<CliEvents>, &LiveOpts) -> Session + Send + 'static,
     ) -> Result<(), String> {
-        let window = app_window::Window::new()?;
+        let window = Window::open("Couchjet", 1280.0, 720.0).map_err(|e| format!("window: {e}"))?;
         // SAFETY: `layer_ptr` is the window's live CAMetalLayer; the sink retains it.
         let sink = unsafe { VtMetalSink::with_layer(window.layer_ptr()) }.map_err(|e| format!("video sink: {e}"))?;
 
@@ -80,7 +80,18 @@ mod mac {
                 })
                 .map_err(|e| format!("spawn: {e}"))?
         };
-        window.run(quit, done);
+        let ended = run_app(move || done.load(Relaxed)).map_err(|e| format!("window: {e}"))?;
+        eprintln!(
+            "window: quitting: {}",
+            match ended {
+                Ended::WindowClosed => "window closed",
+                Ended::Quit => "app terminate requested (Cmd+Q, menu Quit, or a system/AppleEvent quit)",
+                Ended::Done => "session ended",
+            }
+        );
+        // Closing the window or quitting ends the session; the driver then sends DISCONNECT.
+        quit.store(true, Relaxed);
+        drop(window);
         driver.join().map_err(|_| "driver thread panicked".to_string())?
     }
 
