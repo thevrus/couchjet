@@ -1776,6 +1776,7 @@ dependencies = [
  "rp-media",
  "rp-net",
  "rp-proto",
+ "rp-psn",
 ]
 
 [[package]]

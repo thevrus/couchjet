@@ -281,27 +281,29 @@ pub(crate) fn link_to(
     finding_path();
     let punched = remote.punch(stop).map_err(|e| (!stopped()).then(|| failure(&e, Stage::Path)))?;
     path_found(punched.same_network);
-    let secret = remote.regist_secret();
     // The play session owns the PSN session from here: it is left when play drops this.
-    let mut held = Held { remote, _open: open };
-    Ok(RemoteLink {
-        ctrl: punched.socket,
-        peer: punched.peer,
-        custom_data1: secret.custom_data1,
-        data1: secret.data1,
-        data2: secret.data2,
-        account_id: secret.account_id,
-        // The words are for the person; rp-psn's own may name a server.
-        punch_data: Box::new(move |stop| {
-            held.remote.punch(stop).map(|p| p.socket).map_err(|_| "Couldn't find a path to your PlayStation from this network.".to_owned())
-        }),
-    })
+    Ok(RemoteLink::new(Held { remote, _open: open }, punched))
 }
 
 /// A PSN session in play. Fields drop in order: the session is left, then stops counting.
 struct Held {
     remote: rp_psn::Remote,
     _open: Open,
+}
+
+impl rp_core::PsnSession for Held {
+    fn regist_secret(&self) -> rp_psn::RegistSecret {
+        self.remote.regist_secret()
+    }
+
+    fn platform(&self) -> rp_psn::Platform {
+        self.remote.platform()
+    }
+
+    /// The words are for the person; rp-psn's own may name a server.
+    fn punch(&mut self, stop: &AtomicBool) -> Result<std::net::UdpSocket, String> {
+        self.remote.punch(stop).map(|p| p.socket).map_err(|_| "Couldn't find a path to your PlayStation from this network.".to_owned())
+    }
 }
 
 #[cfg(test)]

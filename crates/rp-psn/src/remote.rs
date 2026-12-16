@@ -220,6 +220,11 @@ impl Remote {
         self.secret
     }
 
+    /// Which kind of console this session reaches.
+    pub fn platform(&self) -> crate::Platform {
+        self.console.platform
+    }
+
     /// Waits for a notification `pick` accepts. Fails with `what` when `limit` runs out, and
     /// at once when PSN ends our session or the push channel is lost. Setting `stop` ends
     /// the wait within [`STOP_POLL`].

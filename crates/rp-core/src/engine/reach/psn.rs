@@ -28,7 +28,7 @@ use rp_proto::regist::{self, PsnSecret, RegistResult, ResponseStatus};
 use rp_proto::senkusha::SenkushaResult;
 use rp_proto::session;
 use rp_proto::stream::Codec;
-use rp_proto::target::{Console, Target};
+use rp_proto::target::Console;
 use std::net::IpAddr;
 use std::io;
 use std::net::{SocketAddrV4, UdpSocket};
@@ -44,27 +44,61 @@ const PSN_MTU: u32 = 1400;
 /// How long the console has to confirm the switch to the stream connection.
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Punches the second hole (for the stream) and returns its socket, connected to the console.
-/// The error is words for a person and must not hold addresses or ids. When the flag is set
-/// (the session stopped or failed meanwhile) it must give up within a fraction of a second:
-/// the session cannot end before it returns.
-pub type DataPunch = Box<dyn FnMut(&AtomicBool) -> Result<UdpSocket, String> + Send>;
+/// The PSN session a console is reached through: `rp_psn::Remote`, or a shell's wrapper that
+/// words its failures for a person.
+pub trait PsnSession: Send + 'static {
+    /// What registration with the console is keyed with.
+    fn regist_secret(&self) -> rp_psn::RegistSecret;
+    /// Which kind of console PSN reached.
+    fn platform(&self) -> rp_psn::Platform;
+    /// Punches another hole (for the stream) and returns its socket, connected to the console.
+    /// The error is words for a person and must not hold addresses or ids. When `stop` is set
+    /// (the session stopped or failed meanwhile) it must give up within a fraction of a
+    /// second: the session cannot end before it returns.
+    fn punch(&mut self, stop: &AtomicBool) -> Result<UdpSocket, String>;
+}
 
-/// A console reached through PSN: what the hole punch produced. Made by the caller (from
-/// `rp_psn::Remote`), so this crate needs no PSN code.
+impl PsnSession for rp_psn::Remote {
+    fn regist_secret(&self) -> rp_psn::RegistSecret {
+        rp_psn::Remote::regist_secret(self)
+    }
+
+    fn platform(&self) -> rp_psn::Platform {
+        rp_psn::Remote::platform(self)
+    }
+
+    fn punch(&mut self, stop: &AtomicBool) -> Result<UdpSocket, String> {
+        rp_psn::Remote::punch(self, stop).map(|p| p.socket).map_err(|e| e.to_string())
+    }
+}
+
+/// A console reached through PSN: the PSN session and the first hole punched to the console.
+/// The PSN session lives until the play session ends: dropping the link leaves it.
 pub struct RemoteLink {
+    session: Box<dyn PsnSession>,
     /// The first punched socket, connected to the console. Control runs on it.
-    pub ctrl: UdpSocket,
+    ctrl: UdpSocket,
     /// The console's address on that socket.
-    pub peer: SocketAddrV4,
-    /// The three values the PSN session agreed on; they stand in for the pairing PIN.
-    pub custom_data1: [u8; 16],
-    pub data1: [u8; 16],
-    pub data2: [u8; 16],
-    pub account_id: [u8; 8],
-    /// Called once, while control logs in. Whatever it owns (the PSN session) lives until
-    /// the play session ends.
-    pub punch_data: DataPunch,
+    peer: SocketAddrV4,
+}
+
+impl RemoteLink {
+    /// `first` is the session's first punch; control runs on it.
+    pub fn new(session: impl PsnSession, first: rp_psn::Punched) -> RemoteLink {
+        RemoteLink { session: Box::new(session), ctrl: first.socket, peer: first.peer }
+    }
+
+    /// The console's address as seen from here.
+    pub fn peer(&self) -> SocketAddrV4 {
+        self.peer
+    }
+
+    fn console(&self) -> Console {
+        match self.session.platform() {
+            rp_psn::Platform::Ps4 => Console::Ps4,
+            rp_psn::Platform::Ps5 => Console::Ps5,
+        }
+    }
 }
 
 /// The console behind a [`RemoteLink`].
@@ -89,7 +123,7 @@ impl Reach for Psn {
         // Measured on the stream socket during `open`; until then (and if that fails) the
         // stream uses `unmeasured`.
         cx.probe = Probe::Failed;
-        Ok(Console::Ps5)
+        Ok(self.link.console())
     }
 
     /// Registration, session request and control login over RUDP, the second hole punch and
@@ -180,7 +214,7 @@ impl Psn {
         }
         channel.ack().map_err(|e| io_fail("ctrl", e))?;
 
-        let (asked, data, measured) = login_punch_switch(&mut ctrl, &mut channel, &mut link.punch_data, cx.inner, cx.v)?;
+        let (asked, data, measured) = login_punch_switch(&mut ctrl, &mut channel, &mut |stop| link.session.punch(stop), cx.inner, cx.v)?;
         self.data = Some(data);
         Ok((Opened { target, rpcrypt, ctrl, io: Box::new(channel), asked }, measured))
     }
@@ -194,8 +228,9 @@ fn regist_on(link: &RemoteLink) -> Result<(RudpChannel, RegistResult), Fail> {
     let sock = link.ctrl.try_clone().map_err(|e| other(format!("udp clone: {e}")))?;
     let local = sock.local_addr().map_or_else(|_| regist::DEFAULT_LOCAL_ADDR.to_string(), |a| a.ip().to_string());
     let mut channel = RudpChannel::new(sock, u32::from_le_bytes(random()?), u32::from_le_bytes(random()?));
-    let secret = PsnSecret { custom_data1: link.custom_data1, data1: link.data1, data2: link.data2 };
-    let request = regist::Request::new_psn(Target::Ps5_1, &random()?, link.account_id, &local, &secret)
+    let s = link.session.regist_secret();
+    let secret = PsnSecret { custom_data1: s.custom_data1, data1: s.data1, data2: s.data2 };
+    let request = regist::Request::new_psn(link.console().newest_target(), &random()?, s.account_id, &local, &secret)
         .map_err(|e| other(e.to_string()))?;
     channel.handshake().map_err(|e| io_fail("registration", e))?;
     let response = channel.request(&request.bytes()).map_err(|e| io_fail("registration", e))?;
@@ -240,7 +275,7 @@ pub fn register_remote(link: RemoteLink, stop: &AtomicBool) -> Result<(RegistRes
 fn login_punch_switch(
     ctrl: &mut Ctrl,
     channel: &mut RudpChannel,
-    punch: &mut DataPunch,
+    punch: &mut (dyn FnMut(&AtomicBool) -> Result<UdpSocket, String> + Send),
     inner: &Inner,
     v: bool,
 ) -> Result<(bool, UdpSocket, Option<SenkushaResult>), Fail> {
@@ -315,6 +350,26 @@ fn drain(sock: &UdpSocket) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rp_proto::target::Target;
+
+    type DataPunch = Box<dyn FnMut(&AtomicBool) -> Result<UdpSocket, String> + Send>;
+
+    /// A PSN session that only knows its secret.
+    struct Unpunchable;
+
+    impl PsnSession for Unpunchable {
+        fn regist_secret(&self) -> rp_psn::RegistSecret {
+            rp_psn::RegistSecret { custom_data1: [1; 16], data1: [2; 16], data2: [3; 16], account_id: [4; 8] }
+        }
+
+        fn platform(&self) -> rp_psn::Platform {
+            rp_psn::Platform::Ps5
+        }
+
+        fn punch(&mut self, _: &AtomicBool) -> Result<UdpSocket, String> {
+            Err("not used".into())
+        }
+    }
     use rp_proto::ctrl::CtrlConfig;
     use rp_proto::rpcrypt::RpCrypt;
     use rp_audio::AudioSink as _;
@@ -447,15 +502,8 @@ mod tests {
     #[test]
     fn register_remote_stopped_first_sends_nothing() {
         let (client, console) = pair();
-        let link = RemoteLink {
-            peer: SocketAddrV4::new(Ipv4Addr::LOCALHOST, console.local_addr().unwrap().port()),
-            ctrl: client,
-            custom_data1: [1; 16],
-            data1: [2; 16],
-            data2: [3; 16],
-            account_id: [4; 8],
-            punch_data: Box::new(|_| Err("not used".into())),
-        };
+        let peer = SocketAddrV4::new(Ipv4Addr::LOCALHOST, console.local_addr().unwrap().port());
+        let link = RemoteLink::new(Unpunchable, rp_psn::Punched { socket: client, peer, same_network: true });
         let stop = AtomicBool::new(true);
         assert!(matches!(register_remote(link, &stop), Err(SessionError::Other(why)) if why == "stopped"));
         console.set_read_timeout(Some(Duration::from_millis(50))).unwrap();

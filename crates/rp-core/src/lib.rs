@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 use rp_proto::target::Console;
 
-pub use engine::reach::psn::{RemoteLink, register_remote};
+pub use engine::reach::psn::{PsnSession, RemoteLink, register_remote};
 pub use pair::{PairError, Pairing, pair};
 pub use regist_file::{RegistFile, hex};
 pub use netcheck::{Fix, Grade, Link, NetCheck};

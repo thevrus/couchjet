@@ -51,7 +51,7 @@ mod mac {
         let link = psn_cmd::link(name, &interrupt::HIT)?;
         show(opts, move |sink, events, opts| {
             // The keys come from the console during the session; none are stored.
-            let cfg = live::config_with_keys(IpAddr::V4(*link.peer.ip()), [0; 16], [0; 16], opts);
+            let cfg = live::config_with_keys(IpAddr::V4(*link.peer().ip()), [0; 16], [0; 16], opts);
             Session::start_remote(cfg, link, events, Box::new(sink), live::tuning(opts, play_report()))
         })
     }

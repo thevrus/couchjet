@@ -391,7 +391,7 @@ impl EngineStream {
                 let path_found = move |same_network| found.on_event(EngineEvent::PathFound { same_network });
                 match remote::link(&config.console_id, &filled.stop, &|| finding.on_event(EngineEvent::FindingPath), &path_found) {
                     // The keys are the console's to hand out in the session.
-                    Ok(link) if !filled.stop.load(Ordering::SeqCst) => match picture.config(IpAddr::V4(*link.peer.ip()), [0; 16], [0; 16]) {
+                    Ok(link) if !filled.stop.load(Ordering::SeqCst) => match picture.config(IpAddr::V4(*link.peer().ip()), [0; 16], [0; 16]) {
                         Ok(cfg) => {
                             filled.set(core::Session::start_remote(cfg, link, Arc::new(Bridge(events.clone())), video, tuning(events)));
                         }
