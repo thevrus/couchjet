@@ -473,7 +473,8 @@ private fun play(context: Context, c: Console) {
             .putExtra(StreamActivity.EXTRA_ADDRESS, c.address)
             .putExtra(StreamActivity.EXTRA_HOST_ID, c.hostId)
             .putExtra(StreamActivity.EXTRA_NAME, c.name)
-            .putExtra(StreamActivity.EXTRA_RESTING, c.state == ConsoleState.Resting),
+            .putExtra(StreamActivity.EXTRA_RESTING, c.state == ConsoleState.Resting)
+            .putExtra(StreamActivity.EXTRA_PS5, c.isPs5),
     )
 }
 
@@ -487,7 +488,8 @@ private fun playOverInternet(context: Context, c: Console) {
         Intent(context, StreamActivity::class.java)
             .putExtra(StreamActivity.EXTRA_ID, c.id)
             .putExtra(StreamActivity.EXTRA_INTERNET_ID, internet.id)
-            .putExtra(StreamActivity.EXTRA_NAME, c.name),
+            .putExtra(StreamActivity.EXTRA_NAME, c.name)
+            .putExtra(StreamActivity.EXTRA_PS5, c.isPs5),
     )
 }
 
@@ -692,7 +694,7 @@ private fun BatteryGlyph(level: Float, charging: Boolean, color: Color) {
 private fun Finding(library: Library, onAdd: () -> Unit, onSignIn: () -> Unit) {
     // Without a sign-in there is one more thing to try: the account can reach a console that
     // isn't on this network.
-    val signedOut = library.account == PsnAccount.SignedOut
+    val signedOut = library.account == SignInState.SignedOut
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val tv = context.isTv

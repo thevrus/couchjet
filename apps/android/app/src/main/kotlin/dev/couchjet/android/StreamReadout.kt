@@ -1,5 +1,7 @@
 package dev.couchjet.android
 
+import uniffi.rp_ffi.EngineStats
+
 import androidx.compose.ui.graphics.StrokeCap
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
@@ -85,7 +87,7 @@ internal fun ReadoutPanel(
     title: String,
     status: String,
     failed: Boolean,
-    stats: StreamStats,
+    stats: EngineStats,
     picture: String?,
     controller: String?,
     playingSince: Long?,

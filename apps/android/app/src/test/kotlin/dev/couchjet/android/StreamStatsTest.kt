@@ -1,25 +1,25 @@
 package dev.couchjet.android
 
 import java.util.Locale
-import uniffi.rp_ffi.EngineFix
-import uniffi.rp_ffi.EngineGrade
 import uniffi.rp_ffi.EngineStats
+import uniffi.rp_ffi.EngineUpscale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StreamStatsTest {
-    private val live = StreamStats(
-        rttMs = 12.4, fps = 60, mbps = 24.46, fpsNet = 30, fpsGenerated = 0, lossPct = 0.04,
-        framesDropped = 1234, framesLostNetwork = 1000, framesLate = 200, framesDroppedDisplay = 34, receiveMs = 2.25, decodeMs = 3.0, displayMs = 1.0,
+    private val live = EngineStats(
+        rttMs = 12.4f, fpsNet = 30f, fpsPresented = 60f, fpsGenerated = 0f, mbps = 24.46f, lossPct = 0.04f,
+        framesDropped = 1234uL, assemblyMs = 2.25f, decodeMs = 3.0f, glassMs = 1.0f, framegenBehind = false,
+        framesLostNetwork = 1000uL, framesLate = 200uL, framesDroppedDisplay = 34uL,
     )
 
-    private fun readout(s: StreamStats) = Readout(s, Locale.US)
+    private fun readout(s: EngineStats) = Readout(s, Locale.US)
 
     @Test
     fun `before the first report everything is a dash and the bar is empty`() {
-        val r = readout(StreamStats())
+        val r = readout(ZERO_STATS)
         assertEquals(listOf("–", "–", "–"), r.headlines.map { it.value })
         assertEquals(listOf("–", "–", "–"), r.stages.map { it.text })
         assertEquals(listOf("–", "–", "–", "–", "–", "–", "–"), r.rows.map { it.second })
@@ -49,41 +49,32 @@ class StreamStatsTest {
 
     @Test
     fun `made smoother appears only when the engine makes frames`() {
-        val rows = readout(live.copy(fpsGenerated = 30)).rows
+        val rows = readout(live.copy(fpsGenerated = 30f)).rows
         assertEquals("Made smoother" to "30 fps", rows[2])
         assertEquals(8, rows.size)
     }
 
     @Test
     fun `sharpened appears only while the picture is upscaled, with its GPU time once known`() {
-        assertEquals(7, readout(live.copy(upscale = UpscaleStatus(failed = true))).rows.size)
-        assertEquals("Sharpened" to "On", readout(live.copy(upscale = UpscaleStatus(on = true))).rows[2])
-        assertEquals("Sharpened" to "0.62 ms GPU", readout(live.copy(upscale = UpscaleStatus(on = true, gpuUs = 620))).rows[2])
-    }
-
-    @Test
-    fun `the packed upscale status unpacks as the engine packs it`() {
-        assertEquals(UpscaleStatus(), UpscaleStatus.of(0))
-        assertEquals(UpscaleStatus(on = true), UpscaleStatus.of(1L shl 63))
-        assertEquals(UpscaleStatus(failed = true, gpuUs = 1200), UpscaleStatus.of(1L shl 62 or 1201))
-        assertEquals(UpscaleStatus(on = true, gpuUs = 0), UpscaleStatus.of(1L shl 63 or 1))
-        assertEquals(UpscaleStatus(failed = true, unfit = true), UpscaleStatus.of(1L shl 62 or (1L shl 61)))
+        assertEquals(7, readout(live.copy(upscale = EngineUpscale(on = false, failed = true, unfit = false, gpuUs = null))).rows.size)
+        assertEquals("Sharpened" to "On", readout(live.copy(upscale = EngineUpscale(on = true, failed = false, unfit = false, gpuUs = null))).rows[2])
+        assertEquals("Sharpened" to "0.62 ms GPU", readout(live.copy(upscale = EngineUpscale(on = true, failed = false, unfit = false, gpuUs = 620u))).rows[2])
     }
 
     @Test
     fun `an unknown round trip is a dash while the rest shows`() {
-        val r = readout(live.copy(rttMs = 0.0))
+        val r = readout(live.copy(rttMs = 0f))
         assertEquals(listOf("60", "–", "24.5"), r.headlines.map { it.value })
     }
 
     @Test
     fun `an infinite round trip is a dash, not a number`() {
-        assertEquals("–", readout(live.copy(rttMs = Double.POSITIVE_INFINITY)).headlines[1].value)
+        assertEquals("–", readout(live.copy(rttMs = Float.POSITIVE_INFINITY)).headlines[1].value)
     }
 
     @Test
     fun `a data rate, loss or stage that is not a finite number is a dash and leaves the bar empty`() {
-        val r = readout(live.copy(mbps = Double.NaN, lossPct = Double.POSITIVE_INFINITY, decodeMs = Double.NaN))
+        val r = readout(live.copy(mbps = Float.NaN, lossPct = Float.POSITIVE_INFINITY, decodeMs = Float.NaN))
         assertEquals("–", r.headlines[2].value)
         assertEquals("Data lost" to "–", r.rows[2])
         assertEquals(listOf("2.3 ms", "–", "1.0 ms"), r.stages.map { it.text })
@@ -104,31 +95,14 @@ class StreamStatsTest {
     }
 
     @Test
-    fun `each engine field lands in its own stats field`() {
-        val s = StreamStats.of(
-            EngineStats(
-                rttMs = 11f, fpsNet = 22f, fpsPresented = 33f, fpsGenerated = 44f, mbps = 55f, lossPct = 6.5f,
-                framesDropped = 77uL, assemblyMs = 8.5f, decodeMs = 9.5f, glassMs = 10.5f, framegenBehind = false,
-                framesLostNetwork = 12uL, framesLate = 13uL, framesDroppedDisplay = 52uL,
-            ),
-        )
-        assertEquals(StreamStats(
-            rttMs = 11.0, fps = 33, mbps = 55.0, fpsNet = 22, fpsGenerated = 44, lossPct = 6.5,
-            framesDropped = 77, framesLostNetwork = 12, framesLate = 13, framesDroppedDisplay = 52, receiveMs = 8.5, decodeMs = 9.5, displayMs = 10.5,
-        ), s)
-    }
-
-    @Test
     fun `a rate that is not a number reads as zero`() {
-        val s = StreamStats.of(
-            EngineStats(
-                rttMs = 1f, fpsNet = Float.POSITIVE_INFINITY, fpsPresented = Float.NaN, fpsGenerated = Float.NEGATIVE_INFINITY,
-                mbps = 1f, lossPct = 0f, framesDropped = 0uL, assemblyMs = 0f, decodeMs = 0f, glassMs = 0f, framegenBehind = false,
-            ),
+        val s = EngineStats(
+            rttMs = 1f, fpsNet = Float.POSITIVE_INFINITY, fpsPresented = Float.NaN, fpsGenerated = Float.NEGATIVE_INFINITY,
+            mbps = 1f, lossPct = 0f, framesDropped = 0uL, assemblyMs = 0f, decodeMs = 0f, glassMs = 0f, framegenBehind = false,
         )
         assertEquals(0, s.fps)
-        assertEquals(0, s.fpsNet)
-        assertEquals(0, s.fpsGenerated)
+        assertEquals(0, s.fpsNetInt)
+        assertEquals(0, s.fpsGeneratedInt)
         assertFalse(s.measured)
     }
 
@@ -147,12 +121,6 @@ class StreamStatsTest {
     }
 
     @Test
-    fun `the picture is worded as on the Mac`() {
-        assertEquals("1920 × 1080 · H.265", pictureSummary(1920, 1080, hevc = true, hdr = false))
-        assertEquals("1280 × 720 · H.264 · HDR", pictureSummary(1280, 720, hevc = false, hdr = true))
-    }
-
-    @Test
     fun `the clock reads like the Mac's timer`() {
         assertEquals("0:00", playingFor(0))
         assertEquals("0:05", playingFor(5_999))
@@ -164,30 +132,5 @@ class StreamStatsTest {
     fun `the charge is a percentage, with charging after it`() {
         assertEquals("64%", chargeWords(0.64f, charging = false, Locale.US))
         assertEquals("100%, charging", chargeWords(1f, charging = true, Locale.US))
-    }
-
-    @Test
-    fun `the connection line is the engine's advice when it has something to say`() {
-        val great = NetVerdict(EngineGrade.GREAT, EngineFix.NONE, "Great: Wi-Fi, 5 ms")
-        assertEquals("Good", connectionStatus(null, 12.0))
-        assertEquals("Excellent", connectionStatus(null, 4.0))
-        assertEquals("Great: Wi-Fi, 5 ms", connectionStatus(great, 5.0))
-        assertEquals("Good", connectionStatus(great, 14.0))
-        val vpn = NetVerdict(EngineGrade.GREAT, EngineFix.TURN_OFF_VPN, "Turn off your VPN")
-        assertEquals("Turn off your VPN", connectionStatus(vpn, 14.0))
-        val ok = NetVerdict(EngineGrade.OK, EngineFix.USE_CABLE, "Good: Wi-Fi, 14 ms")
-        assertEquals("Good: Wi-Fi, 14 ms", connectionStatus(ok, 14.0))
-    }
-
-    @Test
-    fun `only a poor link or a VPN earns a notice, and only lost data or jitter suggests the light picture`() {
-        assertEquals(null, netNotice(NetVerdict(EngineGrade.OK, EngineFix.USE_CABLE, "x"), Quality.Auto))
-        assertEquals("Busy.", netNotice(NetVerdict(EngineGrade.POOR, EngineFix.SLOW_NETWORK, "Busy."), Quality.Auto))
-        assertEquals(
-            "Busy. Or set Picture to Smoothest on slow Wi-Fi.",
-            netNotice(NetVerdict(EngineGrade.POOR, EngineFix.WIFI_BUSY, "Busy."), Quality.Sharp),
-        )
-        assertEquals("Busy.", netNotice(NetVerdict(EngineGrade.POOR, EngineFix.UNEVEN, "Busy."), Quality.Light))
-        assertEquals("VPN.", netNotice(NetVerdict(EngineGrade.GREAT, EngineFix.TURN_OFF_VPN, "VPN."), Quality.Auto))
     }
 }

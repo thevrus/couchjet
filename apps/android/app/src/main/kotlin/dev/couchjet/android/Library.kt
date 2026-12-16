@@ -17,8 +17,6 @@ import java.io.File
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.nio.ByteBuffer
-import java.security.MessageDigest
-import java.text.Normalizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -103,24 +101,18 @@ data class Console(
          * The id of a console known only from the account. It may be kept (the last selection),
          * so it is a digest of the account's id for the console, not that id itself.
          */
-        fun internetOnlyId(internetId: String): String =
-            INTERNET_PREFIX + MessageDigest.getInstance("SHA-256").digest(internetId.toByteArray())
-                .take(8).joinToString("") { "%02x".format(it) }
+        fun internetOnlyId(internetId: String): String = uniffi.rp_ffi.internetOnlyId(internetId)
 
         /**
          * Console names compare without case, accents or the curly apostrophe: the PlayStation's
          * "Ann’s PS5" and a typed "Ann's PS5" are one name.
          */
-        fun sameName(a: String, b: String): Boolean {
-            fun plain(s: String) = Normalizer.normalize(s.replace('\u2019', '\''), Normalizer.Form.NFD)
-                .replace(Regex("\\p{Mn}+"), "")
-            return plain(a).equals(plain(b), ignoreCase = true)
-        }
+        fun sameName(a: String, b: String): Boolean = uniffi.rp_ffi.sameConsoleName(a, b)
     }
 }
 
 /** What the app knows of the PSN sign-in, from the last time PSN was asked. */
-enum class PsnAccount { Unknown, SignedIn, SignedOut }
+enum class SignInState { Unknown, SignedIn, SignedOut }
 
 /**
  * The consoles this phone knows, as on the Mac: kept between launches (only what shows a
@@ -142,7 +134,7 @@ class Library(private val context: Context) {
 
     /** The signed-in account's consoles, from the last answer PSN gave. In memory only. */
     private var linked: List<PsnLinkedConsole> = emptyList()
-    var account by mutableStateOf(PsnAccount.Unknown)
+    var account by mutableStateOf(SignInState.Unknown)
         private set
     /** Account consoles taken off the list, until the next sign-in. */
     private val hiddenInternet = mutableSetOf<String>()
@@ -225,7 +217,7 @@ class Library(private val context: Context) {
      * the internet. Offered once the search is done, until dismissed.
      */
     fun offersSignIn(c: Console): Boolean =
-        account == PsnAccount.SignedOut && !signInOfferDismissed && hasScanned && !isScanning &&
+        account == SignInState.SignedOut && !signInOfferDismissed && hasScanned && !isScanning &&
             c.isPaired && c.state == ConsoleState.Unreachable
 
     fun dismissSignInOffer() {
@@ -241,7 +233,7 @@ class Library(private val context: Context) {
         signInOfferDismissed = false
         if (Pairing.accountId(context) == null) {
             linked = emptyList()
-            account = PsnAccount.SignedOut
+            account = SignInState.SignedOut
             route()
         } else {
             refreshAccount(force = true)
@@ -260,12 +252,12 @@ class Library(private val context: Context) {
             // Signed out here: don't ask, or a refresh could bring the old sign-in back.
             if (Pairing.accountId(context) == null) throw PsnException.SignInNeeded()
             linked = withContext(Dispatchers.IO) { psnConsoles() }
-            account = PsnAccount.SignedIn
+            account = SignInState.SignedIn
         } catch (e: CancellationException) {
             throw e
         } catch (e: PsnException.SignInNeeded) {
             linked = emptyList()
-            account = PsnAccount.SignedOut
+            account = SignInState.SignedOut
         } catch (e: Throwable) {
             // PSN didn't answer (or the library didn't load): keep what the last answer said.
             Log.w("Couchjet", "PSN consoles: ${e.javaClass.simpleName}")
@@ -416,7 +408,7 @@ class Library(private val context: Context) {
         val next = met.map { it.copy(internet = mine[it.id]) } + alone.map { l ->
             Console(
                 id = Console.internetOnlyId(l.id), hostId = null, name = l.name, address = "",
-                state = ConsoleState.Unreachable, internet = l,
+                state = ConsoleState.Unreachable, internet = l, isPs5 = l.isPs5,
             )
         }
         if (next != consoles.toList()) {
@@ -428,7 +420,7 @@ class Library(private val context: Context) {
 
     private fun fromReply(f: FoundConsole): Console {
         val name = f.name ?: "PlayStation"
-        val id = f.hostId ?: "manual-${f.address}"
+        val id = f.hostId ?: uniffi.rp_ffi.manualConsoleId(f.address)
         return Console(
             id = id,
             hostId = f.hostId,

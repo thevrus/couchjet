@@ -842,13 +842,18 @@ impl From<core::SessionStats> for EngineStats {
 /// Off Android there is no upscale pass to report.
 #[cfg(target_os = "android")]
 fn upscale_now() -> Option<EngineUpscale> {
-    let packed = rp_media::android::upscale_status();
-    Some(EngineUpscale {
+    Some(decode_upscale(rp_media::android::upscale_status()))
+}
+
+/// Unpacks `rp_media::android::upscale_status`'s word: bit 63 on, 62 failed, 61 unfit for
+/// good, the low 32 bits the 95th-percentile GPU time in µs plus one (0 = unknown).
+fn decode_upscale(packed: u64) -> EngineUpscale {
+    EngineUpscale {
         on: packed >> 63 != 0,
         failed: (packed >> 62) & 1 != 0,
         unfit: (packed >> 61) & 1 != 0,
         gpu_us: u32::try_from(packed & 0xFFFF_FFFF).ok().filter(|v| *v != 0).map(|v| v - 1),
-    })
+    }
 }
 
 #[cfg(not(target_os = "android"))]
@@ -1508,6 +1513,52 @@ mod tests {
         // sha256("abc") begins ba7816bf8f01cfea: the id the apps have always derived.
         assert_eq!(internet_only_id("abc".into()), "psn-ba7816bf8f01cfea");
         assert_eq!(manual_console_id("192.168.1.20".into()), "manual-192.168.1.20");
+    }
+
+    #[test]
+    fn the_link_words_match_the_apps() {
+        assert_eq!(link_label(0.0), "Excellent");
+        assert_eq!(link_label(9.9), "Excellent");
+        assert_eq!(link_label(10.0), "Good");
+        assert_eq!(link_label(24.9), "Good");
+        assert_eq!(link_label(25.0), "Fair");
+        assert_eq!(video_format_summary(1920, 1080, true, true), "1920 \u{d7} 1080 \u{b7} H.265 \u{b7} HDR");
+        assert_eq!(video_format_summary(1280, 720, false, false), "1280 \u{d7} 720 \u{b7} H.264");
+    }
+
+    #[test]
+    fn connection_status_and_notice_follow_the_verdict_rules() {
+        let mut check = EngineNetCheck { grade: EngineGrade::Great, fix: EngineFix::None, advice: "Great: wired, 2 ms".into(), rtt_ms: Some(2.0), mtu: 1500, loss_pct: 0.0, jitter_ms: 0.0 };
+        // A great verdict gives way to the live label until the round trip is excellent again.
+        assert_eq!(connection_status(Some(check.clone()), 30.0), "Fair");
+        assert_eq!(connection_status(Some(check.clone()), 5.0), "Great: wired, 2 ms");
+        assert_eq!(connection_status(None, 30.0), "Fair");
+        check.fix = EngineFix::TurnOffVpn;
+        assert_eq!(connection_status(Some(check.clone()), 5.0), check.advice);
+        assert_eq!(net_notice(check.clone(), false).as_deref(), Some(check.advice.as_str()));
+
+        let mut busy = EngineNetCheck { grade: EngineGrade::Poor, fix: EngineFix::WifiBusy, advice: "Wi-Fi is busy.".into(), rtt_ms: None, mtu: 0, loss_pct: 5.0, jitter_ms: 9.0 };
+        assert_eq!(net_notice(busy.clone(), false).as_deref(), Some("Wi-Fi is busy. Or set Picture to Light."));
+        assert_eq!(net_notice(busy.clone(), true).as_deref(), Some("Wi-Fi is busy."));
+        busy.fix = EngineFix::SlowOnWifi;
+        assert_eq!(net_notice(busy, false).as_deref(), Some("Wi-Fi is busy."));
+        let calm = EngineNetCheck { grade: EngineGrade::Ok, fix: EngineFix::SlowOnWifi, advice: "Slow.".into(), rtt_ms: None, mtu: 0, loss_pct: 0.0, jitter_ms: 0.0 };
+        assert_eq!(net_notice(calm, false), None);
+    }
+
+    #[test]
+    fn the_packed_upscale_status_unpacks() {
+        assert_eq!(decode_upscale(0), EngineUpscale { on: false, failed: false, unfit: false, gpu_us: None });
+        assert_eq!(decode_upscale(1 << 63), EngineUpscale { on: true, failed: false, unfit: false, gpu_us: None });
+        assert_eq!(
+            decode_upscale((1 << 62) | 1201),
+            EngineUpscale { on: false, failed: true, unfit: false, gpu_us: Some(1200) }
+        );
+        assert_eq!(decode_upscale((1 << 63) | 1).gpu_us, Some(0));
+        assert_eq!(
+            decode_upscale((1 << 62) | (1 << 61)),
+            EngineUpscale { on: false, failed: true, unfit: true, gpu_us: None }
+        );
     }
 
     #[test]

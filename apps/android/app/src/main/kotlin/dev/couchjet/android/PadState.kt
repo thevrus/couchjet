@@ -7,26 +7,35 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import uniffi.rp_ffi.EngineButton
 import uniffi.rp_ffi.EngineController
+import uniffi.rp_ffi.buttonBit
 
-/** Button bits of `EngineController.buttons`. */
+/**
+ * Button bits of `EngineController.buttons`: rp-proto's wire bits, in `Button::ALL` order.
+ * The generated `EngineButton` enum is declared in that same order, so a bit is its ordinal;
+ * `buttonBit` in rp-ffi is the same rule on the Rust side. Not the FFI call itself: these are
+ * read by JVM unit tests, which have no native library to call it in.
+ */
 object Btn {
-    const val CROSS = 1u
-    const val CIRCLE = 2u
-    const val SQUARE = 4u
-    const val TRIANGLE = 8u
-    const val LEFT = 16u
-    const val RIGHT = 32u
-    const val UP = 64u
-    const val DOWN = 128u
-    const val L1 = 256u
-    const val R1 = 512u
-    const val L3 = 1024u
-    const val R3 = 2048u
-    const val OPTIONS = 4096u
-    const val CREATE = 8192u
-    const val TOUCHPAD = 16384u
-    const val PS = 32768u
+    val CROSS = bit(EngineButton.CROSS)
+    val CIRCLE = bit(EngineButton.CIRCLE)
+    val SQUARE = bit(EngineButton.SQUARE)
+    val TRIANGLE = bit(EngineButton.TRIANGLE)
+    val LEFT = bit(EngineButton.LEFT)
+    val RIGHT = bit(EngineButton.RIGHT)
+    val UP = bit(EngineButton.UP)
+    val DOWN = bit(EngineButton.DOWN)
+    val L1 = bit(EngineButton.L1)
+    val R1 = bit(EngineButton.R1)
+    val L3 = bit(EngineButton.L3)
+    val R3 = bit(EngineButton.R3)
+    val OPTIONS = bit(EngineButton.OPTIONS)
+    val CREATE = bit(EngineButton.CREATE)
+    val TOUCHPAD = bit(EngineButton.TOUCHPAD)
+    val PS = bit(EngineButton.PS)
+
+    private fun bit(button: EngineButton): UInt = 1u shl button.ordinal
 }
 
 /** A stick position, -1..1 per axis, with +y down as on screen. */

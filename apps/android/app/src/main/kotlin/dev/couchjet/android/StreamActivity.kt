@@ -73,15 +73,24 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.rp_ffi.EngineCodec
 import uniffi.rp_ffi.EngineConfig
 import uniffi.rp_ffi.EngineEvent
 import uniffi.rp_ffi.EngineEvents
 import uniffi.rp_ffi.EngineFailure
 import uniffi.rp_ffi.EngineFix
 import uniffi.rp_ffi.EngineLink
+import uniffi.rp_ffi.EngineNetCheck
+import uniffi.rp_ffi.EngineStats
 import uniffi.rp_ffi.EngineRemoteConfig
 import uniffi.rp_ffi.EngineStream
 import uniffi.rp_ffi.FfiException
+import uniffi.rp_ffi.SessionSummary
+import uniffi.rp_ffi.connectionStatus
+import uniffi.rp_ffi.failureText
+import uniffi.rp_ffi.netNotice
+import uniffi.rp_ffi.pictureFor
+import uniffi.rp_ffi.videoFormatSummary
 import uniffi.rp_ffi.consoleKeys
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.EaseInOut
@@ -163,6 +172,8 @@ class StreamActivity : ComponentActivity() {
     private var lastConnecting = Phase.Connecting(waking = false, resting = false)
     /** Played over the internet: the console's PSN id, from the intent, in memory only. */
     private var internetId: String? = null
+    /** The console is a PS5: HDR asks gate on it, in the engine (`pictureFor`). */
+    private var isPs5 = true
     /** This screen's hold on [Live], which tells Home a game is open. */
     private val liveOwner = Live.newOwner()
 
@@ -178,7 +189,7 @@ class StreamActivity : ComponentActivity() {
     private var controlsVisible by mutableStateOf(true)
 
     /** The engine's latest report; dashes until the first one of a stream. */
-    private var stats by mutableStateOf(StreamStats())
+    private var stats by mutableStateOf(ZERO_STATS)
 
     /** The quick menu (the readout and its controls) is up. While it is, nothing reaches the console: the pad's keys and sticks drive the menu instead. */
     private var statsOpen by mutableStateOf(false)
@@ -187,7 +198,7 @@ class StreamActivity : ComponentActivity() {
     private var controllerCharge by mutableStateOf<String?>(null)
 
     /** The engine's connection verdict for this stream; null until it lands, and again from a reconnect on. */
-    private var netCheck by mutableStateOf<NetVerdict?>(null)
+    private var netCheck by mutableStateOf<EngineNetCheck?>(null)
     /** This game so far, summed up for the end screen (SessionSummary.kt). */
     private var game = SessionSummary()
     private var route by mutableStateOf<PlayRoute?>(null)
@@ -374,6 +385,7 @@ class StreamActivity : ComponentActivity() {
         consoleId = intent.getStringExtra(EXTRA_ID) ?: hostId ?: "manual-$address"
         // Over the internet there is no waking from here: PSN asks the console itself.
         resting = internetId == null && intent.getBooleanExtra(EXTRA_RESTING, false)
+        isPs5 = intent.getBooleanExtra(EXTRA_PS5, true)
         phase = if (preview) Phase.Streaming else Phase.Connecting(waking = resting, resting = resting)
         val keysDir = File(filesDir, "keys").absolutePath
         retry = { holder?.let { startStream(it, address, hostId, name, keysDir) } }
@@ -557,7 +569,7 @@ class StreamActivity : ComponentActivity() {
         switchingTo = name
         lastSwitching = name
         try {
-            s.changePicture(quality.rows(fit()).toUInt(), quality.highQuality, wantHdr)
+            s.changePicture(pictureFor(quality.rows(fit()).toUInt(), AppSettings.of(this).frameRate.toUInt(), wantHdr, displayHdr, isPs5, quality.highQuality))
             runningQuality = quality
             askedHdr = wantHdr
         } catch (e: Exception) {
@@ -650,7 +662,7 @@ class StreamActivity : ComponentActivity() {
     private fun menuModel() = QuickMenuModel(
         consoleName = consoleName,
         status = turnOffNotice ?: if (turningOff) "Turning off…"
-        else listOfNotNull(connectionStatus(netCheck, stats.rttMs), route?.title).joinToString(" · "),
+        else listOfNotNull(connectionStatus(check = netCheck, rttMs = stats.rttMs), route?.title).joinToString(" · "),
         failed = turnOffNotice != null,
         stats = stats,
         picture = pictureNow,
@@ -671,7 +683,7 @@ class StreamActivity : ComponentActivity() {
 
     private fun startStream(holder: SurfaceHolder, address: String, hostId: String?, name: String, keysDir: String) {
         stopStream()
-        stats = StreamStats()
+        stats = ZERO_STATS
         game = SessionSummary()
         val remote = internetId
         // Over the internet needs no keys of this device's: the console hands them out in the session.
@@ -690,10 +702,10 @@ class StreamActivity : ComponentActivity() {
         // Settings are read once per stream; a change in Settings applies to the next one.
         val settings = AppSettings.of(this)
         displayHdr = runCatching { display?.isHdr == true }.getOrDefault(false)
-        val picture = settings.picture(fit(), displayHdr)
+        val picture = settings.picture(fit(), displayHdr, isPs5)
         // What the quick menu reads for this session.
         runningQuality = settings.quality
-        askedHdr = picture.hdr
+        askedHdr = picture.codec == EngineCodec.H265_HDR
         soundMuted = settings.muted
         netCheck = null
         route = if (remote == null) PlayRoute.HomeNetwork else null
@@ -707,17 +719,16 @@ class StreamActivity : ComponentActivity() {
         rumbleStrength = settings.vibrationStrength
         gamepads.setMap(settings.buttonMap)
         // Smoother motion costs GPU time; the device's Battery game mode turns it off.
-        NativeWindow.smootherMotion(settings.smootherMotion && !batteryGameMode())
-        NativeWindow.sharperPicture(settings.sharperPictureOn)
+        val smootherMotion = settings.smootherMotion && !batteryGameMode()
+        val sharperPicture = settings.sharperPictureOn
         // The same picture and sound as on the LAN; only how the console is found differs.
         val remoteConfig = remote?.let {
             EngineRemoteConfig(
                 consoleId = it,
-                height = picture.height.toUInt(),
-                fps = picture.fps.toUInt(),
-                hdr = picture.hdr,
+                picture = picture,
                 microphone = false,
-                highQuality = picture.highQuality,
+                smootherMotion = smootherMotion,
+                sharperPicture = sharperPicture,
             )
         }
         val lanConfig = keys?.let {
@@ -725,14 +736,13 @@ class StreamActivity : ComponentActivity() {
                 host = address,
                 registKey = it.registKey,
                 rpKey = it.rpKey,
-                height = picture.height.toUInt(),
-                fps = picture.fps.toUInt(),
-                hdr = picture.hdr,
+                picture = picture,
                 microphone = false,
-                highQuality = picture.highQuality,
+                smootherMotion = smootherMotion,
+                sharperPicture = sharperPicture,
             )
         }
-        val asked = "${picture.height}p, ${picture.fps} fps, HDR ${if (picture.hdr) "on" else "off"}, " +
+        val asked = "${picture.height}p, ${picture.fps} fps, HDR ${if (picture.codec == EngineCodec.H265_HDR) "on" else "off"}, " +
             "more bitrate ${if (picture.highQuality) "on" else "off"}"
         val report = Diagnostics.log.begin(
             asked, overInternet = remoteConfig != null, secrets = listOfNotNull(name, address, hostId, consoleId, remote),
@@ -771,6 +781,7 @@ class StreamActivity : ComponentActivity() {
             val detail = when (e) {
                 is FfiException.InvalidConfig -> e.detail
                 is FfiException.Refused -> e.detail
+                else -> e.message ?: "the engine refused"
             }
             Log.w(TAG, "start failed: $detail")
             Diagnostics.log.end(report, "could not start: $detail")
@@ -816,7 +827,12 @@ class StreamActivity : ComponentActivity() {
     }
 
     private fun handle(event: EngineEvent) {
-        game.on(event, streaming = phase is Phase.Streaming, changingPicture = switchingTo != null)
+        when (event) {
+            is EngineEvent.Stats -> if (phase is Phase.Streaming) game.addStats(event.stats)
+            is EngineEvent.NetCheck -> game.measured(event.check)
+            EngineEvent.Reconnecting -> game.restarted(phase is Phase.Streaming && switchingTo == null)
+            else -> {}
+        }
         when (event) {
             EngineEvent.Waking -> phase = Phase.Connecting(waking = true, resting = resting)
             // After Waking, Connecting means the console is up: the screen stops saying "Waking up…".
@@ -830,7 +846,7 @@ class StreamActivity : ComponentActivity() {
                 phase = Phase.Reconnecting
                 Live.connecting(liveOwner, consoleId)
                 statsOpen = false
-                stats = StreamStats()
+                stats = ZERO_STATS
                 netCheck = null // the verdict is measured again
                 heldNotice = null // it was about the connection before this
                 rumble(0f, 0f) // the console may not get to send a stop
@@ -843,7 +859,7 @@ class StreamActivity : ComponentActivity() {
                 resting = false
                 passcodeWrong = null
                 switchingTo = null
-                pictureNow = pictureSummary(event.width.toInt(), event.height.toInt(), event.hevc, event.hdr)
+                pictureNow = videoFormatSummary(event.width, event.height, event.hevc, event.hdr)
                 if (playingSince == null) playingSince = SystemClock.elapsedRealtime()
             }
             is EngineEvent.PasscodeNeeded -> passcodeWrong = event.wrong
@@ -865,20 +881,19 @@ class StreamActivity : ComponentActivity() {
             // Adaptive triggers: Android has no API for a controller's trigger motors, so the
             // effects can't reach a DualSense connected to the phone.
             is EngineEvent.Stats -> {
-                val upscale = UpscaleStatus.of(NativeWindow.upscaleStatus())
-                stats = StreamStats.of(event.stats).copy(upscale = upscale)
+                stats = event.stats
                 // Only a stream that asked for it can find the device unfit for it. Remembered for
                 // this app and OS build, so later streams start without it.
-                if (upscale.unfit) AppSettings.of(this).let { if (it.sharperPictureOn) it.markSharperPictureTooSlow() }
+                if (event.stats.upscale?.unfit == true) AppSettings.of(this).let { if (it.sharperPictureOn) it.markSharperPictureTooSlow() }
                 tellFramegenBehind()
             }
             // Bad Wi-Fi or a VPN in the way gets a notice over the game; any other advice waits
             // in the quick menu's connection line. With the menu up, the notice waits for it to close.
             is EngineEvent.NetCheck -> {
-                val v = NetVerdict(event.check.grade, event.check.fix, event.check.advice)
+                val v = event.check
                 netCheck = v
                 if (phase !is Phase.Streaming) return
-                val text = netNotice(v, runningQuality)
+                val text = netNotice(v, runningQuality == Quality.Light)
                 if (text == null) {
                     heldNotice = null // a newer, better verdict replaces one still waiting
                     return
@@ -970,28 +985,12 @@ class StreamActivity : ComponentActivity() {
     private fun steady(level: Float): VibrationEffect =
         VibrationEffect.createWaveform(longArrayOf(1000), intArrayOf((level.coerceIn(0f, 1f) * 255).roundToInt()), 0)
 
-    /** As the Apple app words them; the PSN step and status go to the log only. */
+    /** The failure in the words every app shares (`failureText` in rp-ffi); the PSN step and
+     * status, and the engine's own message behind the generic copy, go to the log only. */
     private fun failureMessage(f: EngineFailure): String {
-        val name = consoleName
-        val overInternet = internetId != null
-        return when (f) {
-            EngineFailure.Unreachable ->
-                if (overInternet) "$name isn’t answering. Make sure it’s plugged in and connected to the internet, then try again."
-                else "Couldn’t reach your PlayStation. Check that it is on and on the same network."
-            EngineFailure.CannotWake -> "Couldn’t wake your PlayStation. Turn it on and try again."
-            EngineFailure.Busy -> "Someone else is playing $name remotely. When they stop, try again."
-            EngineFailure.RemotePlayOff -> "Remote Play is turned off on $name. On your PlayStation, go to Settings ›\u00A0System ›\u00A0Remote Play and turn on Enable Remote Play."
-            EngineFailure.ConnectionLost ->
-                if (overInternet) "The connection to $name dropped. Over the internet, a game can’t pick up where it left off on its own. Try again to get back in."
-                else "The connection to your PlayStation was lost."
-            EngineFailure.SignInNeeded -> "Your PlayStation Network sign-in has run out. Sign in again in Settings, then try again."
-            is EngineFailure.PsnUnavailable -> {
-                Log.w(TAG, "PSN refused: ${f.detail}")
-                "PlayStation Network couldn’t start this connection. Check your internet connection and try again in a moment."
-            }
-            EngineFailure.NoPath -> "Couldn’t find a path to $name from this network. Some networks, like hotel or office Wi-Fi, don’t let games through. Try another network or your phone’s hotspot."
-            is EngineFailure.Other -> "Something went wrong: ${f.message}"
-        }
+        if (f is EngineFailure.PsnUnavailable) Log.w(TAG, "PSN refused: ${f.detail}")
+        if (f is EngineFailure.Other) Log.w(TAG, "engine failure: ${f.message}")
+        return failureText(f, consoleName, isPs5, internetId != null)
     }
 
     @Composable
@@ -1048,7 +1047,7 @@ class StreamActivity : ComponentActivity() {
                         key = consoleId,
                         title = f.title,
                         // A game that ran says how it went: the delay, the drops and the likely cause.
-                        message = if (game.isWorthShowing) listOfNotNull(f.message, game.line, game.cause).joinToString("\n") else f.message,
+                        message = if (game.isWorthShowing()) listOfNotNull(f.message, game.line(), game.cause()).joinToString("\n") else f.message,
                         primary = if (f.canRetry) "Try Again" to { retry() } else "Close" to { finish() },
                         secondary = if (f.canRetry) "Close" to { finish() } else null,
                     )
@@ -1293,6 +1292,7 @@ class StreamActivity : ComponentActivity() {
         /** The console's PSN id, for play over the internet. Never saved or logged. */
         const val EXTRA_INTERNET_ID = "internetId"
         const val EXTRA_PREVIEW = "preview"
+        const val EXTRA_PS5 = "ps5"
         private const val IDLE_MS = 5 * 60_000L
         private const val END_SHOWN_MS = 3_000L
         /** How long the connecting screen takes to open onto the game: the lift, then the opening. */

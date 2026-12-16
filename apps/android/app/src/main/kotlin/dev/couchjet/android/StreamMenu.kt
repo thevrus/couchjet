@@ -1,5 +1,7 @@
 package dev.couchjet.android
 
+import uniffi.rp_ffi.EngineStats
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -84,7 +86,7 @@ data class QuickMenuModel(
     /** The connection in plain words, or what went wrong turning the console off ([failed]). */
     val status: String,
     val failed: Boolean,
-    val stats: StreamStats,
+    val stats: EngineStats,
     /** "1920 × 1080 · H.265"; null until the console has said. */
     val picture: String?,
     /** The pad's charge as words; null with no pad, or one that can't say. */

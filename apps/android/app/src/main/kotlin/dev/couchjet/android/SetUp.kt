@@ -82,7 +82,9 @@ import uniffi.rp_ffi.pairConsole
 import uniffi.rp_ffi.pairConsolePsn
 import uniffi.rp_ffi.psnLoginUrl
 import uniffi.rp_ffi.psnRedirectUrl
+import uniffi.rp_ffi.psnAccount
 import uniffi.rp_ffi.psnSignIn
+import uniffi.rp_ffi.psnSignOut
 
 /**
  * Glue between the setup sheet and `rp-ffi`'s pairing calls, as `Pairing.swift` on Apple. All
@@ -91,18 +93,17 @@ import uniffi.rp_ffi.psnSignIn
  * overwrites a console's existing keys (Rust renames them to `.regist.bak`).
  */
 object Pairing {
-    private fun prefs(context: Context) = context.getSharedPreferences("psn", Context.MODE_PRIVATE)
+    /** The PSN account ID registration needs, from the kept sign-in in the token store (the
+     * one owner of the sign-in; this app keeps no copy of its own). */
+    fun accountId(context: Context): String? = psnAccount()?.accountId
 
-    /** The PSN account ID registration needs. Not a secret, but personal: kept on this phone only. */
-    fun accountId(context: Context): String? = prefs(context).getString("accountId", null)
+    /** The PSN name shown as "Signed in as …", from the kept sign-in. */
+    fun onlineId(context: Context): String? = psnAccount()?.onlineId?.takeIf { it.isNotBlank() }
 
-    /** The PSN name shown as "Signed in as …". */
-    fun onlineId(context: Context): String? = prefs(context).getString("onlineId", null)?.takeIf { it.isNotBlank() }
-
-    /** Also drops the kept PSN sign-in: play over the internet stops until the next sign-in. */
+    /** Drops the kept PSN sign-in in the token store: play over the internet stops until the
+     * next sign-in, and a token refresh still answering is not saved back over it (rp-psn). */
     fun signOut(context: Context) {
-        prefs(context).edit().clear().apply()
-        KeystoreTokenStore(context).forget()
+        runCatching { psnSignOut() }
         accountChanged()
     }
 
@@ -112,9 +113,7 @@ object Pairing {
      * refused): setup works, play over the internet will ask to sign in again. As on the Mac.
      */
     suspend fun finishSignIn(context: Context, redirect: String): Boolean {
-        KeystoreTokenStore(context).reopen()
         val account = withContext(Dispatchers.IO) { psnSignIn(redirect) }
-        prefs(context).edit().putString("accountId", account.accountId).putString("onlineId", account.onlineId).apply()
         accountChanged()
         if (!account.kept) Log.w("Couchjet", "sign-in not kept: the keystore refused")
         return account.kept

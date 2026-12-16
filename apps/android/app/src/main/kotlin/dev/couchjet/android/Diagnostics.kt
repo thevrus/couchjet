@@ -12,7 +12,9 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.rp_ffi.EngineEvent
+import uniffi.rp_ffi.PanicRecord
 import uniffi.rp_ffi.keepPanics
+import uniffi.rp_ffi.lastPanic
 
 /**
  * What Settings › Help › Copy report puts on the clipboard: the app and system versions, the
@@ -231,25 +233,26 @@ object LastCrash {
     fun section(context: Context, nowMs: Long = System.currentTimeMillis()): String? {
         val folder = folder(context)
         fun recent(name: String) = File(folder, name).takeIf { it.exists() && nowMs - it.lastModified() < KEEP_MS }?.readText()
+        fun recentFile(name: String) = File(folder, name).exists() && nowMs - File(folder, name).lastModified() < KEEP_MS
         val exit = context.getSystemService(ActivityManager::class.java)
             .getHistoricalProcessExitReasons(context.packageName, 0, 5)
             .firstOrNull { it.reason in crashReasons && nowMs - it.timestamp < KEEP_MS }
             ?.let { exitText(it.reason, it.timestamp, it.description) }
-        return text(recent("panic.txt"), recent("kotlin.txt"), exit)
+        // The engine panic is read back through rp-ffi; the file's age still decides "recent".
+        return text(if (recentFile("panic.txt")) lastPanic() else null, recent("kotlin.txt"), exit)
     }
 
-    fun text(panic: String?, kotlin: String?, exit: String?): String? =
-        listOfNotNull(panic?.takeIf { it.isNotBlank() }?.let(::panicText), kotlin, exit)
+    fun text(panic: PanicRecord?, kotlin: String?, exit: String?): String? =
+        listOfNotNull(panic?.let(::panicText), kotlin, exit)
             .map { it.trim() }.filter { it.isNotEmpty() }.takeIf { it.isNotEmpty() }?.joinToString("\n\n")
 
-    /** The engine's `key=value` panic file as two lines. */
-    fun panicText(file: String): String {
-        val fields = file.lines().mapNotNull { line ->
-            line.indexOf('=').takeIf { it > 0 }?.let { line.substring(0, it) to line.substring(it + 1) }
-        }.toMap()
-        val time = fields["at"]?.toLongOrNull()?.let { Instant.ofEpochSecond(it).toString() } ?: "unknown time"
-        return "Engine panicked, $time, thread ${fields["thread"] ?: "unknown"} at ${fields["location"] ?: "unknown"}\n" +
-            "  ${fields["message"] ?: "(no message)"}"
+    /** The engine's last panic as two lines. `at` 0 means the file carried no time. */
+    fun panicText(panic: PanicRecord): String {
+        val time = if (panic.at > 0uL) Instant.ofEpochSecond(panic.at.toLong()).toString() else "unknown time"
+        val thread = panic.thread.takeIf { it.isNotEmpty() } ?: "unknown"
+        val location = panic.location.takeIf { it.isNotEmpty() } ?: "unknown"
+        val message = panic.message.takeIf { it.isNotEmpty() } ?: "(no message)"
+        return "Engine panicked, $time, thread $thread at $location\n  $message"
     }
 
     /** The first frames, then each "Caused by" with a few of its own: the root cause is often last. */

@@ -1,5 +1,8 @@
 package dev.couchjet.android
 
+import uniffi.rp_ffi.EngineCodec
+import uniffi.rp_ffi.EnginePicture
+
 import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,6 +43,19 @@ class SettingsTest {
     private val prefs = MemoryPrefs()
     private val settings = AppSettings(prefs)
 
+    // The engine's ladder as a fake: JVM tests have no native library for the real `pictureFor`
+    // (its rule is tested in Rust); these tests check the settings wiring into it.
+    private val fakeChoose: (UInt, UInt, Boolean, Boolean, Boolean, Boolean) -> EnginePicture =
+        { rows, fps, wantHdr, screenHdr, ps5, sharpest ->
+            EnginePicture(
+                height = listOf(540u, 720u, 1080u).firstOrNull { it >= rows } ?: 1080u,
+                fps = fps,
+                codec = if (wantHdr && screenHdr && ps5) EngineCodec.H265_HDR else EngineCodec.H265,
+                highQuality = sharpest,
+                bitrateKbps = null,
+            )
+        }
+
     @Test
     fun `a fresh install streams as before the settings existed, fitted to the screen`() {
         assertEquals(Quality.Auto, settings.quality)
@@ -51,7 +67,10 @@ class SettingsTest {
         assertEquals(1f, settings.volume, 0f)
         assertFalse(settings.muted)
         // A 1080p phone in landscape: 1080 rows, 60 fps, SDR, normal bitrate.
-        assertEquals(Picture(1080, 60, hdr = false, highQuality = false), settings.picture(fitRows(2400, 1080), true))
+        assertEquals(
+            EnginePicture(1080u, 60u, EngineCodec.H265, highQuality = false, bitrateKbps = null),
+            settings.picture(fitRows(2400, 1080), displayHdr = true, isPs5 = true, choose = fakeChoose),
+        )
     }
 
     @Test
@@ -87,9 +106,15 @@ class SettingsTest {
     fun `the picture setting reaches the config`() {
         settings.quality = Quality.Sharp
         settings.frameRate = 30
-        assertEquals(Picture(1080, 30, hdr = false, highQuality = true), settings.picture(540, false))
+        assertEquals(
+            EnginePicture(1080u, 30u, EngineCodec.H265, highQuality = true, bitrateKbps = null),
+            settings.picture(540, displayHdr = false, isPs5 = true, choose = fakeChoose),
+        )
         settings.quality = Quality.Light
-        assertEquals(Picture(540, 30, hdr = false, highQuality = false), settings.picture(1080, false))
+        assertEquals(
+            EnginePicture(540u, 30u, EngineCodec.H265, highQuality = false, bitrateKbps = null),
+            settings.picture(1080, displayHdr = false, isPs5 = true, choose = fakeChoose),
+        )
     }
 
     @Test
@@ -100,17 +125,19 @@ class SettingsTest {
         assertEquals(1080, fitRows(1920, 1080))
         assertEquals(1080, fitRows(2400, 1080)) // 20:9 phone: 1080-row picture
         assertEquals(720, fitRows(1600, 720))   // 1600x720 phone: the picture is 1280x720
-        assertEquals(1080, fitRows(3200, 1440)) // never past what a console streams
+        assertEquals(1440, fitRows(3200, 1440)) // raw rows to cover; the engine's ladder caps the ask at 1080
         assertEquals(720, fitRows(720, 1600))   // portrait reads the same
     }
 
     @Test
     fun `HDR is asked for only when it is on and the screen shows it`() {
         settings.hdr = true
-        assertTrue(settings.picture(1080, displayHdr = true).hdr)
-        assertFalse(settings.picture(1080, displayHdr = false).hdr)
+        assertEquals(EngineCodec.H265_HDR, settings.picture(1080, displayHdr = true, isPs5 = true, choose = fakeChoose).codec)
+        assertEquals(EngineCodec.H265, settings.picture(1080, displayHdr = false, isPs5 = true, choose = fakeChoose).codec)
+        // A PS4 never gets the HDR ask.
+        assertEquals(EngineCodec.H265, settings.picture(1080, displayHdr = true, isPs5 = false, choose = fakeChoose).codec)
         settings.hdr = false
-        assertFalse(settings.picture(1080, displayHdr = true).hdr)
+        assertEquals(EngineCodec.H265, settings.picture(1080, displayHdr = true, isPs5 = true, choose = fakeChoose).codec)
     }
 
     @Test

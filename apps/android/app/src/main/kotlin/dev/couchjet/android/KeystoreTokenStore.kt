@@ -65,9 +65,6 @@ class KeystoreTokenStore(context: Context) : PsnTokenStore {
     }
 
     override fun save(blob: ByteArray) = synchronized(lock) {
-        // A token refresh that was under way when the person signed out must not bring the
-        // sign-in back.
-        if (signedOut) throw failed("signed out")
         val sealed = try {
             seal(key(), blob)
         } catch (e: KeyPermanentlyInvalidatedException) {
@@ -103,18 +100,6 @@ class KeystoreTokenStore(context: Context) : PsnTokenStore {
             !file.exists() || file.delete()
         }.getOrDefault(false)
         if (!gone) throw failed("couldn't remove the saved sign-in")
-    }
-
-    /** Signing out on this device: the sign-in is removed, and saves are refused until [reopen]. */
-    fun forget() = synchronized(lock) {
-        signedOut = true
-        runCatching { clear() }
-        Unit
-    }
-
-    /** Before a new sign-in: saves are taken again. */
-    fun reopen() = synchronized(lock) {
-        signedOut = false
     }
 
     /** Whether a sign-in is kept, without unlocking it. */
@@ -169,8 +154,6 @@ class KeystoreTokenStore(context: Context) : PsnTokenStore {
     private companion object {
         val LOCK = Any()
 
-        /** Set by [forget] for the life of the process, or until [reopen]. Guarded by [LOCK]. */
-        @Volatile var signedOut = false
         const val KEYSTORE = "AndroidKeyStore"
         const val ALIAS = "couchjet.psn-sign-in"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

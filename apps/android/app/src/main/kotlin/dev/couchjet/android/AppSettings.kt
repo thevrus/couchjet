@@ -1,10 +1,13 @@
 package dev.couchjet.android
 
+import uniffi.rp_ffi.EnginePicture
+import uniffi.rp_ffi.pictureFor
+
 import android.content.Context
 import android.content.SharedPreferences
 
 /** The most rows a console streams. A PS5 Pro refuses 1440p, so 1080 is the cap (as on the Apple apps). */
-const val MAX_ROWS = 1080
+const val FULL_HD_ROWS = 1080
 
 /** The Picture setting. Automatic fits the picture to the screen. */
 enum class Quality(val title: String) {
@@ -16,7 +19,7 @@ enum class Quality(val title: String) {
     /** Rows to ask for. Sharpest and Balanced both ask for the most and differ only in [highQuality]. */
     fun rows(fit: Int): Int = when (this) {
         Auto -> fit
-        Sharp, Balanced -> MAX_ROWS
+        Sharp, Balanced -> FULL_HD_ROWS
         Light -> 540
     }
 
@@ -32,12 +35,9 @@ fun fitRows(widthPx: Int, heightPx: Int): Int {
     val long = maxOf(widthPx, heightPx)
     val short = minOf(widthPx, heightPx)
     val pictureWidth = minOf(long, short * 16 / 9)
-    val pictureRows = pictureWidth * 9 / 16
-    return listOf(540, 720, MAX_ROWS).firstOrNull { it >= pictureRows } ?: MAX_ROWS
+    // The rows to cover; the engine's picture ladder turns this into a stream size.
+    return pictureWidth * 9 / 16
 }
-
-/** What a stream asks the console for: the picture part of the engine config. */
-data class Picture(val height: Int, val fps: Int, val hdr: Boolean, val highQuality: Boolean)
 
 /**
  * The app's settings, in the shared "couchjet" preferences. The button symbols live under the key
@@ -139,8 +139,16 @@ class AppSettings(
      * TODO: Apple also requires a PS5 for HDR; gate on the console model once the library
      * (b5's Library.kt) knows it.
      */
-    fun picture(fit: Int, displayHdr: Boolean) =
-        Picture(quality.rows(fit), frameRate, hdr && displayHdr, quality.highQuality)
+    /** What a stream asks the console for: the engine picks the size (the ladder and the
+     * 1080 cap) and gates HDR on the screen and the console being a PS5. */
+    fun picture(
+        fit: Int,
+        displayHdr: Boolean,
+        isPs5: Boolean,
+        // The engine's ladder by default; injectable so JVM unit tests (no native library)
+        // can check the wiring without calling into it. The ladder itself is tested in Rust.
+        choose: (targetRows: UInt, fps: UInt, wantHdr: Boolean, screenHdr: Boolean, isPs5: Boolean, sharpest: Boolean) -> EnginePicture = ::pictureFor,
+    ) = choose(quality.rows(fit).toUInt(), frameRate.toUInt(), hdr, displayHdr, isPs5, quality.highQuality)
 
     companion object {
         private const val QUALITY = "picture.quality"

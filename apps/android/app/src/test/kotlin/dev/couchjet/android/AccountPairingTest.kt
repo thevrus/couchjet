@@ -8,7 +8,7 @@ import uniffi.rp_ffi.PsnLinkedConsole
 import uniffi.rp_ffi.PsnPairingException
 
 class AccountPairingTest {
-    private val linked = PsnLinkedConsole("duid", "Den", true)
+    private val linked = PsnLinkedConsole("duid", "Den", true, true)
 
     private fun console(isPs5: Boolean = true, isPaired: Boolean = false, internet: PsnLinkedConsole? = null) =
         Console("a", "a", "Den", "10.0.0.2", ConsoleState.Ready, isPaired = isPaired, isPs5 = isPs5, internet = internet)
@@ -19,7 +19,7 @@ class AccountPairingTest {
         assertFalse(console().canPairThroughAccount)
         assertFalse(console(isPaired = true, internet = linked).canPairThroughAccount)
         assertFalse(console(isPs5 = false, internet = linked).canPairThroughAccount)
-        assertFalse(console(internet = PsnLinkedConsole("duid", "Den", false)).canPairThroughAccount)
+        assertFalse(console(internet = PsnLinkedConsole("duid", "Den", false, true)).canPairThroughAccount)
     }
 
     /** Plain words for every failure: no semicolon, no em dash, no PSN detail. */

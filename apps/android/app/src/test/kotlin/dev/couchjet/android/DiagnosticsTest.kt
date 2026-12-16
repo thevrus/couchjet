@@ -70,8 +70,8 @@ class DiagnosticsTest {
 
     @Test
     fun `crash goes in and is redacted`() {
-        val crash = LastCrash.text("at=0\nthread=net\nlocation=a.rs:1\nmessage=no route to 10.0.0.2\n", null, null)
-        assertEquals("Engine panicked, 1970-01-01T00:00:00Z, thread net at a.rs:1\n  no route to 10.0.0.2", crash)
+        val crash = LastCrash.text(uniffi.rp_ffi.PanicRecord(at = 0uL, thread = "net", location = "a.rs:1", message = "no route to 10.0.0.2"), null, null)
+        assertEquals("Engine panicked, unknown time, thread net at a.rs:1\n  no route to 10.0.0.2", crash)
         val text = Diagnostics.text(DiagnosticsLog(), device, crash)
         assertTrue(text.contains("Last crash\nEngine panicked"))
         assertTrue(text.contains("no route to <address>"))
@@ -80,7 +80,7 @@ class DiagnosticsTest {
     @Test
     fun `cuts home folders, container ids and saved consoles`() {
         val crash = LastCrash.text(
-            "at=0\nthread=net\nlocation=a.rs:1\nmessage=open /Users/jane.doe/Library/x and /home/jd/y failed for Den PS5",
+            uniffi.rp_ffi.PanicRecord(at = 0uL, thread = "net", location = "a.rs:1", message = "open /Users/jane.doe/Library/x and /home/jd/y failed for Den PS5"),
             "App stopped\n  at /data/0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9/tmp",
             null,
         )
@@ -113,7 +113,7 @@ class DiagnosticsTest {
     @Test
     fun `no crash files means no section`() {
         assertNull(LastCrash.text(null, null, null))
-        assertNull(LastCrash.text("  ", "", null))
+        assertNull(LastCrash.text(null, "", null))
     }
 
     @Test
