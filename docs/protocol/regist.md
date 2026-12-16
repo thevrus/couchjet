@@ -341,7 +341,7 @@ Test-vector gaps: no vector for a full >=10 request payload, `aeropause` (>=10) 
 
 ## 6. Registration through PSN (no PIN)
 
-Implemented, PS5 only. Not yet checked against a console as a pairing of its own (every `rp play --psn` session runs the same exchange).
+Implemented for PS5 and PS4; the PS4-over-PSN pairing path is wired through the apps but has not been checked against a live PS4. Not yet checked against a console as a pairing of its own (every `rp play --psn` session runs the same exchange).
 
 **Inputs.** A PSN session with the console and the first hole punched (`rp_psn::Remote::punch`). `Remote::regist_secret()` gives `customData1` (published by the console to the session), `data1` and `data2` (the random values this client sent with the start command) and the 8-byte account id. These stand in for the PIN.
 
@@ -349,7 +349,7 @@ Implemented, PS5 only. Not yet checked against a console as a pairing of its own
 
 **Transport.** One RUDP exchange on the punched socket (`RudpChannel`): INIT and COOKIE handshake, the request as one session message, the whole response in one datagram, then an ack and the console's FINISH. The response is parsed as in section 3.
 
-**Two callers, one helper.** `regist_on` in `crates/rp-core/src/engine/remote.rs` runs the steps above for both:
+**Two callers, one helper.** `regist_on` in `crates/rp-core/src/engine/reach/psn.rs` runs the steps above for both:
 - `rp play --psn`: the session request and control login follow on the same channel. The keys live only for that session.
 - `rp_core::register_remote` (`rp psn register`): stops after registration. No session request and no control connection. It returns the keys together with the link, and the caller saves the keys before it drops the link (dropping leaves the PSN session, a network call a second Ctrl-C could cut short). `RegistFile::from_result` turns the result into a normal `.regist` file (target, nickname, MAC, both keys), saved by `RegistFile::save` like a PIN pairing.
 

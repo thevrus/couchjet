@@ -450,7 +450,7 @@ impl EngineStream {
 
     /// 48 kHz mono float samples, any count. Ignored when the mic is off for this session.
     pub fn push_mic_pcm(&self, samples: Vec<f32>) {
-        let Ok(mut mic) = self.mic.lock() else { return };
+        let mut mic = rp_sys::lock(&self.mic);
         if let (Some(enc), Some(session)) = (mic.as_mut(), self.slot.get()) {
             // A failed block is dropped inside the encoder; nothing useful to report per frame.
             let _ = enc.push(&samples, |frame| session.push_mic_frame(frame));

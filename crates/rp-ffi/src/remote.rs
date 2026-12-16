@@ -129,8 +129,9 @@ pub fn psn_consoles() -> Result<Vec<PsnLinkedConsole>, PsnError> {
 }
 
 /// Who signed in, from the kept sign-in alone (no request): the account to pair with and the
-/// PSN name to show. `None` when no sign-in is kept. The sign-in's one owner is the token
-/// store, so the app keeps no copy of its own.
+/// PSN name to show. `None` when no sign-in is kept or the store cannot be read; the app shows
+/// its signed-out state either way. The sign-in's one owner is the token store, so the app
+/// keeps no copy of its own.
 #[uniffi::export]
 pub fn psn_account() -> Option<crate::pairing::PsnAccount> {
     let who = account().saved_account().ok().flatten()?;

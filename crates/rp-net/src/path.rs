@@ -95,12 +95,13 @@ mod ifaddrs {
     use std::ffi::CStr;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-    /// Every IPv4/IPv6 address of every interface, from `getifaddrs(3)`; empty if it fails.
+    /// Every IPv4/IPv6 address of every interface, from `getifaddrs(3)`; `None` when they
+    /// cannot be listed, which is not the same as none.
     pub(super) fn list() -> Option<Vec<IfAddr>> {
         let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
         // SAFETY: `head` is a valid out-pointer; on success the list is freed below.
         if unsafe { libc::getifaddrs(&mut head) } != 0 {
-            return Some(Vec::new());
+            return None;
         }
         let mut out = Vec::new();
         let mut cur = head;

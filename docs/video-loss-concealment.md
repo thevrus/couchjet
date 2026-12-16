@@ -6,7 +6,7 @@ until the IDR arrived. Now, for H.265, the client keeps decoding after a loss. I
 the frames that predict from a picture the decoder never got. An IDR is a fallback for when that
 goes on for too long.
 
-Code: `crates/rp-proto/src/hevc.rs` (the reader), `crates/rp-proto/src/frame.rs`
+Code: `crates/rp-proto/src/media/hevc.rs` (the reader), `crates/rp-proto/src/media/frame.rs`
 (`FrameAssemblerConfig::conceal_loss`), `crates/rp-core/src/stream/ref_gate.rs` (`RefGate`), and
 its hook in `MediaRx`'s frame path.
 

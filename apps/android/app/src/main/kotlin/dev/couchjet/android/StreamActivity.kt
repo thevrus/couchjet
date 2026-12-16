@@ -199,7 +199,7 @@ class StreamActivity : ComponentActivity() {
 
     /** The engine's connection verdict for this stream; null until it lands, and again from a reconnect on. */
     private var netCheck by mutableStateOf<EngineNetCheck?>(null)
-    /** This game so far, summed up for the end screen (SessionSummary.kt). */
+    /** This game so far, summed up for the end screen (the engine's SessionSummary). */
     private var game = SessionSummary()
     private var route by mutableStateOf<PlayRoute?>(null)
     /** What the console sends, as words; null until it has said. */

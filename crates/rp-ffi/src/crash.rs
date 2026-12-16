@@ -101,7 +101,7 @@ mod tests {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(|info| {
             if std::thread::current().name() == Some("crash-describe") {
-                *SEEN.lock().unwrap() = describe(info, "engine", 7);
+                *rp_sys::lock(&SEEN) = describe(info, "engine", 7);
             }
         }));
         let result = std::thread::Builder::new()
@@ -111,7 +111,7 @@ mod tests {
             .join();
         panic::set_hook(previous);
         assert!(result.is_err());
-        let text = SEEN.lock().unwrap().clone();
+        let text = rp_sys::lock(&SEEN).clone();
         assert!(text.starts_with("at=7\nthread=engine\nlocation=rp-ffi/src/crash.rs:"), "{text}");
         assert!(text.ends_with("message=bad frame 3 | second line\n"), "{text}");
     }
