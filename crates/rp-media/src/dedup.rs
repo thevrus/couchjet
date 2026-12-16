@@ -23,6 +23,11 @@
 //!
 //! The thresholds are in 8-bit luma levels. They have not been checked
 //! against a stream from our own console yet.
+//!
+//! A cut is a different test from that level. The sampled luma is averaged down to a
+//! 128×72 picture and split into 32 blocks. Each block is slid over the new picture, and the
+//! pair is a cut when the median of those best matches is still poor. A pan finds its blocks
+//! nearby, so a fast camera turn is motion. Nothing is blended across a cut.
 
 /// Every `STEP`-th luma sample is looked at, in both directions: a sixteenth of the plane,
 /// 130 000 samples of a 1080p picture. A quarter would also work; the mean over a sixteenth
@@ -52,10 +57,19 @@ const DECAY: f64 = 0.93;
 /// A sampled value counts as changed when it moved by more than this many levels.
 const CHANGED: u8 = 6;
 
-/// A change this large between two pictures is a cut, not motion: this mean difference with
-/// this share of the samples changed. Nothing should be blended across it.
-const CUT_MEAN: f64 = 35.0;
-const CUT_SHARE: f64 = 0.75;
+/// The picture a cut is judged on: a box average of the sampled luma, wide by tall.
+const GRID_W: usize = 128;
+const GRID_H: usize = 72;
+/// Blocks the search slides, across then down. 16×18 of them fill the grid: 32 blocks.
+const BLOCK_W: usize = 16;
+const BLOCK_H: usize = 18;
+/// How far a block may slide, in grid pixels, and the step between tries.
+const SEARCH_X: i32 = 12;
+const SEARCH_Y: i32 = 6;
+const SEARCH_STEP: i32 = 2;
+/// Median best-match error, in luma of 0 to 1, above which the pair is a cut. Measured on
+/// 30 fps console capture: ordinary pairs stayed under 0.043 and cuts landed at 0.12 to 0.13.
+const CUT_MEDIAN: f32 = 0.07;
 
 /// A new picture that differs from the one before by this little is the same picture again as
 /// far as the eye goes: an encoder still refining a still screen, a clock ticking in a corner.
@@ -130,6 +144,9 @@ pub struct Detector {
     last_new: f64,
     /// How the frame last looked at differed from the picture it was compared with.
     measured: Option<Difference>,
+    /// [`GRID_W`]×[`GRID_H`] luma of the last new picture, each sample in 0..1. Empty until
+    /// a picture has been kept.
+    grid: Vec<f32>,
 }
 
 impl Detector {
@@ -161,14 +178,18 @@ impl Detector {
         let difference = self.difference(size);
         self.measured = difference;
         let repeat = self.classify(difference.map(|d| d.mean));
+        // A repeat keeps the last new picture, so its grid would be thrown away.
+        let grid = (!repeat).then(|| coarse(&self.sampled, sampled_size(size))).flatten();
+        let cut = difference.is_some() && grid.as_ref().is_some_and(|grid| shot_cut(&self.grid, grid));
         if !repeat {
+            self.grid = grid.unwrap_or_default();
             std::mem::swap(&mut self.reference, &mut self.sampled);
             self.size = size;
         }
         let new = difference.filter(|_| !repeat);
         Seen {
             repeat,
-            cut: new.is_some_and(|d| d.mean > CUT_MEAN && d.changed > CUT_SHARE),
+            cut,
             still: new.is_some_and(|d| d.mean < STILL_MEAN && d.changed < STILL_SHARE),
         }
     }
@@ -184,6 +205,7 @@ impl Detector {
     pub fn reset(&mut self) {
         self.measured = None;
         self.reference.clear();
+        self.grid.clear();
         self.motion = 0.0;
         self.last_new = 0.0;
     }
@@ -224,6 +246,77 @@ impl Detector {
         }
         repeat
     }
+}
+
+/// Box-averages `samples`, a packed luma image of `size`, down to the cut grid. `None` when
+/// the buffer is not that image.
+fn coarse(samples: &[u8], size: (usize, usize)) -> Option<Vec<f32>> {
+    let (width, height) = size;
+    if width == 0 || height == 0 || samples.len() != width * height {
+        return None;
+    }
+    let mut grid = vec![0.0; GRID_W * GRID_H];
+    for y in 0..GRID_H {
+        let y0 = y * height / GRID_H;
+        let y1 = (y0 + 1).max((y + 1) * height / GRID_H);
+        for x in 0..GRID_W {
+            let x0 = x * width / GRID_W;
+            let x1 = (x0 + 1).max((x + 1) * width / GRID_W);
+            let mut sum = 0u64;
+            let mut count = 0u64;
+            for row in y0..y1 {
+                for sample in &samples[row * width + x0..row * width + x1] {
+                    sum += u64::from(*sample);
+                    count += 1;
+                }
+            }
+            grid[y * GRID_W + x] = sum as f32 / count as f32 / 255.0;
+        }
+    }
+    Some(grid)
+}
+
+/// True when sliding each block of `previous` over `current` still leaves a poor median
+/// match. Both are the cut grid.
+fn shot_cut(previous: &[f32], current: &[f32]) -> bool {
+    if previous.len() != GRID_W * GRID_H || current.len() != previous.len() {
+        return false;
+    }
+    let mut errors = [0.0f32; (GRID_W / BLOCK_W) * (GRID_H / BLOCK_H)];
+    let mut block = 0;
+    for by in (0..GRID_H).step_by(BLOCK_H) {
+        for bx in (0..GRID_W).step_by(BLOCK_W) {
+            let mut best = f32::MAX;
+            let mut dy = -SEARCH_Y;
+            while dy <= SEARCH_Y {
+                let mut dx = -SEARCH_X;
+                while dx <= SEARCH_X {
+                    let fits = bx as i32 + dx >= 0
+                        && by as i32 + dy >= 0
+                        && bx as i32 + dx + BLOCK_W as i32 <= GRID_W as i32
+                        && by as i32 + dy + BLOCK_H as i32 <= GRID_H as i32;
+                    if fits {
+                        let mut sad = 0.0f32;
+                        for ky in 0..BLOCK_H {
+                            let row_a = (by + ky) * GRID_W + bx;
+                            let row_b = ((by as i32 + dy) as usize + ky) * GRID_W + (bx as i32 + dx) as usize;
+                            for kx in 0..BLOCK_W {
+                                sad += (previous[row_a + kx] - current[row_b + kx]).abs();
+                            }
+                        }
+                        best = best.min(sad / (BLOCK_W * BLOCK_H) as f32);
+                    }
+                    dx += SEARCH_STEP;
+                }
+                dy += SEARCH_STEP;
+            }
+            errors[block] = best;
+            block += 1;
+        }
+    }
+    errors.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
+    let middle = errors.len() / 2;
+    0.5 * (errors[middle - 1] + errors[middle]) > CUT_MEDIAN
 }
 
 #[cfg(test)]
@@ -355,6 +448,79 @@ mod tests {
         assert!(look(&mut detector, &cut).cut);
         assert_eq!(look(&mut detector, &pan(11.0)), Seen { cut: true, ..Seen::default() });
         assert_eq!(look(&mut detector, &pan(12.0)), Seen::default(), "motion again");
+    }
+
+    /// A shift large enough that the mean luma test calls it a cut. The blocks still find the
+    /// picture, so it is motion. A second picture built differently does not match.
+    #[test]
+    fn a_fast_pan_is_motion_and_a_different_picture_is_a_cut() {
+        fn mix(x: usize, y: usize) -> u8 {
+            let n = x.wrapping_mul(374761393) ^ y.wrapping_mul(668265263);
+            (n >> 16) as u8
+        }
+        fn field(shift: usize, turned: bool) -> Vec<u8> {
+            let mut bytes = vec![0u8; STRIDE * H];
+            for y in 0..H {
+                for x in 0..W {
+                    let sx = x + shift;
+                    bytes[y * STRIDE + x] = if turned { mix(y, sx) } else { mix(sx, y) };
+                }
+            }
+            bytes
+        }
+        let mut detector = Detector::default();
+        assert!(!look(&mut detector, &field(0, false)).cut, "nothing to compare with");
+        let shifted = look(&mut detector, &field(4, false));
+        assert!(!shifted.repeat && !shifted.cut, "a pan of four pixels: {shifted:?}");
+        assert!(look(&mut detector, &field(4, true)).cut, "a different picture");
+    }
+
+    /// At 1080p the samples are averaged down to the grid, unlike the small pictures above. A
+    /// picture of no repeating pattern, `(dx, dy)` pixels along. `scene` picks a different one.
+    fn landscape(dx: f64, dy: f64, scene: f64) -> Vec<u8> {
+        const W: usize = 1920;
+        const H: usize = 1080;
+        const STRIDE: usize = 1984;
+        let mut bytes = vec![0u8; STRIDE * H];
+        for y in 0..H {
+            for x in 0..W {
+                let (u, v) = (x as f64 + dx, y as f64 + dy);
+                let luma = 128.0
+                    + 45.0 * (u / (90.0 + 20.0 * scene) + 0.6 * (v / 70.0).sin()).sin()
+                    + 35.0 * (v / 55.0 + u / (140.0 - 30.0 * scene) + scene).sin()
+                    + 20.0 * (u / 37.0 - v / 61.0 + 2.0 * scene).sin();
+                bytes[y * STRIDE + x] = luma.clamp(0.0, 255.0) as u8;
+            }
+        }
+        bytes
+    }
+
+    fn look_1080(detector: &mut Detector, bytes: &[u8]) -> Seen {
+        detector.look(&Plane {
+            bytes,
+            stride: 1984,
+            width: 1920,
+            height: 1080,
+        })
+    }
+
+    #[test]
+    fn at_1080p_pans_within_reach_are_motion_and_the_rest_are_cuts() {
+        let from = landscape(0.0, 0.0, 0.0);
+        let judge = |next: &[u8]| {
+            let mut detector = Detector::default();
+            look_1080(&mut detector, &from);
+            look_1080(&mut detector, next)
+        };
+        // Off the search lattice in both directions: 37 by 11 pixels is 2.5 by 0.7 grid pixels.
+        let seen = judge(&landscape(37.0, 11.0, 0.0));
+        assert!(!seen.repeat && !seen.cut, "an off-lattice pan: {seen:?}");
+        // 150 pixels is ten grid pixels, inside the twelve a block may slide.
+        let seen = judge(&landscape(150.0, 0.0, 0.0));
+        assert!(!seen.repeat && !seen.cut, "a fast pan: {seen:?}");
+        // 300 pixels is twenty grid pixels, beyond the reach of a block.
+        assert!(judge(&landscape(300.0, 0.0, 0.0)).cut, "a pan past the search");
+        assert!(judge(&landscape(0.0, 0.0, 1.0)).cut, "a different scene");
     }
 
     #[test]

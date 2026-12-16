@@ -1,0 +1,311 @@
+// Library window. Near-black, PlayStation blue, a white Play button.
+// The game is not drawn here.
+
+component Step inherits HorizontalLayout {
+    in property <string> text;
+    spacing: 12px;
+    alignment: start;
+
+    Rectangle {
+        width: 24px;
+        height: 22px;
+        Rectangle {
+            width: 5px;
+            height: 5px;
+            border-radius: 3px;
+            background: #9aabbc;
+            x: (parent.width - self.width) / 2;
+            y: 8px;
+        }
+    }
+
+    Text {
+        text: root.text;
+        color: #d5dee8;
+        font-size: 16px;
+        wrap: word-wrap;
+        vertical-stretch: 1;
+    }
+}
+
+component PillButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <length> button-width: 280px;
+    callback clicked;
+
+    in property <bool> hug: false;
+    in property <bool> enabled: true;
+    opacity: enabled ? 1 : 0.45;
+    width: hug ? max(132px, label.preferred-width + 36px) : button-width;
+    height: 44px;
+    horizontal-stretch: 0;
+    border-radius: 22px;
+    background: primary ? (touch.pressed ? #e4e4e4 : touch.has-hover ? #f4f4f4 : white) : (touch.pressed ? #ffffff2a : touch.has-hover ? #ffffff1c : #ffffff12);
+    animate background { duration: 120ms; easing: ease-out; }
+
+    label := Text {
+        x: 16px;
+        width: parent.width - 32px;
+        height: 100%;
+        text: root.label;
+        color: primary ? #141414 : white;
+        font-size: primary ? 18px : 16px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+        accessible-role: button;
+        accessible-label: root.label;
+        accessible-enabled: root.enabled;
+    }
+}
+
+component Welcome inherits Rectangle {
+    in property <bool> searching;
+    callback searched;
+
+    VerticalLayout {
+        width: 480px;
+        x: (parent.width - self.width) / 2;
+        alignment: center;
+        padding: 40px;
+
+        Text {
+            text: "Find your PlayStation";
+            color: white;
+            font-size: 32px;
+            font-weight: 700;
+            letter-spacing: -0.4px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        VerticalLayout {
+            padding-top: 24px;
+            spacing: 14px;
+            Step { text: "Turn your PlayStation on, or leave it asleep (rest mode)."; }
+            Step { text: "On your PS5, turn on Enable Remote Play in Settings › System › Remote Play."; }
+            Step { text: "Keep it on the same network as this PC."; }
+            Step { text: "If Windows Firewall asks about Couchjet, choose Allow access."; }
+        }
+
+        VerticalLayout {
+            padding-top: 32px;
+            spacing: 12px;
+            alignment: center;
+            PillButton {
+                label: searching ? "Searching…" : "Search This Network";
+                enabled: !searching;
+                primary: true;
+                clicked => { root.searched(); }
+            }
+        }
+    }
+}
+
+component Missing inherits Rectangle {
+    in property <bool> searching;
+    callback searched;
+
+    VerticalLayout {
+        width: 480px;
+        x: (parent.width - self.width) / 2;
+        alignment: center;
+        padding: 40px;
+
+        Text {
+            text: "No PlayStation found yet";
+            color: white;
+            font-size: 32px;
+            font-weight: 700;
+            letter-spacing: -0.4px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        VerticalLayout {
+            padding-top: 24px;
+            spacing: 14px;
+            Step { text: "Turn your PlayStation on, or leave it asleep (rest mode)."; }
+            Step { text: "On your PS5, turn on Enable Remote Play in Settings › System › Remote Play."; }
+            Step { text: "Keep it on the same network as this PC."; }
+        }
+
+        VerticalLayout {
+            padding-top: 32px;
+            spacing: 12px;
+            alignment: center;
+            PillButton {
+                label: searching ? "Searching…" : "Search Again";
+                enabled: !searching;
+                primary: true;
+                clicked => { root.searched(); }
+            }
+        }
+    }
+}
+
+component ConsolePage inherits Rectangle {
+    in property <string> name;
+    in property <bool> smoother;
+    in property <string> status;
+    callback toggled;
+
+    VerticalLayout {
+        alignment: end;
+        padding-left: 40px;
+        padding-right: 40px;
+        padding-bottom: 40px;
+        spacing: 0;
+
+        Text {
+            text: name;
+            color: white;
+            font-size: 44px;
+            font-weight: 700;
+            letter-spacing: -0.8px;
+            wrap: word-wrap;
+        }
+
+        Rectangle { height: 2px; }
+
+        Text {
+            text: status;
+            color: #c5d0dc;
+            font-size: 20px;
+            font-weight: 500;
+        }
+
+        HorizontalLayout {
+            padding-top: 24px;
+            PillButton {
+                label: "Play";
+                primary: true;
+                hug: true;
+                enabled: false;
+            }
+        }
+
+        VerticalLayout {
+            padding-top: 12px;
+            Text {
+                text: "Playing from this window comes next.";
+                color: #c5d0dc;
+                font-size: 16px;
+                wrap: word-wrap;
+            }
+        }
+
+        Rectangle { height: 32px; }
+
+        row := TouchArea {
+            height: 64px;
+            mouse-cursor: pointer;
+            clicked => { root.toggled(); }
+            accessible-role: button;
+            accessible-label: "Smoother motion";
+            accessible-checkable: true;
+            accessible-checked: smoother;
+
+            HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: "Smoother motion";
+                        color: white;
+                        font-size: 16px;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: "Turns 30 fps games into 60. Adds about 20 ms to what you press.";
+                        color: #c5d0dc;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 44px;
+                    height: 26px;
+                    border-radius: 13px;
+                    background: smoother ? #0070D1 : #24303c;
+                    animate background { duration: 150ms; easing: ease-out; }
+
+                    Rectangle {
+                        width: 22px;
+                        height: 22px;
+                        border-radius: 11px;
+                        background: white;
+                        y: 2px;
+                        x: smoother ? 20px : 2px;
+                        animate x { duration: 150ms; easing: ease-out; }
+                    }
+                }
+                }
+            }
+        }
+    }
+}
+
+export component Library inherits Window {
+    in-out property <string> screen: "welcome";
+    in-out property <string> console: "";
+    in-out property <string> status: "";
+    in-out property <bool> smoother: true;
+    in-out property <bool> searching: false;
+    callback search();
+    callback toggle-smoother();
+
+    title: "Couchjet";
+    preferred-width: 960px;
+    preferred-height: 640px;
+    min-width: 480px;
+    min-height: 520px;
+    background: #030814;
+    default-font-size: 16px;
+
+    // Quiet version of the glossy backdrop: a little blue at the top, then ink.
+    Rectangle {
+        background: @linear-gradient(180deg, #071422 0%, #030814 36%);
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                if (root.screen != "console") { root.search(); }
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if root.screen == "welcome": Welcome {
+        searching: root.searching;
+        searched => { root.search(); }
+    }
+    if root.screen == "missing": Missing {
+        searching: root.searching;
+        searched => { root.search(); }
+    }
+    if root.screen == "console": ConsolePage {
+        name: root.console;
+        smoother: root.smoother;
+        status: root.status;
+        toggled => { root.toggle-smoother(); }
+    }
+
+    init => { keys.focus(); }
+}

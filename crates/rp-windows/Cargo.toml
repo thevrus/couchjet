@@ -1,0 +1,25 @@
+[package]
+name = "rp-windows"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Couchjet library window. The game opens in its own window."
+build = "build.rs"
+
+# The window needs Slint, about 390 crates. It is off by default so the workspace gates on the
+# Mac build the screen logic without it. Windows builds, and a look on the Mac, turn it on:
+# `cargo run -p rp-windows --features window -- --preview`.
+[features]
+window = ["dep:slint", "dep:slint-build"]
+
+[[bin]]
+name = "couchjet"
+path = "src/main.rs"
+required-features = ["window"]
+
+[dependencies]
+rp-proto = { path = "../rp-proto" }
+slint = { version = "1.19.1", optional = true }
+
+[build-dependencies]
+slint-build = { version = "1.19.1", optional = true }
