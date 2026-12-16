@@ -847,6 +847,7 @@ fn upscale_now() -> Option<EngineUpscale> {
 
 /// Unpacks `rp_media::android::upscale_status`'s word: bit 63 on, 62 failed, 61 unfit for
 /// good, the low 32 bits the 95th-percentile GPU time in µs plus one (0 = unknown).
+#[cfg(any(target_os = "android", test))]
 fn decode_upscale(packed: u64) -> EngineUpscale {
     EngineUpscale {
         on: packed >> 63 != 0,
