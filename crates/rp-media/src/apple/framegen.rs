@@ -14,7 +14,8 @@
 //! slot, half a frame interval, after that, so every real frame reaches the screen later than
 //! it would have: by the time the processor takes plus that half interval. Probed on an M5 at about 10.6 ms a
 //! frame for 1080p (tools/vt-probe, 2026-11-27), 8-bit video-range NV12 only, so HDR streams
-//! and anything larger than 1920x1080 pass through untouched.
+//! and anything larger than 1920x1080 pass through untouched (the rule is [`pace::fits`]; here
+//! VideoToolbox itself enforces it, by refusing the format or the size).
 //!
 //! Two threads do the work. The decode callback leaves the newest frame in a one-frame slot
 //! and returns. The first thread ([`FrameGen::run`]) interpolates and gives both frames a slot
@@ -63,7 +64,7 @@ use super::hud::Hud;
 use super::still::Locked;
 use super::{Counters, Frame, FrameTimes, Shared, interactive_qos, lock, present};
 use crate::dedup::{Detector, Seen};
-use crate::pace::{self, Arrival, DueFrame, DueVerdict, Gone, Pacer, Turn};
+use crate::pace::{self, Arrival, DueFrame, DueVerdict, Gone, Pacer, Progress, Turn};
 
 const ENV: &str = "RP_MEDIA_FRAMEGEN";
 
@@ -82,9 +83,6 @@ const OUTPUTS: usize = 6;
 
 /// How often the idle thread checks whether the sink is gone.
 const POLL: Duration = Duration::from_millis(100);
-
-/// Real frames between two lines of the progress report on stderr.
-const REPORT_EVERY: u32 = 300;
 
 /// Frames between two looks at the display's refresh rate, which changes only when the window
 /// moves to another display: about a second.
@@ -392,7 +390,7 @@ impl FrameGen {
         let trace = std::env::var(TRACE_ENV).as_deref() == Ok("1");
         // When the first frame arrived, for the trace's times.
         let mut started_us = None;
-        let mut report = Report::default();
+        let mut report = Progress::default();
         // The display's refresh rate, and frames since it was last asked for.
         let (mut refresh, mut refresh_age) = (REFRESH_HZ, 0u32);
 
@@ -431,13 +429,13 @@ impl FrameGen {
                         report.left_out += 1;
                         shared.counters.framegen_left_out.fetch_add(1, Relaxed);
                     }
-                    report.frame(self, pacer.behind());
+                    report_progress(&mut report, self, pacer.behind());
                     continue;
                 }
                 // Watched only: the decode callback has presented it.
                 Turn::Watched => {
                     before = Some(image);
-                    report.frame(self, pacer.behind());
+                    report_progress(&mut report, self, pacer.behind());
                     continue;
                 }
                 Turn::Show { between } => between,
@@ -451,7 +449,7 @@ impl FrameGen {
                 if made.is_some() {
                     report.made(took_us);
                 }
-                report.paused += u32::from(pacer.ran(took_us));
+                report.rests += u32::from(pacer.ran(took_us));
                 made
             });
 
@@ -482,7 +480,7 @@ impl FrameGen {
             // only one that presents, so frames stay in order.
             self.schedule(&shared.counters, epoch, slots.real, true, frame);
             before = Some(image);
-            report.frame(self, pacer.behind());
+            report_progress(&mut report, self, pacer.behind());
         }
     }
 }
@@ -707,53 +705,20 @@ pub(super) fn output_buffer(size: (usize, usize)) -> Option<CFRetained<CVImageBu
     Some(unsafe { CFRetained::from_raw(out) })
 }
 
-/// A line on stderr every [`REPORT_EVERY`] real frames, so a test run can be judged.
-#[derive(Default)]
-struct Report {
-    frames: u32,
-    made: u32,
-    made_us: u64,
-    /// Frames that repeated the picture before them, and how many of those were not shown.
-    repeats: u32,
-    left_out: u32,
-    /// Times the processor was found too slow and rested.
-    paused: u32,
-    /// Generated frames thrown away to catch up with the display.
-    skipped: u32,
-    /// Generated frames not made: a cut, or a picture that stood still.
-    held: u32,
-}
-
-impl Report {
-    fn made(&mut self, took_us: u64) {
-        self.made += 1;
-        self.made_us += took_us;
+/// A line on stderr every [`pace::REPORT_EVERY`] real frames, so a test run can be judged: the
+/// shared [`Progress`], then what was lost, replaced and given up on the way to the screen.
+fn report_progress(progress: &mut Progress, frames: &FrameGen, behind: bool) {
+    if !progress.frame() {
+        return;
     }
-
-    fn frame(&mut self, frames: &FrameGen, behind: bool) {
-        self.frames += 1;
-        if self.frames < REPORT_EVERY {
-            return;
-        }
-        let lost = &frames.lost;
-        let (lost_real, lost_made) = (lost[0].swap(0, Relaxed), lost[1].swap(0, Relaxed));
-        let replaced = frames.replaced.swap(0, Relaxed);
-        let handed_back = frames.handed_back.swap(0, Relaxed);
-        let avg_ms = self.made_us as f64 / 1000.0 / f64::from(self.made.max(1));
-        eprintln!(
-            "rp-media: framegen made {} of {} frames, {} repeats ({} left out), {avg_ms:.1} ms \
-             each, paused {} times{}, skipped {} to catch up, held {} at cuts and stills, lost \
-             {lost_real} real and {lost_made} generated, {replaced} real replaced before their \
-             turn, {handed_back} given up on switching off",
-            self.made,
-            self.frames,
-            self.repeats,
-            self.left_out,
-            self.paused,
-            if behind { " (too slow)" } else { "" },
-            self.skipped,
-            self.held
-        );
-        *self = Self::default();
-    }
+    let lost = &frames.lost;
+    let (lost_real, lost_made) = (lost[0].swap(0, Relaxed), lost[1].swap(0, Relaxed));
+    let replaced = frames.replaced.swap(0, Relaxed);
+    let handed_back = frames.handed_back.swap(0, Relaxed);
+    eprintln!(
+        "rp-media: {}, lost {lost_real} real and {lost_made} generated, {replaced} real replaced \
+         before their turn, {handed_back} given up on switching off",
+        progress.line(behind)
+    );
+    *progress = Progress::default();
 }

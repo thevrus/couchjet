@@ -60,9 +60,9 @@ use ndk::native_window::NativeWindow;
 use super::gl::{Gl, Held};
 use super::{Output, Shared, monotonic_ns};
 use crate::dedup::Detector;
-use crate::pace::{Arrival, GENERATED_LATE, NotMade, Pacer, Turn};
+use crate::pace::{Arrival, GENERATED_LATE, NotMade, NotMadeCounts, Pacer, Progress, Turn};
 use crate::counters::SinkCounters;
-use crate::{ColorSpace, VideoFormat};
+use crate::VideoFormat;
 
 const ENV: &str = "RP_MEDIA_FRAMEGEN";
 
@@ -80,8 +80,6 @@ const REAL_EARLY: f64 = 0.003;
 /// The longest the thread sleeps without looking at the stop flag.
 const POLL: Duration = Duration::from_millis(50);
 
-/// Real frames between two lines of the progress report.
-const REPORT_EVERY: u32 = 300;
 
 #[link(name = "log")]
 unsafe extern "C" {
@@ -108,12 +106,6 @@ pub(super) fn mode(asked: bool) -> Option<bool> {
         Some("1") => Some(false),
         _ => asked.then_some(false),
     }
-}
-
-/// A picture can be made between frames of this stream: 8-bit SDR, 1920x1080 at most. The
-/// passes work in 8-bit RGB, and are sized for no more than that.
-pub(super) fn fits(format: &VideoFormat) -> bool {
-    format.bit_depth == 8 && format.color == ColorSpace::Sdr709 && format.width <= 1920 && format.height <= 1080
 }
 
 /// Wakes the thread when the decoder has rendered a frame.
@@ -491,8 +483,8 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
         let at_us = frame.pts_us.saturating_sub(shared.lag(frame.pts_us).unwrap_or(0));
         let step = pacer.frame(Arrival { at_us, seen, shown: !through, able: gl.able(&frame) });
         c.framegen_behind.store(pacer.behind(), Relaxed);
-        report.repeats += u32::from(step.repeat);
-        report.held += u32::from(step.held);
+        report.progress.repeats += u32::from(step.repeat);
+        report.progress.held += u32::from(step.held);
         // Frames only watched count too: `Off` is the game not at 30.
         if let Some(why) = step.why {
             report.not_made(why, detector.measured());
@@ -501,7 +493,7 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
             Turn::LeftOut => {
                 if through {
                     // Decoded and never shown: a generated frame is to have its slot.
-                    report.left_out += 1;
+                    report.progress.left_out += 1;
                     SinkCounters::add(&c.framegen_left_out);
                     awaiting = true;
                 }
@@ -525,11 +517,11 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
                         // The look for a repeat counts: it is time this frame's turn took.
                         let took_us = started.elapsed().as_micros() as u64 + looked_us;
                         if made {
-                            report.made(took_us);
+                            report.progress.made(took_us);
                         } else {
                             report.failed += 1;
                         }
-                        report.rests += u32::from(pacer.ran(took_us));
+                        report.progress.rests += u32::from(pacer.ran(took_us));
                         if made {
                             // Enlarged after the timing above: its cost has a budget of its own.
                             gl.upscale();
@@ -539,7 +531,7 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
                     let now = seconds();
                     let (anchor, refresh) = (gl.last_shown(now), gl.refresh_hz());
                     let slots = pacer.place(made, now, anchor, refresh);
-                    report.skipped += u32::from(slots.skipped);
+                    report.progress.skipped += u32::from(slots.skipped);
                     // A picture made and then given up stays in the back buffer until the
                     // real frame is drawn over it.
                     due.generated = slots.generated.filter(|_| made);
@@ -561,27 +553,16 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
     c.framegen_behind.store(false, Relaxed);
 }
 
-/// A line in logcat every [`REPORT_EVERY`] frames, so a run can be judged.
+/// A line in logcat every [`crate::pace::REPORT_EVERY`] frames, so a run can be judged.
 #[derive(Default)]
 struct Report {
-    frames: u32,
-    made: u32,
-    made_us: u64,
-    /// Frames that repeated the picture before them, and how many of those were not shown.
-    repeats: u32,
-    left_out: u32,
-    /// Times making a frame was found too slow and rested.
-    rests: u32,
-    /// Generated frames thrown away to catch up with the display, and those past their slot.
-    skipped: u32,
+    progress: Progress,
+    /// Generated frames past their slot.
     late: u32,
-    /// Generated frames not made: a cut, or a picture that stood still.
-    held: u32,
     /// Decoded frames replaced by a newer one before this thread took them.
     replaced: u32,
-    /// New pictures that came to this thread with nothing made in front of them, by why
-    /// ([`NotMade`], in its order).
-    why: [u32; 7],
+    /// New pictures that came to this thread with nothing made in front of them.
+    why: NotMadeCounts,
     /// What the detector measured for the cuts and the still pictures: the mean difference
     /// in 8-bit levels and the share of samples changed, summed and at most.
     cut: Measured,
@@ -627,14 +608,9 @@ impl Measured {
 }
 
 impl Report {
-    fn made(&mut self, took_us: u64) {
-        self.made += 1;
-        self.made_us += took_us;
-    }
-
     /// A new picture with nothing made in front of it, and what the detector measured.
     fn not_made(&mut self, why: NotMade, measured: Option<(f64, f64)>) {
-        self.why[why as usize] += 1;
+        self.why.add(why);
         match (why, measured) {
             (NotMade::Cut, Some(m)) => self.cut.add(m),
             (NotMade::Still, Some(m)) => self.still.add(m),
@@ -643,37 +619,29 @@ impl Report {
     }
 
     fn frame(&mut self, behind: bool) {
-        self.frames += 1;
-        if self.frames < REPORT_EVERY {
+        if !self.progress.frame() {
             return;
         }
-        let avg_ms = self.made_us as f64 / 1000.0 / f64::from(self.made.max(1));
         log(&format!(
-            "framegen made {} of {} frames, {} repeats ({} left out), {avg_ms:.1} ms each, rested {} \
-             times{}, skipped {} to catch up, {} late, held {} at cuts and stills, {} replaced \
-             before their turn",
-            self.made,
-            self.frames,
-            self.repeats,
-            self.left_out,
-            self.rests,
-            if behind { " (too slow)" } else { "" },
-            self.skipped,
+            "{}, {} late, {} replaced before their turn",
+            self.progress.line(behind),
             self.late,
-            self.held,
             self.replaced,
         ));
-        let [unable, off, resting, gap, cut, still, after_repeat] = self.why;
+        let why = self.why;
+        let (cut, still) = (why.get(NotMade::Cut), why.get(NotMade::Still));
+        let others = [NotMade::Off, NotMade::Resting, NotMade::Gap, NotMade::AfterShownRepeat, NotMade::Unable]
+            .map(|w| format!("{} {}", w.name(), why.get(w)))
+            .join(", ");
         log(&format!(
-            "framegen not made: cut {cut} ({}), still {still} ({}), off {off}, resting {resting}, \
-             gap {gap}, after a shown repeat {after_repeat}, unable {unable}, failed {}, no room \
+            "framegen not made: cut {cut} ({}), still {still} ({}), {others}, failed {}, no room \
              {}, late {}; left out {}, unfilled {}, took the place of {} real and {} generated",
             self.cut.line(cut),
             self.still.line(still),
             self.failed,
-            self.skipped,
+            self.progress.skipped,
             self.late,
-            self.left_out,
+            self.progress.left_out,
             self.unfilled,
             self.overtaken,
             self.unshown,

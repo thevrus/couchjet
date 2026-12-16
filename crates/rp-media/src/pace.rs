@@ -201,6 +201,119 @@ pub enum NotMade {
     AfterShownRepeat,
 }
 
+impl NotMade {
+    /// Every reason, each at the index of its discriminant.
+    pub const ALL: [NotMade; 7] = [
+        NotMade::Unable,
+        NotMade::Off,
+        NotMade::Resting,
+        NotMade::Gap,
+        NotMade::Cut,
+        NotMade::Still,
+        NotMade::AfterShownRepeat,
+    ];
+
+    /// How the progress report names it.
+    #[cfg(any(target_os = "android", test))]
+    pub fn name(self) -> &'static str {
+        match self {
+            NotMade::Unable => "unable",
+            NotMade::Off => "off",
+            NotMade::Resting => "resting",
+            NotMade::Gap => "gap",
+            NotMade::Cut => "cut",
+            NotMade::Still => "still",
+            NotMade::AfterShownRepeat => "after a shown repeat",
+        }
+    }
+}
+
+const _: () = {
+    let mut i = 0;
+    while i < NotMade::ALL.len() {
+        assert!(NotMade::ALL[i] as usize == i, "NotMade::ALL is in declaration order");
+        i += 1;
+    }
+};
+
+/// New pictures with nothing made in front of them, by [`NotMade`].
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct NotMadeCounts([u32; NotMade::ALL.len()]);
+
+#[cfg(any(target_os = "android", test))]
+impl NotMadeCounts {
+    pub fn add(&mut self, why: NotMade) {
+        self.0[why as usize] += 1;
+    }
+    pub fn get(&self, why: NotMade) -> u32 {
+        self.0[why as usize]
+    }
+}
+
+/// Generated frames can be made for this stream: 8-bit SDR, 1920x1080 at most. The passes work
+/// in 8-bit RGB and are sized for no more than that (Android), and VideoToolbox's
+/// interpolator takes 8-bit video-range NV12 up to that size (Apple).
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn fits(format: &crate::VideoFormat) -> bool {
+    format.bit_depth == 8
+        && format.color == crate::ColorSpace::Sdr709
+        && format.width <= 1920
+        && format.height <= 1080
+}
+
+/// Real frames between two lines of the progress report.
+pub(crate) const REPORT_EVERY: u32 = 300;
+
+/// What frame generation did over the last [`REPORT_EVERY`] real frames, the part both
+/// platforms count; each adds its own counts to the line.
+#[derive(Default)]
+pub(crate) struct Progress {
+    frames: u32,
+    made: u32,
+    made_us: u64,
+    /// Frames that repeated the picture before them, and how many of those were not shown.
+    pub repeats: u32,
+    pub left_out: u32,
+    /// Times making a frame was found too slow and rested.
+    pub rests: u32,
+    /// Generated frames thrown away to catch up with the display.
+    pub skipped: u32,
+    /// Generated frames not made: a cut, or a picture that stood still.
+    pub held: u32,
+}
+
+impl Progress {
+    pub fn made(&mut self, took_us: u64) {
+        self.made += 1;
+        self.made_us += took_us;
+    }
+
+    /// Counts a real frame; true when a report is due (then print [`Progress::line`] and
+    /// start over).
+    pub fn frame(&mut self) -> bool {
+        self.frames += 1;
+        self.frames >= REPORT_EVERY
+    }
+
+    /// `framegen made .. of .. frames, ..`; `behind` is the pacer's verdict now.
+    pub fn line(&self, behind: bool) -> String {
+        let avg_ms = self.made_us as f64 / 1000.0 / f64::from(self.made.max(1));
+        format!(
+            "framegen made {} of {} frames, {} repeats ({} left out), {avg_ms:.1} ms each, rested \
+             {} times{}, skipped {} to catch up, held {} at cuts and stills",
+            self.made,
+            self.frames,
+            self.repeats,
+            self.left_out,
+            self.rests,
+            if behind { " (too slow)" } else { "" },
+            self.skipped,
+            self.held,
+        )
+    }
+}
+
 /// Presentation times for a frame and the generated one in front of it, in seconds on the
 /// clock [`Pacer::place`] was given.
 #[derive(Clone, Copy, Debug)]
@@ -670,6 +783,29 @@ mod tests {
     };
 
     const HALF: f64 = 1.0 / 120.0;
+
+    #[test]
+    fn not_made_counts_keep_each_reason_apart() {
+        use super::{NotMade, NotMadeCounts};
+        let mut counts = NotMadeCounts::default();
+        for (i, why) in NotMade::ALL.into_iter().enumerate() {
+            for _ in 0..=i {
+                counts.add(why);
+            }
+        }
+        for (i, why) in NotMade::ALL.into_iter().enumerate() {
+            assert_eq!(counts.get(why), i as u32 + 1, "{}", why.name());
+        }
+    }
+
+    #[test]
+    fn fits_only_8_bit_sdr_up_to_1080p() {
+        use crate::{Codec, ColorSpace, VideoFormat};
+        let hd = VideoFormat { codec: Codec::H265, width: 1920, height: 1080, bit_depth: 8, color: ColorSpace::Sdr709 };
+        assert!(super::fits(&hd));
+        assert!(!super::fits(&VideoFormat { width: 3840, height: 2160, ..hd }));
+        assert!(!super::fits(&VideoFormat { bit_depth: 10, color: ColorSpace::HdrPq2020, ..hd }));
+    }
 
     #[test]
     fn slots_fall_mid_refresh_at_or_after_the_earliest_time() {

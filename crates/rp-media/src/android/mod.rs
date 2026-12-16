@@ -267,7 +267,7 @@ impl Session {
         // drawn into the window. Where that cannot be set up the decoder gets the window, as
         // without them.
         // HDR, 10-bit and anything over 1080p stay with the decoder and the window.
-        let fits = framegen::fits(format);
+        let fits = crate::pace::fits(format);
         let framegen = window
             .filter(|_| (generate.is_some() || upscale.on) && fits)
             .and_then(|window| framegen::FrameGen::start(window, format, shared, &stop, generate, upscale));
