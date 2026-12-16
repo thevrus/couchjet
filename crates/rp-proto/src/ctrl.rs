@@ -20,9 +20,9 @@ use crate::target::{Endpoint, Target};
 use base64::Engine as _;
 
 /// Ctrl receive buffer size; `8 + payload` above this is fatal.
-pub const RECV_BUF_SIZE: usize = 512;
+pub(crate) const RECV_BUF_SIZE: usize = 512;
 /// Longest session id, in bytes.
-pub const SESSION_ID_SIZE_MAX: usize = 80;
+pub(crate) const SESSION_ID_SIZE_MAX: usize = 80;
 /// Over RUDP: how often to send an unasked heartbeat reply (4950 ms).
 pub const REMOTE_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(4950);
 /// `RP-OSType` plaintext, NUL included.
@@ -238,7 +238,7 @@ pub fn fallback_session_id(monotonic_secs: i64, random: &[u8; 48]) -> String {
 }
 
 /// Validate a SESSION_ID payload. `None` = invalid, use the fallback.
-pub fn parse_session_id(payload: &[u8]) -> Option<String> {
+pub(crate) fn parse_session_id(payload: &[u8]) -> Option<String> {
     if payload.len() < 2 {
         return None;
     }

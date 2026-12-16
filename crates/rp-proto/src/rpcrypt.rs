@@ -100,7 +100,7 @@ fn bright_ambassador_table(
 
 /// Returns `(bright, ambassador)`.
 /// `Ps4Unknown` is an error.
-pub fn bright_ambassador(
+pub(crate) fn bright_ambassador(
     target: Target,
     nonce: &Key,
     morning: &Key,

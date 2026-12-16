@@ -95,7 +95,7 @@ fn nibble_char(v: u8) -> char {
 }
 
 /// Regist key as sent in `RP-Registkey`: bytes up to the first NUL, hex via `format_hex`.
-pub fn regist_key_hex(regist_key: &[u8; 16]) -> String {
+pub(crate) fn regist_key_hex(regist_key: &[u8; 16]) -> String {
     let len = regist_key.iter().position(|&b| b == 0).unwrap_or(regist_key.len());
     regist_key[..len]
         .iter()

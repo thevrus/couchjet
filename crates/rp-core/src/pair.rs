@@ -103,8 +103,7 @@ fn register(host: IpAddr, port: u16, target: Target, pin: u32, account_id: [u8; 
         _ => io_err("connect", e),
     })?;
     tcp.set_write_timeout(Some(regist::SEND_TIMEOUT)).map_err(|e| io_err("socket", e))?;
-    tcp.write_all(&req.header).map_err(|e| io_err("send", e))?;
-    tcp.write_all(&req.payload).map_err(|e| io_err("send", e))?;
+    tcp.write_all(&req.bytes()).map_err(|e| io_err("send", e))?;
 
     let r = recv(&mut tcp, &req)?;
     Ok(Pairing { nickname: r.server_nickname, mac: r.server_mac, target: r.target, regist_key: r.rp_regist_key, rp_key: r.rp_key })

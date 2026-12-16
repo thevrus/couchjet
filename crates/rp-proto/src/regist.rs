@@ -119,7 +119,7 @@ pub fn parse_psn_account_id(b64: &str) -> Result<[u8; PSN_ACCOUNT_ID_SIZE], Regi
 }
 
 /// HTTP request header.
-pub fn request_header(
+pub(crate) fn request_header(
     target: Target,
     payload_len: usize,
     local_addr: &str,
@@ -142,7 +142,7 @@ pub fn request_header(
 
 /// Request body (non-PSN).
 /// Returns the payload and the crypt context needed to decrypt the response.
-pub fn request_payload(
+pub(crate) fn request_payload(
     target: Target,
     ambassador: &Key,
     pin: u32,
@@ -230,8 +230,8 @@ fn payload_with(
 #[derive(Clone)]
 pub struct Request {
     pub target: Target,
-    pub header: Vec<u8>,
-    pub payload: Vec<u8>,
+    header: Vec<u8>,
+    payload: Vec<u8>,
     crypt: RpCrypt,
 }
 
@@ -369,7 +369,7 @@ impl Request {
 }
 
 /// Parses the decrypted response body.
-pub fn parse_response_payload(target: Target, body: &[u8]) -> Result<RegistResult, RegistError> {
+pub(crate) fn parse_response_payload(target: Target, body: &[u8]) -> Result<RegistResult, RegistError> {
     let headers = http::Headers::parse(body).map_err(RegistError::InvalidData)?;
     let prefix = if target.is_ps5() { "PS5" } else { "PS4" };
     // Values that would not fit the reference client's fields are skipped.

@@ -52,7 +52,7 @@ pub mod channel {
     pub const STREAM_INFO_ACK: u16 = 9;
 }
 
-pub const MESSAGE_HEADER_SIZE: usize = 0x10;
+pub(crate) const MESSAGE_HEADER_SIZE: usize = 0x10;
 pub const COOKIE_SIZE: usize = 0x20;
 pub const A_RWND: u32 = 0x19000;
 pub const OUTBOUND_STREAMS: u16 = 0x64;
@@ -60,17 +60,17 @@ pub const INBOUND_STREAMS: u16 = 0x64;
 pub const CRYPT_BLOCK_SIZE: usize = 16;
 
 /// INIT datagram size: `1 + 0x10 + 0x10`.
-pub const INIT_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + 0x10;
+pub(crate) const INIT_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + 0x10;
 /// INIT_ACK datagram size: `1 + 0x10 + 0x10 + 0x20`.
-pub const INIT_ACK_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + 0x10 + COOKIE_SIZE;
+pub(crate) const INIT_ACK_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + 0x10 + COOKIE_SIZE;
 /// COOKIE datagram size: `1 + 0x10 + 0x20`.
-pub const COOKIE_PACKET_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + COOKIE_SIZE;
+pub(crate) const COOKIE_PACKET_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + COOKIE_SIZE;
 /// COOKIE_ACK datagram size: `1 + 0x10`.
-pub const COOKIE_ACK_SIZE: usize = 1 + MESSAGE_HEADER_SIZE;
+pub(crate) const COOKIE_ACK_SIZE: usize = 1 + MESSAGE_HEADER_SIZE;
 /// DATA_ACK datagram size: `1 + 0x10 + 0xc`.
-pub const DATA_ACK_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + 0xc;
+pub(crate) const DATA_ACK_SIZE: usize = 1 + MESSAGE_HEADER_SIZE + 0xc;
 /// Congestion datagram size.
-pub const CONGESTION_PACKET_SIZE: usize = 0xf;
+pub(crate) const CONGESTION_PACKET_SIZE: usize = 0xf;
 /// Per-datagram receive buffer; larger datagrams are truncated.
 pub const MAX_DATAGRAM: usize = 1500;
 
@@ -85,7 +85,7 @@ pub const RESEND_TRIES_MAX: u32 = 25;
 /// Send buffer capacity.
 pub const SEND_BUFFER_SIZE: usize = 1024;
 /// DATA reorder queue: 2^4 = 16 entries.
-pub const DATA_QUEUE_SIZE_EXP: u32 = 4;
+pub(crate) const DATA_QUEUE_SIZE_EXP: u32 = 4;
 /// AV packets held while waiting for remote crypto.
 pub const POSTPONE_PACKETS_MAX: usize = 32;
 /// Congestion report period.
@@ -166,7 +166,7 @@ fn put32(b: &mut [u8], v: u32) {
 
 /// Writes the 0x10-byte message header that follows the type byte. `payload_len` excludes the
 /// 4 chunk-header bytes; the length field is `payload_len + 4`.
-pub fn write_message_header(
+pub(crate) fn write_message_header(
     buf: &mut [u8],
     tag: u32,
     key_pos: u64,
@@ -245,7 +245,7 @@ impl InitPayload {
 }
 
 /// INIT datagram (sent raw, header tag = `tag_remote` which is 0 at this point).
-pub fn encode_init(tag_remote: u32, init: &InitPayload) -> [u8; INIT_SIZE] {
+pub(crate) fn encode_init(tag_remote: u32, init: &InitPayload) -> [u8; INIT_SIZE] {
     let mut m = [0u8; INIT_SIZE];
     m[0] = PACKET_TYPE_CONTROL;
     write_message_header(&mut m[1..], tag_remote, 0, CHUNK_TYPE_INIT, 0, 0x10);
@@ -265,7 +265,7 @@ pub fn encode_init_ack(tag: u32, init: &InitPayload, cookie: &[u8; COOKIE_SIZE])
 }
 
 /// COOKIE datagram (sent raw).
-pub fn encode_cookie(tag_remote: u32, cookie: &[u8; COOKIE_SIZE]) -> [u8; COOKIE_PACKET_SIZE] {
+pub(crate) fn encode_cookie(tag_remote: u32, cookie: &[u8; COOKIE_SIZE]) -> [u8; COOKIE_PACKET_SIZE] {
     let mut m = [0u8; COOKIE_PACKET_SIZE];
     m[0] = PACKET_TYPE_CONTROL;
     write_message_header(&mut m[1..], tag_remote, 0, CHUNK_TYPE_COOKIE, 0, COOKIE_SIZE);
@@ -390,7 +390,7 @@ pub struct CongestionPacket {
 }
 
 /// Congestion datagram with a zero MAC field. Apply [`packet_mac`] before sending.
-pub fn encode_congestion(p: &CongestionPacket, key_pos: u64) -> [u8; CONGESTION_PACKET_SIZE] {
+pub(crate) fn encode_congestion(p: &CongestionPacket, key_pos: u64) -> [u8; CONGESTION_PACKET_SIZE] {
     let mut b = [0u8; CONGESTION_PACKET_SIZE];
     b[0] = PACKET_TYPE_CONGESTION;
     put16(&mut b[1..], p.word_0);
@@ -402,7 +402,7 @@ pub fn encode_congestion(p: &CongestionPacket, key_pos: u64) -> [u8; CONGESTION_
 
 /// Builds the report from accumulated counts, clamping the reported loss ratio to
 /// `packet_loss_max`. Values are truncated to u16.
-pub fn congestion_report(received: u64, lost: u64, packet_loss_max: f64) -> CongestionPacket {
+pub(crate) fn congestion_report(received: u64, lost: u64, packet_loss_max: f64) -> CongestionPacket {
     let total = received.wrapping_add(lost);
     let loss = if total > 0 { lost as f64 / total as f64 } else { 0.0 };
     let (mut r, mut l) = (received, lost);
@@ -418,9 +418,9 @@ pub fn congestion_report(received: u64, lost: u64, packet_loss_max: f64) -> Cong
 #[derive(Debug, Clone)]
 pub struct CongestionControl {
     next_us: u64,
-    pub packet_loss_max: f64,
+    packet_loss_max: f64,
     /// Last measured (unclamped) loss ratio.
-    pub packet_loss: f64,
+    packet_loss: f64,
 }
 
 impl CongestionControl {
@@ -455,7 +455,7 @@ pub enum SeqBits {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DropStrategy {
+pub(crate) enum DropStrategy {
     /// Drop the oldest entries to make room (and rebase an empty queue on a far jump).
     Begin,
     /// Drop the new entry.
@@ -463,7 +463,7 @@ pub enum DropStrategy {
 }
 
 /// Fixed-size serial-number reorder window. Storage is allocated once in [`ReorderQueue::new`].
-pub struct ReorderQueue<T> {
+pub(crate) struct ReorderQueue<T> {
     bits: SeqBits,
     begin: u32,
     count: u32,
@@ -480,17 +480,16 @@ impl<T> ReorderQueue<T> {
         Self { bits, begin: start, count: 0, slots, mask: (size - 1) as u32, strategy: DropStrategy::End }
     }
 
-    pub fn set_drop_strategy(&mut self, s: DropStrategy) {
+    #[cfg(test)]
+    fn set_drop_strategy(&mut self, s: DropStrategy) {
         self.strategy = s;
     }
-    pub fn size(&self) -> usize {
+    #[cfg(test)]
+    fn size(&self) -> usize {
         self.slots.len()
     }
     pub fn count(&self) -> usize {
         self.count as usize
-    }
-    pub fn begin(&self) -> u32 {
-        self.begin
     }
 
     fn gt(&self, a: u32, b: u32) -> bool {
@@ -635,7 +634,7 @@ struct SendEntry {
 
 /// Buffer of sent DATA packets awaiting a cumulative DATA_ACK. Packet byte buffers are recycled
 /// through an internal pool, so steady-state pushes do not allocate.
-pub struct SendBuffer {
+pub(crate) struct SendBuffer {
     entries: Vec<SendEntry>,
     capacity: usize,
     pool: Vec<Vec<u8>>,
@@ -646,10 +645,12 @@ impl SendBuffer {
         Self { entries: Vec::with_capacity(capacity), capacity, pool: Vec::new() }
     }
 
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    fn len(&self) -> usize {
         self.entries.len()
     }
-    pub fn is_empty(&self) -> bool {
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
     pub fn contains(&self, seq: u32) -> bool {
@@ -917,7 +918,8 @@ impl<C: PacketCrypto> Takion<C> {
     pub fn tag_remote(&self) -> u32 {
         self.tag_remote
     }
-    pub fn send_buffer(&self) -> &SendBuffer {
+    #[cfg(test)]
+    fn send_buffer(&self) -> &SendBuffer {
         &self.send_buffer
     }
     /// DATA messages that went out but are not resent, because the send buffer was full (see
