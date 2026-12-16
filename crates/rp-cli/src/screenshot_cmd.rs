@@ -4,9 +4,11 @@
 //! at most 1920 px. It shows the game's picture, so keep it local.
 
 use crate::args::Fail;
+use crate::atomic_file::{self, Existing};
 use crate::headless;
 use serde_json::{Value, json};
 use std::net::IpAddr;
+use std::path::Path;
 use std::time::Duration;
 
 const DEFAULT_WAIT_MS: u64 = 10_000;
@@ -63,40 +65,17 @@ pub fn check_out(path: &str, force: bool) -> Result<(), Fail> {
     }
 }
 
-/// Writes `bytes` to `path` without following a symlink at `path`: a symlink there is refused,
-/// and the data goes to a new temporary file (`create_new`, so never through a planted link).
-/// With `force` the temporary file is renamed over `path`. Without it, it is hard-linked into
-/// place, which fails if `path` appeared meanwhile, so nothing is replaced by accident. On a
-/// file system without hard links it falls back to a rename while `path` is still free. Only
-/// a temporary file this call created is removed.
+/// Writes `bytes` to `path` through `atomic_file`. A symlink at `path` is refused. Without
+/// `force` an existing file is kept and the write fails, even one that appeared meanwhile.
 pub fn write_file(path: &str, bytes: &[u8], force: bool) -> Result<(), String> {
-    use std::io::Write;
-    use std::hash::{BuildHasher as _, Hasher as _};
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(format!("{path} is a symbolic link: choose a plain file path"));
     }
-    let rand = std::collections::hash_map::RandomState::new().build_hasher().finish();
-    let tmp = format!("{path}.{}.{rand:016x}.tmp", std::process::id());
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e| format!("write {path}: {e}"))?;
-    let put = f.write_all(bytes).and_then(|()| f.flush()).and_then(|()| {
-        if force {
-            std::fs::rename(&tmp, path)
-        } else {
-            match std::fs::hard_link(&tmp, path) {
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    Err(std::io::Error::new(e.kind(), "it already exists (pass --force to replace it)"))
-                }
-                // exFAT, FAT and some network shares have no hard links. Keep the picture: rename
-                // when nothing is at `path` yet (a file appearing in this gap is the only loss).
-                Err(_) if std::fs::symlink_metadata(path).is_err() => std::fs::rename(&tmp, path),
-                r => r,
-            }
-        }
-    });
-    drop(f);
-    // After a successful rename the tmp name is gone, and remove_file then fails harmlessly.
-    let _ = std::fs::remove_file(&tmp);
-    put.map_err(|e| format!("write {path}: {e}"))
+    let existing = if force { Existing::Replace } else { Existing::Keep };
+    atomic_file::write(Path::new(path), bytes, existing, 0o666).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("write {path}: it already exists (pass --force to replace it)"),
+        _ => format!("write {path}: {e}"),
+    })
 }
 
 /// Width and height from a JPEG's start-of-frame marker.
@@ -196,7 +175,7 @@ mod tests {
         assert_eq!(std::fs::read(out).unwrap(), b"one");
         write_file(out, b"two", true).unwrap();
         assert_eq!(std::fs::read(out).unwrap(), b"two");
-        // No temporary file is left behind,.
+        // No temporary file is left behind.
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, ["a.jpg"]);
         let victim = dir.join("victim");

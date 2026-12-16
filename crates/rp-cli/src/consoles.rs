@@ -6,9 +6,8 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher as _, Hasher as _};
-use std::io::{self, Read as _, Write as _};
+use crate::atomic_file::{self, Existing};
+use std::io::{self, Read as _};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
@@ -214,27 +213,11 @@ pub fn modify<T, E: From<String>>(dir: &Path, f: impl FnOnce(&mut Consoles) -> R
     Ok(out)
 }
 
-/// A name no other run (or earlier run of this pid) has used: pid plus 64 random bits from std.
-fn tmp_name() -> String {
-    format!("consoles.{}.{:016x}.tmp", std::process::id(), RandomState::new().build_hasher().finish())
-}
-
-/// Writes a new `consoles.<pid>.<random>.tmp` (mode 0600, `create_new`) next to it, then
-/// renames it over `consoles`. Only a tmp this call created is ever removed. Callers that
-/// read first go through `modify`, which holds the lock.
+/// Replaces `consoles` through `atomic_file` (a new 0600 temporary file, then a rename).
+/// Callers that read first go through `modify`, which holds the lock.
 fn save(dir: &Path, c: &Consoles) -> io::Result<()> {
     create_private_dir(dir)?;
-    let tmp = dir.join(tmp_name());
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    let mut f = opts.open(&tmp)?;
-    let written = f.write_all(c.to_text().as_bytes()).and_then(|()| f.sync_all());
-    drop(f);
-    written.and_then(|()| fs::rename(&tmp, dir.join(FILE))).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })
+    atomic_file::write(&dir.join(FILE), c.to_text().as_bytes(), Existing::Replace, 0o600)
 }
 
 /// Mode 0700 for a directory made here. An existing directory keeps its permissions.
@@ -433,8 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn tmp_names_are_unique_and_a_file_over_64_kib_is_refused() {
-        assert_ne!(tmp_name(), tmp_name());
+    fn a_file_over_64_kib_is_refused() {
         let dir = temp("big");
         fs::write(dir.join(FILE), format!("# {}\n", "x".repeat(70_000))).unwrap();
         let e = load(&dir).unwrap_err();

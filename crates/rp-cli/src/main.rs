@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 mod app_window;
 mod args;
+mod atomic_file;
 mod consoles;
 mod headless;
 mod hevc_refs;
