@@ -27,6 +27,7 @@ mod pair;
 mod passcode;
 mod pipeline;
 mod qos;
+mod quality;
 mod regist_file;
 /// The stream's media half, its seam and its recordings, for `rp-bench`. Not a stable API.
 #[doc(hidden)]
@@ -49,17 +50,13 @@ pub use netcheck::{Fix, Grade, Link, NetCheck};
 pub use rp_audio::AudioStats;
 pub use rp_media::{SinkStats, VideoSink};
 pub use rp_proto::controller::ControllerState;
+pub use rp_proto::stream::Codec;
+pub use passcode::PasscodeError;
+pub use quality::{BadHeight, Height};
 
 /// Locks, keeping the data if a panicking thread poisoned the mutex.
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Video codec preference and what the console delivered. HDR is H265 with `SessionConfig::hdr`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Codec {
-    H264,
-    H265,
 }
 
 /// `Debug` is hand-written so the keys never reach logs.
@@ -68,13 +65,12 @@ pub struct SessionConfig {
     pub host: IpAddr,
     pub regist_key: [u8; 16],
     pub rp_key: [u8; 16],
-    /// 540 | 720 | 1080 | 1440; width = height * 16 / 9.
-    pub height: u32,
+    pub height: Height,
     /// 30 | 60.
     pub fps: u32,
-    /// PS5 only; implies H265Hdr.
-    pub hdr: bool,
-    pub codec_pref: Codec,
+    /// The codec asked for. A PS4 always gets H.264; a PS5 that refuses H.265 (HDR or not)
+    /// falls back to it.
+    pub codec: Codec,
     /// None: preset by height.
     pub bitrate_kbps: Option<u32>,
     /// With no `bitrate_kbps`: 50 Mbps when the stream ends up at 1080p (Couchjet's "Sharpest"),
@@ -92,8 +88,7 @@ impl std::fmt::Debug for SessionConfig {
             .field("rp_key", &"<redacted>")
             .field("height", &self.height)
             .field("fps", &self.fps)
-            .field("hdr", &self.hdr)
-            .field("codec_pref", &self.codec_pref)
+            .field("codec", &self.codec)
             .field("bitrate_kbps", &self.bitrate_kbps)
             .field("high_quality", &self.high_quality)
             .field("microphone", &self.microphone)
@@ -136,9 +131,9 @@ pub struct SessionStats {
 pub enum SessionEvent {
     Waking,
     Connecting,
-    /// What the console accepted. `hdr`: the accepted attempt was H.265 HDR, whatever was
-    /// asked first. Sent again by each attempt that comes up.
-    Streaming { width: u32, height: u32, codec: Codec, hdr: bool },
+    /// What the console accepted, whatever was asked first. Sent again by each attempt that
+    /// comes up.
+    Streaming { width: u32, height: u32, codec: Codec },
     /// Link dropped, retrying.
     Reconnecting,
     /// The console asks for its 4-digit login passcode before it starts the session. Answer
@@ -198,8 +193,6 @@ pub type ReportHook = Box<dyn FnMut(&Report) + Send>;
 pub struct Tuning {
     /// Frame assembly deadline; default two frame intervals.
     pub deadline_us: Option<u64>,
-    /// Overrides `height * 16 / 9`.
-    pub width: Option<u32>,
     /// Control-plane log lines on stderr (never key material, never per frame).
     pub verbose: bool,
     /// Called once a second (and once at the end with `last`) from the event thread.
@@ -284,16 +277,12 @@ pub struct Report {
 /// What [`Session::change_picture`] asks for: the same fields as in [`SessionConfig`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Picture {
-    /// 540 | 720 | 1080 | 1440 | 2160.
-    pub height: u32,
+    pub height: Height,
     /// See [`SessionConfig::high_quality`].
     pub high_quality: bool,
-    /// PS5 only; implies H265Hdr.
-    pub hdr: bool,
+    /// See [`SessionConfig::codec`].
+    pub codec: Codec,
 }
-
-/// Heights [`Session::change_picture`] takes.
-const PICTURE_HEIGHTS: [u32; 5] = [540, 720, 1080, 1440, 2160];
 
 /// Commands for the ctrl connection, queued from any thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -573,9 +562,6 @@ impl Session {
     /// one's picture. LAN sessions only: refused for a PSN session (it cannot restart) and once
     /// the session has ended. Never blocks; any thread.
     pub fn change_picture(&self, picture: Picture) -> Result<(), SessionError> {
-        if !PICTURE_HEIGHTS.contains(&picture.height) {
-            return Err(SessionError::Other(format!("no {}p stream", picture.height)));
-        }
         if !self.can_restart {
             return Err(SessionError::Other("a session over the internet cannot change its picture".into()));
         }
@@ -589,7 +575,7 @@ impl Session {
     /// Answers [`SessionEvent::PasscodeNeeded`]: exactly 4 ASCII digits. Refused when the
     /// console is not asking or the input is not 4 digits; the error never contains the input.
     /// Never blocks; any thread. The passcode is sent once and not kept.
-    pub fn submit_passcode(&self, passcode: &str) -> Result<(), SessionError> {
+    pub fn submit_passcode(&self, passcode: &str) -> Result<(), PasscodeError> {
         self.inner.passcode.submit(passcode)
     }
 
@@ -669,8 +655,8 @@ mod picture_tests {
         Session { inner, can_restart }
     }
 
-    const P720: Picture = Picture { height: 720, high_quality: false, hdr: false };
-    const P1080: Picture = Picture { height: 1080, high_quality: true, hdr: true };
+    const P720: Picture = Picture { height: Height::P720, high_quality: false, codec: Codec::H265 };
+    const P1080: Picture = Picture { height: Height::P1080, high_quality: true, codec: Codec::H265Hdr };
 
     #[test]
     fn the_latest_request_wins_and_taking_clears_it() {
@@ -685,9 +671,8 @@ mod picture_tests {
     }
 
     #[test]
-    fn refused_over_psn_after_the_end_and_for_odd_heights() {
+    fn refused_over_psn_and_after_the_end() {
         assert!(session(true).change_picture(P720).is_err());
-        assert!(session(false).change_picture(Picture { height: 1000, ..P720 }).is_err());
         let s = session(false);
         s.stop();
         assert!(s.change_picture(P720).is_err());
@@ -708,10 +693,9 @@ mod debug_redaction_tests {
             host: "10.0.0.2".parse().unwrap(),
             regist_key: [0xAB; 16],
             rp_key: [0xCD; 16],
-            height: 1080,
+            height: Height::P1080,
             fps: 60,
-            hdr: false,
-            codec_pref: Codec::H265,
+            codec: Codec::H265,
             bitrate_kbps: None,
             high_quality: false,
             microphone: false,
@@ -762,10 +746,9 @@ mod record_path_tests {
             host: "192.0.2.1".parse().unwrap(),
             regist_key: [0; 16],
             rp_key: [0; 16],
-            height: 720,
+            height: Height::P720,
             fps: 60,
-            hdr: false,
-            codec_pref: Codec::H264,
+            codec: Codec::H264,
             bitrate_kbps: None,
             high_quality: false,
             microphone: false,

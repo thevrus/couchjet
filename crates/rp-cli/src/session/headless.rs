@@ -60,7 +60,7 @@ pub fn open(ip: IpAddr, regist_path: &str) -> Result<Headless, Fail> {
         Some(h) => h.running_app_name,
     };
     // It can go to sleep between the probe above and the session's own.
-    let (cfg, tuning) = session::headless(ip, &regist, 1080);
+    let (cfg, tuning) = session::headless(ip, &regist, rp_core::Height::P1080);
     let (sink, last) = sink();
     // Ctrl-C before this point starts nothing, so there is nothing for the console to free.
     if interrupt::hit() {

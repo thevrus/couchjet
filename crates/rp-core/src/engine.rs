@@ -44,7 +44,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const SECOND_US: u64 = 1_000_000;
-/// Above 1080p: no video this long after the stream connected means restart at 1080p.
+/// A size in doubt ([`crate::Height::fallback`]): no video this long after the stream connected
+/// means restart at the fallback.
 const NO_VIDEO_US: u64 = 3 * SECOND_US;
 /// How long the console's login passcode request waits for the person.
 const PASSCODE_WAIT: Duration = Duration::from_secs(180);
@@ -70,7 +71,7 @@ use reach::{Opened, Reach};
 pub(crate) enum Fail {
     /// The stream handshake did not complete: worth a retry at 1080p / with H.264.
     Rejected(String),
-    /// A stream above 1080p connected but no frame arrived within `NO_VIDEO_US`.
+    /// A stream of a size in doubt connected but no frame arrived within `NO_VIDEO_US`.
     NoVideo,
     /// `stop()` before the stream connected.
     Stopped,
@@ -718,8 +719,8 @@ fn stream(
 ) -> Result<(), Fail> {
     let cfg = cx.cfg;
     let v = cx.v;
-    let Level { height, kbps: bitrate } = level;
-    let width = cx.tuning.width.filter(|_| height == cfg.height).unwrap_or(height * 16 / 9);
+    let Level { height: size, kbps: bitrate } = level;
+    let (width, height) = (size.width(), size.rows());
     let fps = cfg.fps.max(1);
     if let Probe::Pending = cx.probe {
         let t = Instant::now();
@@ -788,7 +789,7 @@ fn stream(
             verbose: v,
         },
         media: MediaConfig { codec, fps, deadline_us, start_us, verbose: v, drop_frame_every: cx.tuning.drop_frame_every, idr_wait_on_loss: cx.tuning.idr_wait_on_loss },
-        no_video_us: (height > 1080).then_some(NO_VIDEO_US),
+        no_video_us: size.fallback().map(|_| NO_VIDEO_US),
         // Only with a lower level to go to, and a login that restarts unattended.
         step_down: !cx.passcode_login && reach.can_restart() && resilience::lower(level).is_some(),
         asked: (width, height),

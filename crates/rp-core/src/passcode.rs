@@ -2,8 +2,29 @@
 //! (LOGIN_PIN_REQ), typed by a person, sent once as LOGIN_PIN_REP. Never logged, printed,
 //! formatted into an error or stored; the bytes are zeroed when dropped.
 
-use crate::{SessionError, lock};
+use crate::lock;
+use std::fmt;
 use std::sync::Mutex;
+
+/// Why [`crate::Session::submit_passcode`] refused a passcode. Neither text contains the input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasscodeError {
+    /// Not exactly four digits 0-9: ask the person again.
+    Malformed,
+    /// The console is not asking (any more), or the session has ended: stop asking.
+    NotAsking,
+}
+
+impl fmt::Display for PasscodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            PasscodeError::Malformed => "The passcode is 4 digits (0-9).",
+            PasscodeError::NotAsking => "The console is not asking for a passcode.",
+        })
+    }
+}
+
+impl std::error::Error for PasscodeError {}
 
 /// Digits in a PS5 login passcode (exactly `[0-9]{4}`).
 pub(crate) const DIGITS: usize = 4;
@@ -13,10 +34,10 @@ pub(crate) struct Passcode([u8; DIGITS]);
 
 impl Passcode {
     /// Exactly four ASCII digits; anything else is refused without echoing the input.
-    pub(crate) fn parse(s: &str) -> Result<Self, SessionError> {
+    pub(crate) fn parse(s: &str) -> Result<Self, PasscodeError> {
         let b = s.as_bytes();
         if b.len() != DIGITS || !b.iter().all(u8::is_ascii_digit) {
-            return Err(SessionError::Other("The passcode is 4 digits (0-9).".into()));
+            return Err(PasscodeError::Malformed);
         }
         let mut p = [0u8; DIGITS];
         p.copy_from_slice(b);
@@ -55,14 +76,14 @@ pub(crate) enum Slot {
 
 impl Slot {
     /// Accepts a passcode only while one is wanted.
-    pub(crate) fn submit(&mut self, s: &str) -> Result<(), SessionError> {
+    pub(crate) fn submit(&mut self, s: &str) -> Result<(), PasscodeError> {
         let p = Passcode::parse(s)?;
         match self {
             Slot::Wanted => {
                 *self = Slot::Given(p);
                 Ok(())
             }
-            _ => Err(SessionError::Other("The console is not asking for a passcode.".into())),
+            _ => Err(PasscodeError::NotAsking),
         }
     }
 
@@ -84,7 +105,7 @@ pub(crate) struct Exchange(Mutex<Slot>);
 
 impl Exchange {
     /// See [`Slot::submit`].
-    pub(crate) fn submit(&self, s: &str) -> Result<(), SessionError> {
+    pub(crate) fn submit(&self, s: &str) -> Result<(), PasscodeError> {
         lock(&self.0).submit(s)
     }
 

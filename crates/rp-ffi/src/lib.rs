@@ -28,7 +28,8 @@ pub struct EngineConfig {
     pub host: String,
     pub regist_key: Vec<u8>,
     pub rp_key: Vec<u8>,
-    /// 540 | 720 | 1080 | 1440 (PS5 only; falls back to 1080 if refused).
+    /// 360 | 540 | 720 | 1080 | 1440 | 2160 (`rp_core::Height`; above 1080 falls back to
+    /// 1080 if refused).
     pub height: u32,
     pub fps: u32,
     pub hdr: bool,
@@ -47,7 +48,7 @@ pub struct EngineConfig {
 pub struct EngineRemoteConfig {
     /// `PsnLinkedConsole::id`, from `psn_consoles`.
     pub console_id: String,
-    /// 540 | 720 | 1080.
+    /// As in `EngineConfig`.
     pub height: u32,
     pub fps: u32,
     pub hdr: bool,
@@ -481,11 +482,12 @@ impl EngineStream {
     /// Restarts the stream at a new size, quality or HDR inside this session: `Reconnecting`,
     /// then (after the console's refusal window, 10-14 s) `Streaming` at what the console gave.
     /// Audio, mic and events carry on; a passcode request is asked. `Refused` once the session
-    /// has ended or for a height other than 540/720/1080/1440/2160. Never blocks.
+    /// has ended or for a height not in `rp_core::Height`. Never blocks.
     pub fn change_picture(&self, height: u32, high_quality: bool, hdr: bool) -> Result<(), FfiError> {
+        let height = core::Height::try_from(height).map_err(|e| FfiError::Refused { message: e.to_string() })?;
         self.slot
             .running()?
-            .change_picture(core::Picture { height, high_quality, hdr })
+            .change_picture(core::Picture { height, high_quality, codec: codec(hdr) })
             .map_err(|e| FfiError::Refused { message: failure_message(&e) })
     }
 
@@ -497,7 +499,7 @@ impl EngineStream {
     /// Answers `PasscodeNeeded`: exactly 4 digits 0-9. `Refused` when the console is not
     /// asking or the input is not 4 digits; the message never contains the input. Never blocks.
     pub fn submit_passcode(&self, passcode: String) -> Result<(), FfiError> {
-        self.slot.running()?.submit_passcode(&passcode).map_err(|e| FfiError::Refused { message: failure_message(&e) })
+        self.slot.running()?.submit_passcode(&passcode).map_err(|e| FfiError::Refused { message: e.to_string() })
     }
 
     /// The newest decoded picture as an SDR sRGB JPEG (longest side at most 1920 px, HDR
@@ -761,8 +763,8 @@ fn convert(event: core::SessionEvent) -> EngineEvent {
     match event {
         E::Waking => EngineEvent::Waking,
         E::Connecting => EngineEvent::Connecting,
-        E::Streaming { width, height, codec, hdr } => {
-            EngineEvent::Streaming { width, height, hevc: codec == core::Codec::H265, hdr }
+        E::Streaming { width, height, codec } => {
+            EngineEvent::Streaming { width, height, hevc: codec.is_hevc(), hdr: codec.is_hdr() }
         }
         E::Reconnecting => EngineEvent::Reconnecting,
         E::PasscodeNeeded { wrong } => EngineEvent::PasscodeNeeded { wrong },
@@ -853,24 +855,25 @@ struct Picture {
 
 impl Picture {
     fn config(self, host: IpAddr, regist_key: [u8; 16], rp_key: [u8; 16]) -> Result<core::SessionConfig, FfiError> {
-        if !matches!(self.height, 540 | 720 | 1080 | 1440) {
-            return Err(FfiError::InvalidConfig { message: format!("unsupported height {}", self.height) });
-        }
+        let height = core::Height::try_from(self.height).map_err(|e| FfiError::InvalidConfig { message: e.to_string() })?;
         Ok(core::SessionConfig {
             host,
             regist_key,
             rp_key,
-            height: self.height,
+            height,
             fps: self.fps,
-            hdr: self.hdr,
-            // H.265 looks better than H.264 at the same bitrate; the engine uses H.264 on a PS4
-            // and falls back to it if a PS5 refuses.
-            codec_pref: core::Codec::H265,
+            codec: codec(self.hdr),
             bitrate_kbps: self.bitrate_kbps,
             high_quality: self.high_quality,
             microphone: self.microphone,
         })
     }
+}
+
+/// H.265 looks better than H.264 at the same bitrate; the engine uses H.264 on a PS4 and falls
+/// back to it if a PS5 refuses.
+fn codec(hdr: bool) -> core::Codec {
+    if hdr { core::Codec::H265Hdr } else { core::Codec::H265 }
 }
 
 /// `v` as `[x, y, z]`, or `idle` unless it has exactly three values.
@@ -1086,7 +1089,7 @@ mod tests {
 
     #[test]
     fn streaming_carries_hdr() {
-        let e = convert(core::SessionEvent::Streaming { width: 3840, height: 2160, codec: core::Codec::H265, hdr: true });
+        let e = convert(core::SessionEvent::Streaming { width: 3840, height: 2160, codec: core::Codec::H265Hdr });
         assert_eq!(e, EngineEvent::Streaming { width: 3840, height: 2160, hevc: true, hdr: true });
     }
 

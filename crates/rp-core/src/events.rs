@@ -252,7 +252,7 @@ mod tests {
         assert_eq!(accepted, CAPACITY);
         assert!(q.dropped() >= 200 - CAPACITY as u64);
         // State events go in even though the queue is full.
-        assert!(q.push(SessionEvent::Streaming { width: 1920, height: 1080, codec: crate::Codec::H265, hdr: false }));
+        assert!(q.push(SessionEvent::Streaming { width: 1920, height: 1080, codec: crate::Codec::H265 }));
         assert!(q.push(SessionEvent::Rumble(Default::default())));
         assert!(q.push(SessionEvent::Ended { error: Some(SessionError::ConnectionLost) }));
         // Closed: nothing after Ended.
@@ -295,7 +295,7 @@ mod tests {
         assert!(q.push(SessionEvent::Connecting));
         std::thread::sleep(Duration::from_millis(20));
         let mut batch = q.batch();
-        batch.push(SessionEvent::Streaming { width: 1280, height: 720, codec: crate::Codec::H265, hdr: false });
+        batch.push(SessionEvent::Streaming { width: 1280, height: 720, codec: crate::Codec::H265 });
         // Backlog of 1: CAPACITY - 1 stats fit, the rest are dropped.
         for _ in 0..200 {
             batch.push(SessionEvent::Stats(SessionStats::default()));
@@ -317,7 +317,7 @@ mod tests {
 
         let seen = sink.seen.lock().unwrap();
         let mut want = vec![SessionEvent::Connecting];
-        want.push(SessionEvent::Streaming { width: 1280, height: 720, codec: crate::Codec::H265, hdr: false });
+        want.push(SessionEvent::Streaming { width: 1280, height: 720, codec: crate::Codec::H265 });
         want.extend((1..CAPACITY).map(|_| SessionEvent::Stats(SessionStats::default())));
         want.extend((0..100).map(rumble));
         want.push(rumble(200));

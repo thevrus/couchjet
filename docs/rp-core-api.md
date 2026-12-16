@@ -7,10 +7,9 @@ pub struct SessionConfig {
     pub host: std::net::IpAddr,
     pub regist_key: [u8; 16],
     pub rp_key: [u8; 16],
-    pub height: u32,                // 540 | 720 | 1080 | 1440; width = height * 16 / 9
+    pub height: Height,             // 360 | 540 | 720 | 1080 | 1440 | 2160; width at 16:9
     pub fps: u32,                   // 30 | 60
-    pub hdr: bool,                  // PS5 only; implies H265Hdr
-    pub codec_pref: Codec,          // H264 | H265
+    pub codec: Codec,               // H264 | H265 | H265Hdr (PS5 only)
     pub bitrate_kbps: Option<u32>,  // None: preset by height
     pub microphone: bool,           // on start: MIC_CONNECT, then MIC_TOGGLE unmuted
 }
@@ -22,7 +21,7 @@ pub struct SessionStats {
 
 pub enum SessionEvent {
     Waking, Connecting,
-    Streaming { width: u32, height: u32, codec: Codec, hdr: bool },   // what the console actually gave
+    Streaming { width: u32, height: u32, codec: Codec },   // what the console actually gave
     Reconnecting,                                          // link dropped, retrying
     PasscodeNeeded { wrong: bool },                        // console wants its 4-digit login passcode
     Stats(SessionStats),                                   // ~2 Hz
@@ -52,7 +51,7 @@ impl Session {
     pub fn push_mic_frame(&self, frame: &[u8; 40]);
     pub fn set_mic_muted(&self, muted: bool);              // MIC_TOGGLE
     pub fn rest(&self) -> Result<(), SessionError>;        // rest mode, then Ended
-    pub fn submit_passcode(&self, passcode: &str) -> Result<(), SessionError>; // 4 digits, while asked
+    pub fn submit_passcode(&self, passcode: &str) -> Result<(), PasscodeError>; // 4 digits, while asked: Malformed | NotAsking
     pub fn stop(&self);                                    // idempotent; Ended follows
     /// LAN only. Restarts the stream at a new size, quality or HDR inside this session.
     pub fn change_picture(&self, picture: Picture) -> Result<(), SessionError>;
@@ -73,7 +72,7 @@ impl Drop for Session { fn drop(&mut self) { self.stop() } }
 
 ## As built (c88ac52)
 
-- `Streaming { codec }` is `H264 | H265` only; `hdr` is true when the accepted attempt was H.265 HDR. Each attempt that comes up (retry, step-down, reconnect) sends `Streaming` again.
+- `Streaming { codec }` is the codec of the accepted attempt (`H265Hdr` when it was H.265 HDR). Each attempt that comes up (retry, step-down, reconnect) sends `Streaming` again.
 - `Reconnecting` is emitted when a connected stream receives nothing for 3 s (link lost) and before each quality step-down restart. The engine waits 6 s before each try, at most 4 tries within 30 s of the drop; the budget resets after a stream stays up 15 s. A passcode request on a reconnect ends the session with a plain error; sessions that needed a passcode get no automatic step-down (afbfcb2..3a86301).
 - `PasscodeNeeded`: the ctrl connection stays serviced (heartbeats) and the 10 s session-id
   timeout is paused while the person types; `stop()` cancels; 3 minutes after a request with no
@@ -82,7 +81,7 @@ impl Drop for Session { fn drop(&mut self) { self.stop() } }
 - Additions for the CLI, not used by rp-ffi: `Session::start_with(cfg, events, video, Tuning)`, `Tuning`, `Report`, `ReportHook`, `Counters`. `Session::start` is as above.
 - Errors: ctrl closing mid-stream is `ConnectionLost`; a console DISCONNECT is `Other(reason)`. Busy is retried up to 7 times, 2 s apart, on every attempt (the first too) before `Ended { Busy }`: the console answers busy for 10-14 s after any client leaves. No discovery answer at the start: wake-ups go out for 25 s (`Waking`) before `Ended { Unreachable }`, but only to an address on one of this device's own subnets (not across a VPN; not on Windows yet, where the subnets are not read and no blind wake-up is sent), and not with `Tuning.no_wake`, since a console settling into rest mode is silent for a while.
 - `rest()` queues GOTO_BED, then stops.
-- `change_picture(Picture { height, high_quality, hdr })` (not yet tried live): the running stream ends with a clean DISCONNECT, then `Reconnecting`, the wait for the console's refusal window (10-14 s), and `Streaming` at what the console gave. Audio, mic, controller and the event queue carry on. The restart gets its own reconnect budget and retries busy. A passcode request is put to the person (they just chose the change), unlike on a reconnect. It starts again from what was asked: a step-down or H.264 fallback does not carry over, and a refused new picture falls back (above 1080p to 1080p, then H.264) as at the start. A later request replaces one still waiting; one made during login restarts before streaming, so `Reconnecting` can come before the first `Streaming`, and a passcode console asks again. Heights: 540, 720, 1080, 1440, 2160. Refused for a PSN session and after the session has ended. A codec or HDR change on a pipeline that has already decoded frames has not been tried live. rp-ffi and the app do not use it yet.
+- `change_picture(Picture { height, high_quality, codec })` (not yet tried live): the running stream ends with a clean DISCONNECT, then `Reconnecting`, the wait for the console's refusal window (10-14 s), and `Streaming` at what the console gave. Audio, mic, controller and the event queue carry on. The restart gets its own reconnect budget and retries busy. A passcode request is put to the person (they just chose the change), unlike on a reconnect. It starts again from what was asked: a step-down or H.264 fallback does not carry over, and a refused new picture falls back (above 1080p to 1080p, then H.264) as at the start. A later request replaces one still waiting; one made during login restarts before streaming, so `Reconnecting` can come before the first `Streaming`, and a passcode console asks again. Heights: any `Height`. Refused for a PSN session and after the session has ended. A codec or HDR change on a pipeline that has already decoded frames has not been tried live. rp-ffi and the app do not use it yet.
 - Video: rp-ffi passes `rp_media::apple::VtMetalSink::with_layer(layer)`, or `VtMetalSink::headless()` when the app gives no layer.
 - Hidden window (agreed 6d/c7/a0, after c88ac52): `Session::set_video_visible(false)` keeps receive and decode running and stops presenting. rp-media adds `VideoSink::set_presenting(&mut self, on: bool) {}` (default method) and `SinkStats::skipped_hidden`, counted apart from `frames_dropped`. No IDR on unhide: the reference chain stays current, so the next frame presents. An IDR is requested only if `request_idr()` says so (e.g. a decode error while hidden). The app drives it from NSWindow occlusion, miniaturize and scenePhase.
 - Not yet tried live: mic, rumble and trigger events, controller feedback packets.
