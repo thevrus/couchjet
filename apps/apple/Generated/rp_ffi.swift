@@ -5318,6 +5318,18 @@ public func internetOnlyId(internetId: String) -> String  {
 })
 }
 /**
+ * Whether a network interface name is a tunnel (VPN) interface, by the same names the
+ * connection verdict uses: the apps' "VPN on" notices answer the same way it does.
+ */
+public func isTunnelInterface(name: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_rp_ffi_fn_func_is_tunnel_interface(
+        FfiConverterString.lower(name),uniffiCallStatus
+    )
+})
+}
+/**
  * The round trip in plain words: under 10 ms excellent, under 25 good, otherwise fair.
  */
 public func linkLabel(rttMs: Float) -> String  {
@@ -5694,6 +5706,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_internet_only_id() != 4321) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_rp_ffi_checksum_func_is_tunnel_interface() != 24117) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_rp_ffi_checksum_func_link_label() != 47343) {

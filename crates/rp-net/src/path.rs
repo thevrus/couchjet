@@ -40,7 +40,7 @@ impl AtomicLink {
 pub fn tunnel_interface(sock: &UdpSocket) -> Option<String> {
     let local = sock.local_addr().ok()?.ip();
     let name = ifaddrs::list()?.into_iter().find(|a| a.ip == local)?.name;
-    is_tunnel(&name).then_some(name)
+    is_tunnel_interface(&name).then_some(name)
 }
 
 /// Whether `peer` sits on the subnet of a physical (non-VPN) interface of this device. A
@@ -54,7 +54,7 @@ pub fn on_physical_lan(peer: IpAddr) -> bool {
         return true;
     };
     addrs.iter().any(|a| {
-        !is_tunnel(&a.name)
+        !is_tunnel_interface(&a.name)
             && a.mask
                 .is_some_and(|m| !m.is_unspecified() && same_subnet(a.ip, peer, m))
     })
@@ -74,7 +74,9 @@ fn same_subnet(a: IpAddr, b: IpAddr, mask: IpAddr) -> bool {
 
 /// Interface names VPNs use: `utun` (Network Extension, WireGuard and Tailscale on Apple),
 /// `ipsec` and `ppp` (built-in IKEv2/L2TP), `tun`/`tap` (OpenVPN), `wg`, `tailscale`.
-fn is_tunnel(name: &str) -> bool {
+/// Whether an interface name is a tunnel (VPN) interface: how the verdict decides a VPN is
+/// carrying the stream, exported so the apps' "VPN on" notices answer the same way.
+pub fn is_tunnel_interface(name: &str) -> bool {
     ["utun", "ipsec", "ppp", "tun", "tap", "wg", "tailscale"]
         .iter()
         .any(|p| name.starts_with(p))
@@ -181,10 +183,10 @@ mod tests {
             "wg0",
             "tailscale0",
         ] {
-            assert!(is_tunnel(name), "{name}");
+            assert!(is_tunnel_interface(name), "{name}");
         }
         for name in ["en0", "en7", "lo0", "bridge100", "awdl0", "eth0", "wlan0"] {
-            assert!(!is_tunnel(name), "{name}");
+            assert!(!is_tunnel_interface(name), "{name}");
         }
     }
 

@@ -508,6 +508,11 @@ RustBuffer uniffi_rp_ffi_fn_func_failure_text(RustBuffer failure, RustBuffer con
 RustBuffer uniffi_rp_ffi_fn_func_internet_only_id(RustBuffer internet_id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_IS_TUNNEL_INTERFACE
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_IS_TUNNEL_INTERFACE
+int8_t uniffi_rp_ffi_fn_func_is_tunnel_interface(RustBuffer name, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_LINK_LABEL
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_FN_FUNC_LINK_LABEL
 RustBuffer uniffi_rp_ffi_fn_func_link_label(float rtt_ms, RustCallStatus *_Nonnull out_status
@@ -939,6 +944,12 @@ uint16_t uniffi_rp_ffi_checksum_func_failure_text(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_INTERNET_ONLY_ID
 #define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_INTERNET_ONLY_ID
 uint16_t uniffi_rp_ffi_checksum_func_internet_only_id(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_IS_TUNNEL_INTERFACE
+#define UNIFFI_FFIDEF_UNIFFI_RP_FFI_CHECKSUM_FUNC_IS_TUNNEL_INTERFACE
+uint16_t uniffi_rp_ffi_checksum_func_is_tunnel_interface(void
     
 );
 #endif

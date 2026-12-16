@@ -12,7 +12,7 @@
 pub mod discovery;
 mod path;
 
-pub use path::{AtomicLink, Link, on_physical_lan, tunnel_interface};
+pub use path::{AtomicLink, Link, is_tunnel_interface, on_physical_lan, tunnel_interface};
 
 use std::io;
 use std::net::UdpSocket;

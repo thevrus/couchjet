@@ -1159,6 +1159,13 @@ pub fn config_dir() -> Option<String> {
     core::config_dir().map(|p| p.to_string_lossy().into_owned())
 }
 
+/// Whether a network interface name is a tunnel (VPN) interface, by the same names the
+/// connection verdict uses: the apps' "VPN on" notices answer the same way it does.
+#[uniffi::export]
+pub fn is_tunnel_interface(name: String) -> bool {
+    rp_net::is_tunnel_interface(&name)
+}
+
 /// The list id of a console added by address, until discovery tells its own.
 #[uniffi::export]
 pub fn manual_console_id(address: String) -> String {
