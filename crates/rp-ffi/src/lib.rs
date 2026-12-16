@@ -291,7 +291,7 @@ impl Slot {
     }
 
     fn set(&self, session: core::Session) {
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = rp_sys::lock(&self.pending);
         let session = self.session.get_or_init(|| session);
         for setting in pending.drain(..) {
             setting(session);
@@ -305,7 +305,7 @@ impl Slot {
 
     /// Applies a setting now, or when the session starts.
     fn apply(&self, setting: impl FnOnce(&core::Session) + Send + 'static) {
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = rp_sys::lock(&self.pending);
         match self.get() {
             Some(session) => setting(session),
             None => pending.push(Box::new(setting)),
@@ -465,7 +465,7 @@ impl EngineStream {
         // No session yet (PSN is still finding the console): nothing takes input.
         let Some(session) = self.slot.get() else { return };
         let mut state = core_controller(&input);
-        let mut pad = self.pad.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pad = rp_sys::lock(&self.pad);
         pad.touchpad.apply(&input.touches, session.console(), &mut state);
         // Without motion from the app the pose stays idle, like gyro and accel.
         if input.gyro.len() == 3 && input.accel.len() == 3 {

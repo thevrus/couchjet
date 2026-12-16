@@ -1790,6 +1790,7 @@ dependencies = [
  "rp-net",
  "rp-proto",
  "rp-psn",
+ "rp-sys",
  "rustls-platform-verifier",
  "thiserror 2.0.21",
  "uniffi",

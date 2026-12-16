@@ -14,7 +14,7 @@
 //! The platform-neutral logic (geometry, present arguments, mailbox, codec capabilities) is
 //! compiled on every host under `cfg(test)` and unit-tested there; only the COM / D3D11 code needs Windows.
 
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use crate::Codec;
@@ -199,20 +199,16 @@ impl<T> Mailbox<T> {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, MailboxState<T>> {
-        self.slot.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// Leaves `item` for the present thread. Returns the item it replaced, which nobody saw.
     pub fn put(&self, item: T) -> Option<T> {
-        let old = self.lock().item.replace(item);
+        let old = rp_sys::lock(&self.slot).item.replace(item);
         self.ready.notify_one();
         old
     }
 
     /// Waits up to `timeout` for an item. `None` on timeout or once closed.
     pub fn take(&self, timeout: Duration) -> Option<T> {
-        let guard = self.lock();
+        let guard = rp_sys::lock(&self.slot);
         let (mut guard, _) = self
             .ready
             .wait_timeout_while(guard, timeout, |s| s.item.is_none() && !s.closed)
@@ -226,7 +222,7 @@ impl<T> Mailbox<T> {
 
     /// Wakes the present thread for good and returns what was left in the slot.
     pub fn close(&self) -> Option<T> {
-        let mut guard = self.lock();
+        let mut guard = rp_sys::lock(&self.slot);
         guard.closed = true;
         let left = guard.item.take();
         drop(guard);
@@ -235,7 +231,7 @@ impl<T> Mailbox<T> {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.lock().closed
+        rp_sys::lock(&self.slot).closed
     }
 }
 

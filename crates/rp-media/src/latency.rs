@@ -96,7 +96,7 @@ impl LatencyHistogram {
 
     /// Records `us`, measured at `now_us`.
     pub fn record(&self, now_us: u64, us: u64) {
-        let mut windows = self.lock();
+        let mut windows = rp_sys::lock(&self.windows);
         self.roll(&mut windows, now_us);
         windows.current.record(us);
     }
@@ -105,7 +105,7 @@ impl LatencyHistogram {
     /// or over the current one while no whole window has a record (the first window of a stream,
     /// or after a quiet one). 0 when neither has.
     pub fn percentile_us(&self, now_us: u64, p: u32) -> u64 {
-        let mut windows = self.lock();
+        let mut windows = rp_sys::lock(&self.windows);
         self.roll(&mut windows, now_us);
         let counts = if windows.last.total > 0 {
             &windows.last
@@ -130,11 +130,6 @@ impl LatencyHistogram {
         windows.start_us = now_us - elapsed % self.window_us;
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Windows> {
-        self.windows
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
 }
 
 #[cfg(test)]

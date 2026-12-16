@@ -169,7 +169,7 @@ mod echo {
 
     /// Echo off if stdin is a terminal; true if it was turned off.
     pub(super) fn off() -> bool {
-        let mut saved = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut saved = rp_sys::lock(&SAVED);
         // SAFETY: plain termios and signal calls on fd 0 with properly sized, initialised structs.
         unsafe {
             if libc::isatty(libc::STDIN_FILENO) != 1 {
@@ -206,7 +206,7 @@ mod echo {
     }
 
     pub(super) fn restore() {
-        let mut saved = SAVED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut saved = rp_sys::lock(&SAVED);
         if let Some(h) = saved.take() {
             // SAFETY: `original` came from tcgetattr on the same fd; `previous` from signal().
             // Settings first: a signal landing in between restores the same settings again.
