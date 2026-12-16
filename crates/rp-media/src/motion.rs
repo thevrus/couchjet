@@ -30,6 +30,7 @@ pub const LEVELS: usize = 3;
 pub const BLOCK: u32 = 4;
 /// A block is compared at `TAPS` x `TAPS` points, two pixels apart, each the mean of the four
 /// pixels around it: 8x8 pixels of the level, twice the block, so neighbours overlap.
+#[cfg(test)]
 pub const TAPS: usize = 4;
 /// The coarsest level tries every shift up to this many of its pixels each way: 48 pixels of a
 /// 1080p picture, between two pictures of a game at 30.
@@ -58,6 +59,7 @@ pub const UNLIKE_HI: f32 = 0.25;
 
 /// The exchanges that leave the median of nine values in place 4: each pair is put in order,
 /// smaller first. `android/shaders/median.frag` does the same exchanges, in this order.
+#[cfg(test)]
 pub const MEDIAN_NETWORK: [(usize, usize); 20] = [
     (0, 3), (1, 4), (2, 5), (0, 1), (0, 2), (4, 5), (3, 5),
     (1, 2), (3, 4), (1, 3), (1, 6), (4, 6), (2, 6),
@@ -83,10 +85,12 @@ pub fn sizes(width: u32, height: u32) -> Sizes {
 }
 
 /// The byte a vector component is stored as.
+#[cfg(test)]
 pub fn encode(v: f32) -> u8 {
     (v * FLOW_SCALE + FLOW_ZERO).round().clamp(0.0, 255.0) as u8
 }
 
+#[cfg(test)]
 pub fn decode(byte: u8) -> f32 {
     (f32::from(byte) - FLOW_ZERO) / FLOW_SCALE
 }
@@ -110,12 +114,14 @@ pub fn glsl_defines() -> String {
 }
 
 /// One luma level, values 0 to 1, row by row.
+#[cfg(test)]
 pub struct Luma<'a> {
     pub samples: &'a [f32],
     pub width: usize,
     pub height: usize,
 }
 
+#[cfg(test)]
 impl Luma<'_> {
     /// The value at (`x`, `y`) as a GPU reads it with linear filtering: pixel `i` has its
     /// centre at `i + 0.5`, and past the edge the edge repeats.
@@ -136,6 +142,7 @@ impl Luma<'_> {
 
 /// How unlike the block of `reference` around `centre` and the block of `other` moved by
 /// `shift` are: the mean difference over the block's taps.
+#[cfg(test)]
 pub fn cost(reference: &Luma, other: &Luma, centre: (f32, f32), shift: (f32, f32)) -> f32 {
     let mut sum = 0.0;
     for j in 0..TAPS {
@@ -151,6 +158,7 @@ pub fn cost(reference: &Luma, other: &Luma, centre: (f32, f32), shift: (f32, f32
 /// Where the block of `reference` around `centre` is found in `other`: the best of every whole
 /// shift up to `radius` around `predicted`, each one's cost raised by [`PENALTY`] per pixel
 /// from `predicted`. With `or_none`, no motion at all wins when it is at least as good.
+#[cfg(test)]
 pub fn search(
     reference: &Luma,
     other: &Luma,
@@ -179,6 +187,7 @@ pub fn search(
 /// `predicted` is the best of them and not an exact find ([`EXACT`]), the vector is placed
 /// between the pixels, where a parabola through the three costs along each axis has its lowest
 /// point. No motion at all wins when it is at least as good.
+#[cfg(test)]
 pub fn refine(reference: &Luma, other: &Luma, centre: (f32, f32), predicted: (f32, f32)) -> (f32, f32) {
     let at = |ox: f32, oy: f32| cost(reference, other, centre, (predicted.0 + ox, predicted.1 + oy));
     let (here, left, right, up, down) = (at(0.0, 0.0), at(-1.0, 0.0), at(1.0, 0.0), at(0.0, -1.0), at(0.0, 1.0));
@@ -198,12 +207,14 @@ pub fn refine(reference: &Luma, other: &Luma, centre: (f32, f32), predicted: (f3
 }
 
 /// Where between -0.5 and 0.5 a parabola through the costs at -1, 0 and 1 is lowest.
+#[cfg(test)]
 fn lowest(before: f32, here: f32, after: f32) -> f32 {
     let bend = before - 2.0 * here + after;
     if bend > 1e-5 { (0.5 * (before - after) / bend).clamp(-0.5, 0.5) } else { 0.0 }
 }
 
 /// The median of nine values, by [`MEDIAN_NETWORK`].
+#[cfg(test)]
 pub fn median9(mut v: [f32; 9]) -> f32 {
     for (a, b) in MEDIAN_NETWORK {
         if v[a] > v[b] {
@@ -214,6 +225,7 @@ pub fn median9(mut v: [f32; 9]) -> f32 {
 }
 
 /// GLSL's `smoothstep`.
+#[cfg(test)]
 fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
     let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -225,6 +237,7 @@ fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
 /// - `moved`: how much the quarter-size luma changed there between the two pictures.
 /// - `forward`, `backward`: the two vectors there, in pixels of the finest level.
 /// - `unlike`: the luma difference between the two colours fetched along them.
+#[cfg(test)]
 pub fn keep(moved: f32, forward: (f32, f32), backward: (f32, f32), unlike: f32) -> f32 {
     let still = 1.0 - smoothstep(STILL_LO, STILL_HI, moved);
     let apart = (forward.0 + backward.0).hypot(forward.1 + backward.1);

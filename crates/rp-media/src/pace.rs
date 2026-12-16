@@ -21,6 +21,7 @@
 //! rest is short again once the processor has kept up for [`REST_FRAMES`] runs. From the
 //! first failed try until then [`Pacer::behind`] is up, for whoever tells the player.
 
+#[cfg(any(target_vendor = "apple", test))]
 use std::time::Duration;
 
 use crate::dedup::Seen;
@@ -178,6 +179,7 @@ pub struct Step {
     pub held: bool,
     /// For a new picture with nothing to be made in front of it: why not. `None` for a repeat
     /// and for a picture that is to have one made (`Turn::Show { between: true }`).
+    #[cfg(target_os = "android")]
     pub why: Option<NotMade>,
 }
 
@@ -199,6 +201,146 @@ pub enum NotMade {
     /// The repeat before it was shown, so the slot in front of it is taken
     /// ([`Pacer::fill_only`]).
     AfterShownRepeat,
+}
+
+impl NotMade {
+    /// Every reason, each at the index of its discriminant.
+    pub const ALL: [NotMade; 7] = [
+        NotMade::Unable,
+        NotMade::Off,
+        NotMade::Resting,
+        NotMade::Gap,
+        NotMade::Cut,
+        NotMade::Still,
+        NotMade::AfterShownRepeat,
+    ];
+
+    /// How the progress report names it.
+    #[cfg(any(target_os = "android", test))]
+    pub fn name(self) -> &'static str {
+        match self {
+            NotMade::Unable => "unable",
+            NotMade::Off => "off",
+            NotMade::Resting => "resting",
+            NotMade::Gap => "gap",
+            NotMade::Cut => "cut",
+            NotMade::Still => "still",
+            NotMade::AfterShownRepeat => "after a shown repeat",
+        }
+    }
+}
+
+const _: () = {
+    let mut i = 0;
+    while i < NotMade::ALL.len() {
+        assert!(NotMade::ALL[i] as usize == i, "NotMade::ALL is in declaration order");
+        i += 1;
+    }
+};
+
+/// New pictures with nothing made in front of them, by [`NotMade`].
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct NotMadeCounts([u32; NotMade::ALL.len()]);
+
+#[cfg(any(target_os = "android", test))]
+impl NotMadeCounts {
+    pub fn add(&mut self, why: NotMade) {
+        self.0[why as usize] += 1;
+    }
+    pub fn get(&self, why: NotMade) -> u32 {
+        self.0[why as usize]
+    }
+}
+
+/// Generated frames can be made for this stream: 8-bit SDR, 1920x1080 at most. The passes work
+/// in 8-bit RGB and are sized for no more than that (Android), and VideoToolbox's
+/// interpolator takes 8-bit video-range NV12 up to that size (Apple).
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn fits(format: &crate::VideoFormat) -> bool {
+    format.bit_depth == 8
+        && format.color == crate::ColorSpace::Sdr709
+        && format.width <= 1920
+        && format.height <= 1080
+}
+
+/// Real frames between two lines of the progress report.
+pub(crate) const REPORT_EVERY: u32 = 300;
+
+/// What frame generation did over the last [`REPORT_EVERY`] real frames, the part both
+/// platforms count; each adds its own counts to the line.
+#[derive(Default)]
+pub(crate) struct Progress {
+    frames: u32,
+    made: u32,
+    made_us: u64,
+    /// Frames that repeated the picture before them, and how many of those were not shown.
+    repeats: u32,
+    left_out: u32,
+    /// Times making a frame was found too slow and rested.
+    rests: u32,
+    /// Generated frames thrown away to catch up with the display.
+    skipped: u32,
+    /// Generated frames not made: a cut, or a picture that stood still.
+    held: u32,
+}
+
+impl Progress {
+    /// What [`Pacer::frame`] said of a frame.
+    pub fn step(&mut self, step: &Step) {
+        self.repeats += u32::from(step.repeat);
+        self.held += u32::from(step.held);
+    }
+
+    /// A repeat was left out to give its slot to a generated frame.
+    pub fn left_out(&mut self) {
+        self.left_out += 1;
+    }
+
+    /// [`Pacer::ran`]'s answer: the processor now rests.
+    pub fn rested(&mut self, rests: bool) {
+        self.rests += u32::from(rests);
+    }
+
+    /// A generated frame was thrown away to catch up.
+    pub fn skipped(&mut self, skipped: bool) {
+        self.skipped += u32::from(skipped);
+    }
+
+    /// Generated frames thrown away, and repeats left out, so far.
+    #[cfg(target_os = "android")]
+    pub fn losses(&self) -> (u32, u32) {
+        (self.skipped, self.left_out)
+    }
+
+    pub fn made(&mut self, took_us: u64) {
+        self.made += 1;
+        self.made_us += took_us;
+    }
+
+    /// Counts a real frame; true when a report is due (then print [`Progress::line`] and
+    /// start over).
+    pub fn frame(&mut self) -> bool {
+        self.frames += 1;
+        self.frames >= REPORT_EVERY
+    }
+
+    /// `framegen made .. of .. frames, ..`; `behind` is the pacer's verdict now.
+    pub fn line(&self, behind: bool) -> String {
+        let avg_ms = self.made_us as f64 / 1000.0 / f64::from(self.made.max(1));
+        format!(
+            "framegen made {} of {} frames, {} repeats ({} left out), {avg_ms:.1} ms each, rested \
+             {} times{}, skipped {} to catch up, held {} at cuts and stills",
+            self.made,
+            self.frames,
+            self.repeats,
+            self.left_out,
+            self.rests,
+            if behind { " (too slow)" } else { "" },
+            self.skipped,
+            self.held,
+        )
+    }
 }
 
 /// Presentation times for a frame and the generated one in front of it, in seconds on the
@@ -299,6 +441,7 @@ impl Pacer {
     ///   shown at once ([`Pacer::takes_over`]), in place of a real frame still waiting for its
     ///   slot: a cut is better seen sooner, and the others show what that frame shows. Placed
     ///   behind it, it waited up to a slot and a half.
+    #[cfg(any(target_os = "android", test))]
     pub fn fill_only(mut self) -> Self {
         self.fill_only = true;
         self
@@ -307,6 +450,7 @@ impl Pacer {
     /// The frame just given to [`Pacer::frame`] is to be shown at once, in place of whatever
     /// is waiting for its slot ([`Pacer::fill_only`] only). [`Pacer::place`] then gives it
     /// `now`.
+    #[cfg(any(target_os = "android", test))]
     pub fn takes_over(&self) -> bool {
         self.takes_over
     }
@@ -363,7 +507,13 @@ impl Pacer {
             let filled = !self.fill_only || self.filling;
             self.left_out = self.repeats == 1 && self.rhythm >= RHYTHM && (shown || (generating && filled));
             if self.left_out {
-                return Step { turn: Turn::LeftOut, repeat, held: false, why: None };
+                return Step {
+                    turn: Turn::LeftOut,
+                    repeat,
+                    held: false,
+                    #[cfg(target_os = "android")]
+                    why: None,
+                };
             }
         }
         // A new picture whose predecessor's repeat was left out. (Without `fill_only` every
@@ -425,7 +575,13 @@ impl Pacer {
             // A rest runs out here as well, or it would never end while every frame is only
             // watched.
             self.rest = self.rest.saturating_sub(1);
-            return Step { turn: Turn::Watched, repeat, held: false, why };
+            return Step {
+                turn: Turn::Watched,
+                repeat,
+                held: false,
+                #[cfg(target_os = "android")]
+                why,
+            };
         }
         let due = gap_us.is_some() && self.rest == 0 && generating;
         let held = due && (seen.cut || seen.still);
@@ -435,7 +591,13 @@ impl Pacer {
         }
         self.asked = between;
         self.takes_over = self.fill_only && !between && (held || repeat);
-        Step { turn: Turn::Show { between }, repeat, held, why: if between { None } else { why } }
+        Step {
+            turn: Turn::Show { between },
+            repeat,
+            held,
+            #[cfg(target_os = "android")]
+            why: if between { None } else { why },
+        }
     }
 
     /// The processor was run for the frame in hand and took `took_us`, the look for a repeat
@@ -538,6 +700,7 @@ fn next_slot(earliest: f64, half: f64, anchor: f64, last: f64, now: f64, refresh
 
 /// The most frames queued for their slots. Half of them at most are generated, which leaves
 /// buffers for the one being written and the ones on their way to the screen.
+#[cfg(any(target_vendor = "apple", test))]
 pub const MAX_DUE: usize = 6;
 
 /// A generated frame this many seconds past its slot is not shown.
@@ -546,6 +709,7 @@ pub const GENERATED_LATE: f64 = 0.004;
 /// How long before a frame's slot the second thread hands it to the presenter, in seconds.
 /// Metal holds it from there to the exact time. Short, because the frame occupies one of the
 /// layer's three drawables from this moment until it is on screen.
+#[cfg(any(target_vendor = "apple", test))]
 pub const WAKE_EARLY: f64 = 0.0005;
 
 /// How long a frame may wait for a free drawable. A real frame waits most of a slot, since
@@ -553,7 +717,9 @@ pub const WAKE_EARLY: f64 = 0.0005;
 /// its slot and the refresh after it, so a late one still lands on its own refresh; at half a
 /// millisecond most generated frames were given up while the frame before was still on its
 /// way to the screen.
+#[cfg(any(target_vendor = "apple", test))]
 pub const REAL_WAIT: Duration = Duration::from_millis(6);
+#[cfg(any(target_vendor = "apple", test))]
 pub const GENERATED_WAIT: Duration = Duration::from_millis(3);
 
 /// Drawables frames may claim beyond what the presenter counts as free. The presenter frees a
@@ -562,10 +728,12 @@ pub const GENERATED_WAIT: Duration = Duration::from_millis(3);
 /// sooner: with one more claimed, a live 1080p60 session lost 2 real and 58 generated frames
 /// in 85 s (before: up to 30 and 60 every 5 s) and taking a drawable took 3 to 6 ms at worst,
 /// apart from one 363 ms call.
+#[cfg(any(target_vendor = "apple", test))]
 pub const EXTRA: u32 = 1;
 
 /// Why a frame on its way through the queue of `apple::framegen` was not shown. Each kind is
 /// counted in one place only, named on the variant.
+#[cfg(any(target_vendor = "apple", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gone {
     /// A real frame taken before generated frames went off, turned away from the queue:
@@ -577,7 +745,8 @@ pub enum Gone {
     /// it: lost generated.
     LateGenerated,
     /// The oldest frame, pushed out of a full queue: lost real or generated, and
-    /// `dropped_superseded` too for a real one.
+    /// `dropped_superseded` too for a real one. Only the Apple driver's queue pushes any out.
+    #[cfg(target_vendor = "apple")]
     Superseded,
     /// Counted nowhere here: a generated frame turned away or not shown while hidden, a frame
     /// of an earlier epoch reaching its slot (the real ones were counted as handed back when
@@ -587,6 +756,7 @@ pub enum Gone {
 
 /// A frame for the queue, taken at an `epoch` that is or is no longer the current one: too old
 /// to queue when generated frames went off since. `None` when it is to be queued.
+#[cfg(any(target_vendor = "apple", test))]
 pub fn admit(real: bool, epoch_ok: bool) -> Option<Gone> {
     if epoch_ok {
         None
@@ -600,17 +770,20 @@ pub fn admit(real: bool, epoch_ok: bool) -> Option<Gone> {
 /// How many of the oldest frames give way, each as [`Gone::Superseded`], once the queue holds
 /// `queued` frames. When the second thread is stuck: a generated frame's buffer is written again
 /// some frames later.
+#[cfg(any(target_vendor = "apple", test))]
 pub fn evictions(queued: usize) -> usize {
     queued.saturating_sub(MAX_DUE)
 }
 
 /// Seconds until the frame due at `at` is to be handed to the presenter, on the clock `now`
 /// was read from. Zero or less: now.
+#[cfg(any(target_vendor = "apple", test))]
 pub fn due_in(at: f64, now: f64) -> f64 {
     at - WAKE_EARLY - now
 }
 
 /// A frame taken from the front of the queue once its time has come (see [`due_in`]).
+#[cfg(any(target_vendor = "apple", test))]
 #[derive(Clone, Copy, Debug)]
 pub struct DueFrame {
     pub real: bool,
@@ -626,6 +799,7 @@ pub struct DueFrame {
 }
 
 /// The due verdict: what the show thread does with a frame whose time has come.
+#[cfg(any(target_vendor = "apple", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DueVerdict {
     /// Hand it to the presenter, which may wait `wait` for a drawable and claim `extra` beyond
@@ -634,6 +808,7 @@ pub enum DueVerdict {
     Drop(Gone),
 }
 
+#[cfg(any(target_vendor = "apple", test))]
 impl DueFrame {
     /// A generated frame may take the last drawable: holding one back for the real frame
     /// behind it lost four generated frames in five, and a real frame lost between two
@@ -670,6 +845,29 @@ mod tests {
     };
 
     const HALF: f64 = 1.0 / 120.0;
+
+    #[test]
+    fn not_made_counts_keep_each_reason_apart() {
+        use super::{NotMade, NotMadeCounts};
+        let mut counts = NotMadeCounts::default();
+        for (i, why) in NotMade::ALL.into_iter().enumerate() {
+            for _ in 0..=i {
+                counts.add(why);
+            }
+        }
+        for (i, why) in NotMade::ALL.into_iter().enumerate() {
+            assert_eq!(counts.get(why), i as u32 + 1, "{}", why.name());
+        }
+    }
+
+    #[test]
+    fn fits_only_8_bit_sdr_up_to_1080p() {
+        use crate::{Codec, ColorSpace, VideoFormat};
+        let hd = VideoFormat { codec: Codec::H265, width: 1920, height: 1080, bit_depth: 8, color: ColorSpace::Sdr709 };
+        assert!(super::fits(&hd));
+        assert!(!super::fits(&VideoFormat { width: 3840, height: 2160, ..hd }));
+        assert!(!super::fits(&VideoFormat { bit_depth: 10, color: ColorSpace::HdrPq2020, ..hd }));
+    }
 
     #[test]
     fn slots_fall_mid_refresh_at_or_after_the_earliest_time() {

@@ -1074,7 +1074,7 @@ fn stream(
     cx.meter.stream_started();
     let lan = cx.remote.is_none();
     let path = PathFacts { probe_rtt_ms: probe.map(|r| r.rtt_us as f32 / 1000.0), mtu: path_mtu, through_vpn: vpn.is_some(), link: Link::Unknown };
-    let actuators = if cx.tuning.no_audio { HapticsOut::off() } else { HapticsOut::open(cx.inner.audio.clone()) };
+    let actuators = if cx.tuning.no_audio { HapticsOut::off() } else { HapticsOut::open(cx.inner.haptics.clone()) };
     let mut io = LiveIo::new(
         live_io::Stream { sock: &sock, pipe: cx.pipe, base, path, inner: cx.inner.clone(), v },
         live_io::Session { audio: &mut *cx.audio, actuators, meter: &mut cx.meter, packetizer: &mut cx.packetizer, streaming_at: &mut cx.streaming_at },

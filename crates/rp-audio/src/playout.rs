@@ -530,8 +530,8 @@ impl Playout {
     fn publish(&self) {
         let queued = self.span() as f32 * self.frame_ms
             + (self.pcm_len - self.pcm_pos) as f32 / (self.frame_size * self.channels) as f32 * self.frame_ms;
-        self.shared.buffered_ms.store(queued.to_bits(), Relaxed);
-        self.shared.target_ms.store((self.target as f32 * self.frame_ms).to_bits(), Relaxed);
+        self.shared.buffered_ms.set(queued);
+        self.shared.target_ms.set(self.target as f32 * self.frame_ms);
     }
 }
 

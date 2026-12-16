@@ -54,7 +54,7 @@
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -83,6 +83,7 @@ use objc2_video_toolbox::{
 };
 
 use crate::annexb::{self, ParamSets};
+use crate::counters::{Count, Level, Peak, SinkCounters, Timing};
 use crate::{Codec, Error, LastFrame, PixelFormat, Result, SinkStats, VideoFormat, VideoSink};
 
 mod framegen;
@@ -335,7 +336,7 @@ impl VtMetalSink {
             return Err(Error::NotConfigured);
         };
         let session = Session::new(stream, &self.shared)?;
-        self.shared.counters.sessions.fetch_add(1, Relaxed);
+        self.shared.counters.add(Count::Sessions);
         self.session = Some(session);
         Ok(())
     }
@@ -371,8 +372,8 @@ impl VtMetalSink {
         let Some(slot) = self.pool.acquire(counters) else {
             // Every buffer is still inside the decoder: it is not keeping up. Skip this frame
             // (which breaks the reference chain, hence the IDR) rather than queue behind it.
-            counters.submitted.fetch_add(1, Relaxed);
-            counters.dropped_by_decoder.fetch_add(1, Relaxed);
+            counters.add(Count::Submitted);
+            counters.add(Count::DroppedByDecoder);
             self.need_idr();
             return Ok(true);
         };
@@ -386,8 +387,8 @@ impl VtMetalSink {
             // against them. `apply_params` drops the session when the output format changes.
             if let Err(e) = self.apply_params(codec) {
                 slot.release();
-                counters.submitted.fetch_add(1, Relaxed);
-                counters.decode_errors.fetch_add(1, Relaxed);
+                counters.add(Count::Submitted);
+                counters.add(Count::DecodeErrors);
                 self.need_idr();
                 return Err(e);
             }
@@ -399,7 +400,7 @@ impl VtMetalSink {
             slot.release();
             return Ok(false); // parameter sets / SEI only: nothing to decode
         }
-        counters.submitted.fetch_add(1, Relaxed);
+        counters.add(Count::Submitted);
         if mirrored && let Some(stream) = &self.stream {
             let fed = self.mirror.feed(buf, &stream.desc, info.irap);
             if fed == pip::Fed::AskIdr {
@@ -414,12 +415,12 @@ impl VtMetalSink {
         }
         if mirror_only {
             slot.release();
-            counters.skipped_hidden.fetch_add(1, Relaxed);
+            counters.add(Count::SkippedHidden);
             return Ok(true);
         }
         if self.waiting_idr && !info.irap {
             slot.release();
-            counters.dropped_waiting_idr.fetch_add(1, Relaxed);
+            counters.add(Count::DroppedWaitingIdr);
             return Ok(true);
         }
 
@@ -430,12 +431,12 @@ impl VtMetalSink {
         if self.session.is_none() {
             match Session::new(stream, &shared) {
                 Ok(session) => {
-                    counters.sessions.fetch_add(1, Relaxed);
+                    counters.add(Count::Sessions);
                     self.session = Some(session);
                 }
                 Err(e) => {
                     slot.release();
-                    counters.decode_errors.fetch_add(1, Relaxed);
+                    counters.add(Count::DecodeErrors);
                     self.need_idr();
                     return Err(e);
                 }
@@ -444,7 +445,7 @@ impl VtMetalSink {
         let sample = match sample_buffer(slot, &stream.desc, shared.us(arrival)) {
             Ok(sample) => sample,
             Err(e) => {
-                counters.decode_errors.fetch_add(1, Relaxed);
+                counters.add(Count::DecodeErrors);
                 self.need_idr();
                 return Err(e);
             }
@@ -461,7 +462,7 @@ impl VtMetalSink {
         } else {
             VTDecodeFrameFlags::Frame_EnableAsynchronousDecompression
         };
-        let errors_before = counters.callback_errors.load(Relaxed);
+        let errors_before = counters.callback_errors();
         let refcon = ((shared.us(entered) & REFCON_TIME_MASK) << REFCON_TIME_SHIFT)
             | (shared.idr_generation() << 1)
             | u64::from(info.irap);
@@ -479,8 +480,8 @@ impl VtMetalSink {
             // The failure may have reached the output callback as well, in either mode:
             // VTDecompressionSession.h (lines 170-172) only says an asynchronous DecodeFrame
             // "may return before the output callback function is called". Count it once.
-            if counters.callback_errors.load(Relaxed) == errors_before {
-                counters.decode_errors.fetch_add(1, Relaxed);
+            if counters.callback_errors() == errors_before {
+                counters.add(Count::DecodeErrors);
             }
             if status == kVTInvalidSessionErr {
                 // The system tore the decoder down (app backgrounded, GPU reset, ...). Build a
@@ -543,8 +544,8 @@ impl VideoSink for VtMetalSink {
         if !matches!(result, Ok(false) | Err(Error::NotConfigured)) {
             let counters = &self.shared.counters;
             let took = entered.elapsed().as_micros() as u64;
-            Counters::record(&counters.last_submit_us, &counters.submit_us_sum, took);
-            counters.max_submit_us.fetch_max(took, Relaxed);
+            counters.record(Timing::Submit, took);
+            counters.peak(Peak::Submit, took);
         }
         result.map(|_| ())
     }
@@ -554,13 +555,13 @@ impl VideoSink for VtMetalSink {
     }
 
     fn stats(&self) -> SinkStats {
-        let mut stats = self.shared.counters.snapshot(self.shared.us(Instant::now()));
-        if let Some(flight) = &self.shared.flight {
-            let policy = flight.snapshot();
-            stats.layer_probes = policy.probes;
-            stats.layer_recoveries = policy.recoveries;
-        }
-        stats
+        let counters = &self.shared.counters;
+        let now_us = self.shared.us(Instant::now());
+        let (layer_probes, layer_recoveries) = self.shared.flight.as_ref().map_or((0, 0), |f| {
+            let policy = f.snapshot();
+            (policy.probes, policy.recoveries)
+        });
+        SinkStats { layer_probes, layer_recoveries, ..counters.snapshot(now_us) }
     }
 
     fn set_presenting(&mut self, on: bool) {
@@ -585,12 +586,12 @@ impl VideoSink for VtMetalSink {
             None => lock(&shared.presenting).apply(now, event, None),
         };
         if applied.passed_over.is_some() {
-            shared.counters.skipped_hidden.fetch_add(1, Relaxed);
+            shared.counters.add(Count::SkippedHidden);
         }
         if let Some(why) = applied.evicted_reason() {
             // A held generated frame given up on hiding, or a held frame older than the kept
             // one on showing (`Settling`).
-            shared.counters.skips.add(why);
+            shared.counters.skip(why);
         }
         if let Some(mut frame) = applied.show {
             // Shown late on purpose: presented, but kept out of the latency sums.
@@ -695,7 +696,7 @@ impl Shared {
 
     /// A frame failed to decode: count it, gate the submit side, ask for an IDR.
     fn decode_error(&self) {
-        self.counters.decode_errors.fetch_add(1, Relaxed);
+        self.counters.add(Count::DecodeErrors);
         self.decode_failed.store(true, Relaxed);
         self.raise_idr();
     }
@@ -711,7 +712,7 @@ impl Shared {
             // Newest frame wins: the display link draws what is here at its next callback.
             let unshown = lock(&self.mailbox).replace(frame);
             if unshown.is_some() {
-                self.counters.dropped_superseded.fetch_add(1, Relaxed);
+                self.counters.add(Count::DroppedSuperseded);
             }
         } else {
             let superseded = match self.framegen.as_ref().zip(self.flight.as_ref()) {
@@ -722,7 +723,7 @@ impl Shared {
                 }
             };
             if superseded > 0 {
-                self.counters.dropped_superseded.fetch_add(superseded, Relaxed);
+                self.counters.add_n(Count::DroppedSuperseded, superseded);
             }
         }
     }
@@ -753,126 +754,51 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The shared [`SinkCounters`] and the two the Apple sink has besides.
 #[derive(Default)]
 struct Counters {
-    submitted: AtomicU64,
-    decoded: AtomicU64,
-    presented: AtomicU64,
-    dropped_waiting_idr: AtomicU64,
-    dropped_by_decoder: AtomicU64,
-    /// Frames not drawn, by reason; `dropped_no_drawable` is their real-frame sum.
-    skips: crate::skip::SkipCounters,
-    /// [`SinkStats::max_claim_to_shown_us`].
-    max_claim_to_shown_us: AtomicU64,
-    /// The same time per one-second window: [`SinkStats::claim_shown_p50_us`], `p90` and `p10`.
+    sink: SinkCounters,
+    /// The claim-to-shown time per one-second window: [`SinkStats::claim_shown_p50_us`],
+    /// `p90` and `p10`.
     claim_to_shown: crate::latency::LatencyHistogram,
-    dropped_superseded: AtomicU64,
-    /// Decoded frames frame generation forgets when it hands presenting back (a frame or two
-    /// each time). Reported as superseded, but kept apart from `dropped_superseded` because
-    /// the picture-filter governor reads that one: these are the cost of switching, not a
-    /// sign that the GPU is behind.
-    dropped_handover: AtomicU64,
-    /// [`SinkStats::framegen_uncounted`].
-    framegen_uncounted: AtomicU64,
-    /// [`SinkStats::framegen_left_out`].
-    framegen_left_out: AtomicU64,
-    /// [`SinkStats::replaced_held`].
-    replaced_held: AtomicU64,
-    skipped_hidden: AtomicU64,
-    display_ticks: AtomicU64,
-    /// [`SinkStats::frames_generated`].
-    generated: AtomicU64,
-    /// [`SinkStats::framegen_behind`].
-    framegen_behind: AtomicBool,
-    decode_errors: AtomicU64,
     /// Subset of `decode_errors` that was counted by the output callback.
     callback_errors: AtomicU64,
-    sessions: AtomicU64,
-    input_buffers: AtomicU64,
-    last_submit_us: AtomicU64,
-    submit_us_sum: AtomicU64,
-    max_submit_us: AtomicU64,
-    last_decode_us: AtomicU64,
-    decode_us_sum: AtomicU64,
-    last_present_us: AtomicU64,
-    present_us_sum: AtomicU64,
-    last_total_us: AtomicU64,
-    total_us_sum: AtomicU64,
-    on_glass: AtomicU64,
-    glass_unreported: AtomicU64,
-    last_glass_us: AtomicU64,
-    glass_us_sum: AtomicU64,
-    max_drawable_wait_us: AtomicU64,
-    width: AtomicU32,
-    height: AtomicU32,
-    pixel_format: AtomicU32,
 }
 
 impl Counters {
-    /// The counters at `now_us` (µs since the sink's epoch), for the windowed percentiles.
-    fn snapshot(&self, now_us: u64) -> SinkStats {
-        let dropped_waiting_idr = self.dropped_waiting_idr.load(Relaxed);
-        let dropped_by_decoder = self.dropped_by_decoder.load(Relaxed);
-        let skips = self.skips.snapshot();
-        let dropped_no_drawable = skips.real_drops();
-        let dropped_superseded =
-            self.dropped_superseded.load(Relaxed) + self.dropped_handover.load(Relaxed);
-        SinkStats {
-            frames_submitted: self.submitted.load(Relaxed),
-            frames_decoded: self.decoded.load(Relaxed),
-            frames_presented: self.presented.load(Relaxed),
-            frames_dropped: dropped_waiting_idr
-                + dropped_by_decoder
-                + dropped_no_drawable
-                + dropped_superseded,
-            dropped_waiting_idr,
-            dropped_by_decoder,
-            dropped_no_drawable,
-            skips,
-            max_claim_to_shown_us: self.max_claim_to_shown_us.load(Relaxed),
-            claim_shown_p10_us: self.claim_to_shown.percentile_us(now_us, 10),
-            claim_shown_p50_us: self.claim_to_shown.percentile_us(now_us, 50),
-            claim_shown_p90_us: self.claim_to_shown.percentile_us(now_us, 90),
-            dropped_superseded,
-            dropped_handover: self.dropped_handover.load(Relaxed),
-            framegen_uncounted: self.framegen_uncounted.load(Relaxed),
-            framegen_left_out: self.framegen_left_out.load(Relaxed),
-            replaced_held: self.replaced_held.load(Relaxed),
-            skipped_hidden: self.skipped_hidden.load(Relaxed),
-            display_ticks: self.display_ticks.load(Relaxed),
-            frames_generated: self.generated.load(Relaxed),
-            framegen_behind: self.framegen_behind.load(Relaxed),
-            decode_errors: self.decode_errors.load(Relaxed),
-            frame_copies: 0,
-            software_decode_samples: 0,
-            gpu_copies: 0,
-            layer_probes: 0,
-            layer_recoveries: 0,
-            sessions_created: self.sessions.load(Relaxed),
-            input_buffers: self.input_buffers.load(Relaxed),
-            last_submit_us: self.last_submit_us.load(Relaxed),
-            submit_us_sum: self.submit_us_sum.load(Relaxed),
-            max_submit_us: self.max_submit_us.load(Relaxed),
-            last_decode_us: self.last_decode_us.load(Relaxed),
-            decode_us_sum: self.decode_us_sum.load(Relaxed),
-            last_present_us: self.last_present_us.load(Relaxed),
-            present_us_sum: self.present_us_sum.load(Relaxed),
-            last_total_us: self.last_total_us.load(Relaxed),
-            total_us_sum: self.total_us_sum.load(Relaxed),
-            frames_on_glass: self.on_glass.load(Relaxed),
-            frames_glass_unreported: self.glass_unreported.load(Relaxed),
-            last_glass_us: self.last_glass_us.load(Relaxed),
-            glass_us_sum: self.glass_us_sum.load(Relaxed),
-            max_drawable_wait_us: self.max_drawable_wait_us.load(Relaxed),
-            width: self.width.load(Relaxed),
-            height: self.height.load(Relaxed),
-            pixel_format: self.pixel_format.load(Relaxed),
-        }
+    /// A frame claimed `took_us` before `now_us` was reported shown.
+    fn claimed_to_shown(&self, now_us: u64, took_us: u64) {
+        self.sink.peak(Peak::ClaimToShown, took_us);
+        self.claim_to_shown.record(now_us, took_us);
     }
 
-    fn record(last: &AtomicU64, sum: &AtomicU64, value: u64) {
-        last.store(value, Relaxed);
-        sum.fetch_add(value, Relaxed);
+    /// The output callback counted a decode error.
+    fn callback_error(&self) {
+        self.callback_errors.fetch_add(1, Relaxed);
+    }
+
+    fn callback_errors(&self) -> u64 {
+        self.callback_errors.load(Relaxed)
+    }
+
+    /// The shared counters with the claim-to-shown percentiles at `now_us`. The layer probe
+    /// counts are the presenter's, not counted here: 0.
+    fn snapshot(&self, now_us: u64) -> SinkStats {
+        let window = &self.claim_to_shown;
+        SinkStats {
+            claim_shown_p10_us: window.percentile_us(now_us, 10),
+            claim_shown_p50_us: window.percentile_us(now_us, 50),
+            claim_shown_p90_us: window.percentile_us(now_us, 90),
+            ..self.sink.snapshot()
+        }
+    }
+}
+
+impl std::ops::Deref for Counters {
+    type Target = SinkCounters;
+
+    fn deref(&self) -> &SinkCounters {
+        &self.sink
     }
 }
 
@@ -959,14 +885,14 @@ unsafe fn decoded(
     let idr_generation = (refcon >> 1) & IDR_GENERATION_MASK;
 
     if status != 0 {
-        counters.callback_errors.fetch_add(1, Relaxed);
+        counters.callback_error();
         shared.decode_error();
         return;
     }
     // SAFETY: when non-null, `image` is a valid pixel buffer for the duration of the callback.
     let Some(image) = (unsafe { image.as_ref() }) else {
         // No error and no image: the decoder skipped the frame (kVTDecodeInfo_FrameDropped).
-        counters.dropped_by_decoder.fetch_add(1, Relaxed);
+        counters.add(Count::DroppedByDecoder);
         // A dropped leading frame after a sync frame, or one decoded but not handed over, leaves
         // the reference chain intact (VTErrors.h, VTDecodeInfoFlags): no IDR needed.
         let harmless =
@@ -979,21 +905,11 @@ unsafe fn decoded(
         return;
     };
 
-    counters.decoded.fetch_add(1, Relaxed);
-    Counters::record(
-        &counters.last_decode_us,
-        &counters.decode_us_sum,
-        (decoded_us & REFCON_TIME_MASK).wrapping_sub(submit_us) & REFCON_TIME_MASK,
-    );
-    counters
-        .width
-        .store(CVPixelBufferGetWidth(image) as u32, Relaxed);
-    counters
-        .height
-        .store(CVPixelBufferGetHeight(image) as u32, Relaxed);
-    counters
-        .pixel_format
-        .store(CVPixelBufferGetPixelFormatType(image), Relaxed);
+    counters.add(Count::Decoded);
+    counters.record(Timing::Decode, (decoded_us & REFCON_TIME_MASK).wrapping_sub(submit_us) & REFCON_TIME_MASK);
+    counters.set(Level::Width, CVPixelBufferGetWidth(image) as u64);
+    counters.set(Level::Height, CVPixelBufferGetHeight(image) as u64);
+    counters.set(Level::PixelFormat, u64::from(CVPixelBufferGetPixelFormatType(image)));
     if irap {
         shared.irap_decoded(idr_generation);
     }
@@ -1031,16 +947,13 @@ unsafe fn decoded(
         } => {
             drop(evicted); // released outside the lock
             if passed_over {
-                counters.skipped_hidden.fetch_add(1, Relaxed);
+                counters.add(Count::SkippedHidden);
             }
             return;
         }
     };
     match frame {
-        None => Counters::record(
-            &counters.last_total_us,
-            &counters.total_us_sum,
-            decoded_us.saturating_sub(arrival_us),
+        None => counters.record(Timing::Total, decoded_us.saturating_sub(arrival_us),
         ),
         Some(frame) => shared.show(frame),
     }
@@ -1370,7 +1283,7 @@ impl InputPool {
             buf: UnsafeCell::new(Vec::new()),
         });
         self.slots.push(Arc::clone(&slot));
-        counters.input_buffers.fetch_add(1, Relaxed);
+        counters.add(Count::InputBuffers);
         Some(slot)
     }
 }

@@ -14,7 +14,8 @@
 //! slot, half a frame interval, after that, so every real frame reaches the screen later than
 //! it would have: by the time the processor takes plus that half interval. Probed on an M5 at about 10.6 ms a
 //! frame for 1080p (tools/vt-probe, 2026-11-27), 8-bit video-range NV12 only, so HDR streams
-//! and anything larger than 1920x1080 pass through untouched.
+//! and anything larger than 1920x1080 pass through untouched (the rule is [`pace::fits`]; here
+//! VideoToolbox itself enforces it, by refusing the format or the size).
 //!
 //! Two threads do the work. The decode callback leaves the newest frame in a one-frame slot
 //! and returns. The first thread ([`FrameGen::run`]) interpolates and gives both frames a slot
@@ -62,8 +63,9 @@ use objc2_video_toolbox::{
 use super::hud::Hud;
 use super::still::Locked;
 use super::{Counters, Frame, FrameTimes, Shared, interactive_qos, lock, present};
+use crate::counters::{Count, Level};
 use crate::dedup::{Detector, Seen};
-use crate::pace::{self, Arrival, DueFrame, DueVerdict, Gone, Pacer, Turn};
+use crate::pace::{self, Arrival, DueFrame, DueVerdict, Gone, Pacer, Progress, Turn};
 
 const ENV: &str = "RP_MEDIA_FRAMEGEN";
 
@@ -82,9 +84,6 @@ const OUTPUTS: usize = 6;
 
 /// How often the idle thread checks whether the sink is gone.
 const POLL: Duration = Duration::from_millis(100);
-
-/// Real frames between two lines of the progress report on stderr.
-const REPORT_EVERY: u32 = 300;
 
 /// Frames between two looks at the display's refresh rate, which changes only when the window
 /// moves to another display: about a second.
@@ -165,6 +164,24 @@ impl FrameGen {
         })
     }
 
+    /// A line on stderr every [`pace::REPORT_EVERY`] real frames, so a test run can be judged: the
+    /// shared [`Progress`], then what was lost, replaced and given up on the way to the screen.
+    fn report(&self, progress: &mut Progress, behind: bool) {
+        if !progress.frame() {
+            return;
+        }
+        let lost = &self.lost;
+        let (lost_real, lost_made) = (lost[0].swap(0, Relaxed), lost[1].swap(0, Relaxed));
+        let replaced = self.replaced.swap(0, Relaxed);
+        let handed_back = self.handed_back.swap(0, Relaxed);
+        eprintln!(
+            "rp-media: {}, lost {lost_real} real and {lost_made} generated, {replaced} real replaced \
+             before their turn, {handed_back} given up on switching off",
+            progress.line(behind)
+        );
+        *progress = Progress::default();
+    }
+
     /// Takes a decoded frame: through the generator while generated frames are asked for and
     /// the game renders 30 pictures a second, straight to the presenter otherwise. Returns
     /// how many decoded frames not shown yet were replaced by a newer one on the way in;
@@ -183,11 +200,11 @@ impl FrameGen {
         if self.active.swap(false, Relaxed) {
             let left_over = self.cancel();
             self.handed_back.fetch_add(left_over as u32, Relaxed);
-            shared.counters.dropped_handover.fetch_add(left_over, Relaxed);
+            shared.counters.add_n(Count::DroppedHandover, left_over);
         }
         if !asked {
             self.generating.store(false, Relaxed);
-            shared.counters.framegen_behind.store(false, Relaxed);
+            shared.counters.set(Level::FramegenBehind, 0);
             present::on_frame(shared, frame);
             return 0;
         }
@@ -301,10 +318,10 @@ impl FrameGen {
     fn count(&self, counters: &Counters, gone: Gone, real: bool) {
         match gone {
             Gone::Handover => {
-                counters.dropped_handover.fetch_add(1, Relaxed);
+                counters.add(Count::DroppedHandover);
             }
             Gone::Hidden => {
-                counters.skipped_hidden.fetch_add(1, Relaxed);
+                counters.add(Count::SkippedHidden);
             }
             Gone::LateGenerated => {
                 self.lost[1].fetch_add(1, Relaxed);
@@ -312,11 +329,11 @@ impl FrameGen {
             Gone::Superseded => {
                 self.lost[usize::from(!real)].fetch_add(1, Relaxed);
                 if real {
-                    counters.dropped_superseded.fetch_add(1, Relaxed);
+                    counters.add(Count::DroppedSuperseded);
                 }
             }
             Gone::Uncounted => {
-                counters.framegen_uncounted.fetch_add(1, Relaxed);
+                counters.add(Count::FramegenUncounted);
             }
         }
     }
@@ -392,7 +409,7 @@ impl FrameGen {
         let trace = std::env::var(TRACE_ENV).as_deref() == Ok("1");
         // When the first frame arrived, for the trace's times.
         let mut started_us = None;
-        let mut report = Report::default();
+        let mut report = Progress::default();
         // The display's refresh rate, and frames since it was last asked for.
         let (mut refresh, mut refresh_age) = (REFRESH_HZ, 0u32);
 
@@ -407,9 +424,8 @@ impl FrameGen {
             let step = pacer.frame(Arrival { at_us: frame.times.arrival_us, seen, shown, able });
             self.generating.store(pacer.generating(), Relaxed);
             // A run that finds the processor too slow shows here with the next frame.
-            shared.counters.framegen_behind.store(pacer.behind(), Relaxed);
-            report.repeats += u32::from(step.repeat);
-            report.held += u32::from(step.held);
+            shared.counters.set(Level::FramegenBehind, u64::from(pacer.behind()));
+            report.step(&step);
             let at_us = frame.times.arrival_us;
             let started_us = *started_us.get_or_insert(at_us);
             if step.held && trace {
@@ -428,16 +444,16 @@ impl FrameGen {
                     // A frame that was shown already is only left out of the bookkeeping. One
                     // that was not is decoded and never presented, and nothing else counts it.
                     if !shown {
-                        report.left_out += 1;
-                        shared.counters.framegen_left_out.fetch_add(1, Relaxed);
+                        report.left_out();
+                        shared.counters.add(Count::FramegenLeftOut);
                     }
-                    report.frame(self, pacer.behind());
+                    self.report(&mut report, pacer.behind());
                     continue;
                 }
                 // Watched only: the decode callback has presented it.
                 Turn::Watched => {
                     before = Some(image);
-                    report.frame(self, pacer.behind());
+                    self.report(&mut report, pacer.behind());
                     continue;
                 }
                 Turn::Show { between } => between,
@@ -451,7 +467,7 @@ impl FrameGen {
                 if made.is_some() {
                     report.made(took_us);
                 }
-                report.paused += u32::from(pacer.ran(took_us));
+                report.rested(pacer.ran(took_us));
                 made
             });
 
@@ -463,7 +479,7 @@ impl FrameGen {
             }
             refresh_age = (refresh_age + 1) % REFRESH_POLL;
             let slots = pacer.place(made.is_some(), now, anchor, refresh);
-            report.skipped += u32::from(slots.skipped);
+            report.skipped(slots.skipped);
             if let Some(((made, ready), at)) = made.zip(slots.generated) {
                 let between = Frame {
                     image: made,
@@ -482,7 +498,7 @@ impl FrameGen {
             // only one that presents, so frames stay in order.
             self.schedule(&shared.counters, epoch, slots.real, true, frame);
             before = Some(image);
-            report.frame(self, pacer.behind());
+            self.report(&mut report, pacer.behind());
         }
     }
 }
@@ -707,53 +723,3 @@ pub(super) fn output_buffer(size: (usize, usize)) -> Option<CFRetained<CVImageBu
     Some(unsafe { CFRetained::from_raw(out) })
 }
 
-/// A line on stderr every [`REPORT_EVERY`] real frames, so a test run can be judged.
-#[derive(Default)]
-struct Report {
-    frames: u32,
-    made: u32,
-    made_us: u64,
-    /// Frames that repeated the picture before them, and how many of those were not shown.
-    repeats: u32,
-    left_out: u32,
-    /// Times the processor was found too slow and rested.
-    paused: u32,
-    /// Generated frames thrown away to catch up with the display.
-    skipped: u32,
-    /// Generated frames not made: a cut, or a picture that stood still.
-    held: u32,
-}
-
-impl Report {
-    fn made(&mut self, took_us: u64) {
-        self.made += 1;
-        self.made_us += took_us;
-    }
-
-    fn frame(&mut self, frames: &FrameGen, behind: bool) {
-        self.frames += 1;
-        if self.frames < REPORT_EVERY {
-            return;
-        }
-        let lost = &frames.lost;
-        let (lost_real, lost_made) = (lost[0].swap(0, Relaxed), lost[1].swap(0, Relaxed));
-        let replaced = frames.replaced.swap(0, Relaxed);
-        let handed_back = frames.handed_back.swap(0, Relaxed);
-        let avg_ms = self.made_us as f64 / 1000.0 / f64::from(self.made.max(1));
-        eprintln!(
-            "rp-media: framegen made {} of {} frames, {} repeats ({} left out), {avg_ms:.1} ms \
-             each, paused {} times{}, skipped {} to catch up, held {} at cuts and stills, lost \
-             {lost_real} real and {lost_made} generated, {replaced} real replaced before their \
-             turn, {handed_back} given up on switching off",
-            self.made,
-            self.frames,
-            self.repeats,
-            self.left_out,
-            self.paused,
-            if behind { " (too slow)" } else { "" },
-            self.skipped,
-            self.held
-        );
-        *self = Self::default();
-    }
-}

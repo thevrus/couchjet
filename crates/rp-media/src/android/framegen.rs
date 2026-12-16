@@ -54,15 +54,15 @@ use std::time::{Duration, Instant};
 
 use ndk::hardware_buffer::HardwareBufferUsage;
 use ndk::media::image_reader::{AcquireResult, Image, ImageFormat, ImageReader};
-use ndk::media::media_codec::{DequeuedOutputBufferInfoResult, MediaCodec};
+use ndk::media::media_codec::{MediaCodec, OutputBuffer};
 use ndk::native_window::NativeWindow;
 
 use super::gl::{Gl, Held};
-use super::{FLAG_END_OF_STREAM, OUTPUT_WAIT, Shared, monotonic_ns};
+use super::{Output, Shared, monotonic_ns};
 use crate::dedup::Detector;
-use crate::pace::{Arrival, GENERATED_LATE, NotMade, Pacer, Turn};
-use crate::windows::Counters;
-use crate::{ColorSpace, VideoFormat};
+use crate::pace::{Arrival, GENERATED_LATE, NotMade, NotMadeCounts, Pacer, Progress, Turn};
+use crate::counters::{Count, Level, SinkCounters, Timing};
+use crate::VideoFormat;
 
 const ENV: &str = "RP_MEDIA_FRAMEGEN";
 
@@ -80,8 +80,6 @@ const REAL_EARLY: f64 = 0.003;
 /// The longest the thread sleeps without looking at the stop flag.
 const POLL: Duration = Duration::from_millis(50);
 
-/// Real frames between two lines of the progress report.
-const REPORT_EVERY: u32 = 300;
 
 #[link(name = "log")]
 unsafe extern "C" {
@@ -108,12 +106,6 @@ pub(super) fn mode(asked: bool) -> Option<bool> {
         Some("1") => Some(false),
         _ => asked.then_some(false),
     }
-}
-
-/// A picture can be made between frames of this stream: 8-bit SDR, 1920x1080 at most. The
-/// passes work in 8-bit RGB, and are sized for no more than that.
-pub(super) fn fits(format: &VideoFormat) -> bool {
-    format.bit_depth == 8 && format.color == ColorSpace::Sdr709 && format.width <= 1920 && format.height <= 1080
 }
 
 /// Wakes the thread when the decoder has rendered a frame.
@@ -283,58 +275,23 @@ impl Drop for FrameGen {
     }
 }
 
-/// The decoder's output thread while frames go through the reader: every frame is rendered
-/// into it, in order, and none is held back for a newer one. Which of them reach the screen is
-/// the drawing thread's business; it takes the newest when several are waiting, as Apple's
+/// The decoder's output while frames go through the reader: every frame is rendered into it,
+/// in order, and none is held back for a newer one. Which of them reach the screen is the
+/// drawing thread's business; it takes the newest when several are waiting, as Apple's
 /// one-frame slot does, so the detector misses a frame only when that thread was busy.
-pub(super) fn drain(codec: &MediaCodec, stop: &AtomicBool, shared: &Shared, software: bool) {
-    let c = &shared.counters;
-    let mut dead = false;
-    while !stop.load(Relaxed) {
-        match codec.dequeue_output_buffer(OUTPUT_WAIT) {
-            Ok(DequeuedOutputBufferInfoResult::Buffer(b)) if b.info().flags() & FLAG_END_OF_STREAM != 0 => {
-                let _ = codec.release_output_buffer(b, false);
-                shared.eos.store(true, Relaxed);
-            }
-            Ok(DequeuedOutputBufferInfoResult::Buffer(b)) => {
-                let now = shared.us(Instant::now());
-                let pts = b.info().presentation_time_us().max(0) as u64;
-                super::log_decoded(pts);
-                Counters::add(&c.decoded);
-                if software {
-                    Counters::add(&c.software_decode_samples);
-                }
-                Counters::record(&c.last_decode_us, &c.decode_us_sum, now.saturating_sub(pts));
-                dead = false;
-                // Rendered without a time of its own, the image carries the frame's
-                // presentation time, by which the drawing thread knows it. A hidden picture is
-                // not rendered at all.
-                let visible = shared.presenting.load(Relaxed);
-                if !visible {
-                    Counters::add(&c.skipped_hidden);
-                }
-                if codec.release_output_buffer(b, visible).is_err() {
-                    Counters::add(&c.decode_errors);
-                }
-            }
-            Ok(DequeuedOutputBufferInfoResult::TryAgainLater) => {}
-            Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
-                let f = codec.output_format();
-                if let (Some(w), Some(h)) = (f.i32("width"), f.i32("height")) {
-                    c.width.store(w.max(0) as u64, Relaxed);
-                    c.height.store(h.max(0) as u64, Relaxed);
-                }
-            }
-            Ok(DequeuedOutputBufferInfoResult::OutputBuffersChanged) => {}
-            Err(_) => {
-                // As in `super::drain`: counted once, then wait instead of spinning.
-                if !dead {
-                    Counters::add(&c.decode_errors);
-                    shared.need_idr.store(true, Relaxed);
-                    dead = true;
-                }
-                std::thread::sleep(OUTPUT_WAIT);
-            }
+pub(super) struct ToReader;
+
+impl<'a> Output<'a> for ToReader {
+    fn decoded(&mut self, codec: &'a MediaCodec, shared: &Shared, buf: OutputBuffer<'a>, _pts: u64) {
+        // Rendered without a time of its own, the image carries the frame's presentation time,
+        // by which the drawing thread knows it. A hidden picture is not rendered at all.
+        let c = &shared.counters;
+        let visible = shared.presenting.load(Relaxed);
+        if !visible {
+            c.add(Count::SkippedHidden);
+        }
+        if codec.release_output_buffer(buf, visible).is_err() {
+            c.add(Count::DecodeErrors);
         }
     }
 }
@@ -371,8 +328,8 @@ impl Due {
             if now - at > GENERATED_LATE {
                 report.late += 1;
             } else if shared.presenting.load(Relaxed) && gl.swap(at) {
-                Counters::add(&c.presented);
-                Counters::add(&c.generated);
+                c.add(Count::Presented);
+                c.add(Count::Generated);
             }
         }
         if let Some((frame, at)) = self.real.take_if(|(_, at)| now >= *at - REAL_EARLY) {
@@ -397,11 +354,11 @@ impl Due {
     /// Frames go straight to the screen again, or a newer frame takes the place of what is
     /// waiting. A real frame is counted like a decoded frame replaced by a newer one. Returns
     /// how many real and generated frames went.
-    fn cancel(&mut self, counters: &Counters) -> (u32, u32) {
+    fn cancel(&mut self, counters: &SinkCounters) -> (u32, u32) {
         let generated = u32::from(self.generated.take().is_some());
         let real = u32::from(self.real.take().is_some());
         if real > 0 {
-            Counters::add(&counters.dropped_superseded);
+            counters.add(Count::DroppedSuperseded);
         }
         (real, generated)
     }
@@ -411,21 +368,21 @@ impl Due {
 fn show(gl: &mut Gl, shared: &Shared, frame: &Held, at: f64) {
     let c = &shared.counters;
     if !shared.presenting.load(Relaxed) {
-        Counters::add(&c.skipped_hidden);
+        c.add(Count::SkippedHidden);
         return;
     }
     gl.blit(frame);
     super::log_queued(frame.pts_us, (at * 1e9) as i64);
     if !gl.swap(at) {
         // The window is gone, or would not take the frame.
-        Counters::add(&c.dropped_no_drawable);
+        c.add(Count::DroppedNoDrawable);
         return;
     }
     let now = shared.us(Instant::now());
     let since = now.saturating_sub(frame.pts_us);
-    Counters::add(&c.presented);
-    Counters::record(&c.last_present_us, &c.present_us_sum, since);
-    Counters::record(&c.last_total_us, &c.total_us_sum, since + shared.lag(frame.pts_us).unwrap_or(0));
+    c.add(Count::Presented);
+    c.record(Timing::Present, since);
+    c.record(Timing::Total, since + shared.lag(frame.pts_us).unwrap_or(0));
 }
 
 /// The newest image the reader has, and how many older ones it replaced. `None`: nothing new.
@@ -504,10 +461,10 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
             continue;
         };
         // Replaced before their turn: this thread was busy when they arrived.
-        c.dropped_superseded.fetch_add(replaced, Relaxed);
+        c.add_n(Count::DroppedSuperseded, replaced);
         report.replaced += replaced as u32;
         let Some(frame) = gl.hold(image).map(Rc::new) else {
-            Counters::add(&c.decode_errors);
+            c.add(Count::DecodeErrors);
             continue;
         };
         if !through {
@@ -525,9 +482,8 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
         let looked_us = looked.elapsed().as_micros() as u64;
         let at_us = frame.pts_us.saturating_sub(shared.lag(frame.pts_us).unwrap_or(0));
         let step = pacer.frame(Arrival { at_us, seen, shown: !through, able: gl.able(&frame) });
-        c.framegen_behind.store(pacer.behind(), Relaxed);
-        report.repeats += u32::from(step.repeat);
-        report.held += u32::from(step.held);
+        c.set(Level::FramegenBehind, u64::from(pacer.behind()));
+        report.progress.step(&step);
         // Frames only watched count too: `Off` is the game not at 30.
         if let Some(why) = step.why {
             report.not_made(why, detector.measured());
@@ -536,8 +492,8 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
             Turn::LeftOut => {
                 if through {
                     // Decoded and never shown: a generated frame is to have its slot.
-                    report.left_out += 1;
-                    Counters::add(&c.framegen_left_out);
+                    report.progress.left_out();
+                    c.add(Count::FramegenLeftOut);
                     awaiting = true;
                 }
             }
@@ -560,11 +516,11 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
                         // The look for a repeat counts: it is time this frame's turn took.
                         let took_us = started.elapsed().as_micros() as u64 + looked_us;
                         if made {
-                            report.made(took_us);
+                            report.progress.made(took_us);
                         } else {
                             report.failed += 1;
                         }
-                        report.rests += u32::from(pacer.ran(took_us));
+                        report.progress.rested(pacer.ran(took_us));
                         if made {
                             // Enlarged after the timing above: its cost has a budget of its own.
                             gl.upscale();
@@ -574,7 +530,7 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
                     let now = seconds();
                     let (anchor, refresh) = (gl.last_shown(now), gl.refresh_hz());
                     let slots = pacer.place(made, now, anchor, refresh);
-                    report.skipped += u32::from(slots.skipped);
+                    report.progress.skipped(slots.skipped);
                     // A picture made and then given up stays in the back buffer until the
                     // real frame is drawn over it.
                     due.generated = slots.generated.filter(|_| made);
@@ -593,30 +549,19 @@ fn run(mut gl: Gl, reader: &ImageReader, signal: &Signal, shared: &Shared, stop:
     }
     // Before the context: the frames' textures are deleted in it.
     drop((before, due));
-    c.framegen_behind.store(false, Relaxed);
+    c.set(Level::FramegenBehind, 0);
 }
 
-/// A line in logcat every [`REPORT_EVERY`] frames, so a run can be judged.
+/// A line in logcat every [`crate::pace::REPORT_EVERY`] frames, so a run can be judged.
 #[derive(Default)]
 struct Report {
-    frames: u32,
-    made: u32,
-    made_us: u64,
-    /// Frames that repeated the picture before them, and how many of those were not shown.
-    repeats: u32,
-    left_out: u32,
-    /// Times making a frame was found too slow and rested.
-    rests: u32,
-    /// Generated frames thrown away to catch up with the display, and those past their slot.
-    skipped: u32,
+    progress: Progress,
+    /// Generated frames past their slot.
     late: u32,
-    /// Generated frames not made: a cut, or a picture that stood still.
-    held: u32,
     /// Decoded frames replaced by a newer one before this thread took them.
     replaced: u32,
-    /// New pictures that came to this thread with nothing made in front of them, by why
-    /// ([`NotMade`], in its order).
-    why: [u32; 7],
+    /// New pictures that came to this thread with nothing made in front of them.
+    why: NotMadeCounts,
     /// What the detector measured for the cuts and the still pictures: the mean difference
     /// in 8-bit levels and the share of samples changed, summed and at most.
     cut: Measured,
@@ -662,14 +607,9 @@ impl Measured {
 }
 
 impl Report {
-    fn made(&mut self, took_us: u64) {
-        self.made += 1;
-        self.made_us += took_us;
-    }
-
     /// A new picture with nothing made in front of it, and what the detector measured.
     fn not_made(&mut self, why: NotMade, measured: Option<(f64, f64)>) {
-        self.why[why as usize] += 1;
+        self.why.add(why);
         match (why, measured) {
             (NotMade::Cut, Some(m)) => self.cut.add(m),
             (NotMade::Still, Some(m)) => self.still.add(m),
@@ -678,37 +618,30 @@ impl Report {
     }
 
     fn frame(&mut self, behind: bool) {
-        self.frames += 1;
-        if self.frames < REPORT_EVERY {
+        if !self.progress.frame() {
             return;
         }
-        let avg_ms = self.made_us as f64 / 1000.0 / f64::from(self.made.max(1));
         log(&format!(
-            "framegen made {} of {} frames, {} repeats ({} left out), {avg_ms:.1} ms each, rested {} \
-             times{}, skipped {} to catch up, {} late, held {} at cuts and stills, {} replaced \
-             before their turn",
-            self.made,
-            self.frames,
-            self.repeats,
-            self.left_out,
-            self.rests,
-            if behind { " (too slow)" } else { "" },
-            self.skipped,
+            "{}, {} late, {} replaced before their turn",
+            self.progress.line(behind),
             self.late,
-            self.held,
             self.replaced,
         ));
-        let [unable, off, resting, gap, cut, still, after_repeat] = self.why;
+        let why = self.why;
+        let (skipped, left_out) = self.progress.losses();
+        let (cut, still) = (why.get(NotMade::Cut), why.get(NotMade::Still));
+        let others = [NotMade::Off, NotMade::Resting, NotMade::Gap, NotMade::AfterShownRepeat, NotMade::Unable]
+            .map(|w| format!("{} {}", w.name(), why.get(w)))
+            .join(", ");
         log(&format!(
-            "framegen not made: cut {cut} ({}), still {still} ({}), off {off}, resting {resting}, \
-             gap {gap}, after a shown repeat {after_repeat}, unable {unable}, failed {}, no room \
+            "framegen not made: cut {cut} ({}), still {still} ({}), {others}, failed {}, no room \
              {}, late {}; left out {}, unfilled {}, took the place of {} real and {} generated",
             self.cut.line(cut),
             self.still.line(still),
             self.failed,
-            self.skipped,
+            skipped,
             self.late,
-            self.left_out,
+            left_out,
             self.unfilled,
             self.overtaken,
             self.unshown,

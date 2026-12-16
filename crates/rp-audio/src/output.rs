@@ -5,11 +5,11 @@
 //! device can't, a linear resampler runs in the callback. A device buffer of 240 frames (5 ms)
 //! is requested where the device allows it.
 
-use crate::playout::{Packet, Playout, RING_SLOTS};
-use crate::{AudioControl, AudioError, AudioFormat, AudioSink, AudioStats, MAX_PACKET, Shared};
+use crate::device::Output;
+use crate::playout::Playout;
+use crate::{AudioError, Shared};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, FromSample, Sample, SampleFormat, SizedSample, StreamConfig, SupportedBufferSize};
-use rtrb::{Producer, RingBuffer};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -49,82 +49,31 @@ pub(crate) fn request_device_buffer(config: &mut StreamConfig, sc: &cpal::Suppor
 /// The callback renders in chunks of at most this many device frames.
 const CHUNK_FRAMES: usize = 1024;
 
-/// Plays to the system's default output device.
-pub struct CpalSink {
+/// The system's default output device, through cpal.
+pub(crate) struct Cpal {
     device: cpal::Device,
-    shared: Arc<Shared>,
-    tx: Option<Producer<Packet>>,
-    stream: Option<cpal::Stream>,
 }
 
-// cpal 0.18 streams are Send on every platform (UPGRADING.md: "Streams are Send+Sync
-// everywhere"); a regression must break the build, not the session thread.
-const _: () = {
-    const fn assert_send<T: Send>() {}
-    assert_send::<CpalSink>();
-};
-
-impl CpalSink {
+impl Cpal {
     /// Fails only when the system has no default output device.
-    pub fn new() -> Result<Self, AudioError> {
-        Self::with_shared(Arc::new(Shared::new()))
-    }
-
-    /// Reports into `shared`, so control handles taken from another sink keep working.
-    pub(crate) fn with_shared(shared: Arc<Shared>) -> Result<Self, AudioError> {
+    pub fn default_output() -> Result<Self, AudioError> {
         let device = cpal::default_host().default_output_device().ok_or(AudioError::NoDevice)?;
-        Ok(CpalSink { device, shared, tx: None, stream: None })
+        Ok(Cpal { device })
     }
 }
 
-impl AudioSink for CpalSink {
-    fn configure(&mut self, header: &[u8]) -> Result<AudioFormat, AudioError> {
-        let f = AudioFormat::parse(header)?;
-        self.stream = None;
-        self.tx = None;
-        let (tx, rx) = RingBuffer::new(RING_SLOTS);
-        let playout = Playout::new(rx, &f, self.shared.clone())?;
-        let (config, format) = choose_config(&self.device, f.rate)?;
+impl Output for Cpal {
+    fn open(&self, playout: Playout, rate: u32, shared: &Arc<Shared>) -> Result<Box<dyn Send>, AudioError> {
+        let (config, format) = choose_config(&self.device, rate)?;
         if config.channels == 0 {
             return Err(AudioError::Device("output has 0 channels".into()));
         }
-        let (d, sh) = (&self.device, &self.shared);
-        let stream = with_sample_format!(format, build(d, config, playout, f.rate, sh),
+        let d = &self.device;
+        let stream = with_sample_format!(format, build(d, config, playout, rate, shared),
             other => return Err(AudioError::Device(format!("sample format {other}"))))?;
         stream.play().map_err(|e| AudioError::Device(e.to_string()))?;
-        self.stream = Some(stream);
-        self.tx = Some(tx);
-        Ok(f)
+        Ok(Box::new(stream))
     }
-
-    fn push(&mut self, frame_index: u16, opus: &[u8]) {
-        push_packet(self.tx.as_mut(), &self.shared, frame_index, opus);
-    }
-
-    fn control(&self) -> AudioControl {
-        AudioControl(self.shared.clone())
-    }
-
-    fn stats(&self) -> AudioStats {
-        self.shared.snapshot()
-    }
-}
-
-/// [`AudioSink::push`] for the device sinks: copies the packet into the ring, or counts it as
-/// dropped (not configured, empty or oversized, ring full).
-pub(crate) fn push_packet(tx: Option<&mut Producer<Packet>>, shared: &Shared, frame_index: u16, opus: &[u8]) {
-    let Some(tx) = tx else {
-        shared.push_dropped.fetch_add(1, Relaxed);
-        return;
-    };
-    if opus.is_empty() || opus.len() > MAX_PACKET {
-        shared.push_dropped.fetch_add(1, Relaxed);
-        return;
-    }
-    let mut p = Packet { index: frame_index, len: opus.len() as u16, data: [0; MAX_PACKET] };
-    p.data[..opus.len()].copy_from_slice(opus);
-    let c = if tx.push(p).is_ok() { &shared.frames_in } else { &shared.push_dropped };
-    c.fetch_add(1, Relaxed);
 }
 
 /// Best output config: runs at `rate`, then f32, then exactly 2 channels. Falls back to the
@@ -167,7 +116,7 @@ where
                 // latency (CoreAudio, AVAudioSession and AAudio alike).
                 let ts = info.timestamp();
                 let ms = ts.playback.duration_since(ts.callback).as_secs_f32() * 1000.0;
-                delay.device_ms.store(ms.to_bits(), Relaxed);
+                delay.device_ms.set(ms);
                 mixer.fill(&mut playout, data)
             },
             move |_e: cpal::Error| {
@@ -273,6 +222,9 @@ fn write_frame<T: Sample + FromSample<f32>>(src: &[f32], out: &mut [T]) {
 mod tests {
     use super::*;
     use crate::playout::tests::{FRAME, packet, tone};
+    use crate::playout::{Packet, RING_SLOTS};
+    use crate::{AudioFormat, MAX_PACKET};
+    use rtrb::{Producer, RingBuffer};
     use crate::tests::PS5_HEADER;
 
     fn setup() -> (Producer<Packet>, Playout, Arc<Shared>) {

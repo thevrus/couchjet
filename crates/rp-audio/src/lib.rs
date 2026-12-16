@@ -37,7 +37,8 @@
 
 mod aaudio;
 mod drift;
-pub mod haptics;
+mod haptics;
+mod device;
 mod output;
 mod playout;
 
@@ -45,15 +46,12 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 
-#[cfg(target_os = "android")]
-pub use aaudio::AAudioSink;
-pub use haptics::HapticsOut;
-pub use output::CpalSink;
+pub use haptics::{HapticsControl, HapticsOut, is_dualsense};
 
 /// Size of the audio header in bytes.
 pub const AUDIO_HEADER_SIZE: usize = 14;
 /// Largest Opus packet for one frame (RFC 6716 §3.4: 1275 bytes) plus slack.
-pub const MAX_PACKET: usize = 1276;
+pub(crate) const MAX_PACKET: usize = 1276;
 /// Opus decodes at these rates only.
 const OPUS_RATES: [u32; 5] = [8_000, 12_000, 16_000, 24_000, 48_000];
 /// Longest Opus frame: 120 ms at 48 kHz.
@@ -116,48 +114,149 @@ impl fmt::Display for AudioError {
 
 impl std::error::Error for AudioError {}
 
+/// Declares [`AudioStats`] and the live counters behind it from one table: each field's live
+/// form is its type's [`Live::Atomic`], and `snapshot` loads every one.
+macro_rules! audio_stats {
+    ($(#[$outer:meta])* pub struct $name:ident, live $live:ident {
+        $($(#[$doc:meta])* $field:ident: $ty:ty,)*
+    }) => {
+        $(#[$outer])*
+        pub struct $name {
+            $($(#[$doc])* pub $field: $ty,)*
+        }
+
+        /// The live form of [`AudioStats`], bumped by the device callback and `push`.
+        #[derive(Debug, Default)]
+        pub(crate) struct $live {
+            $(pub $field: <$ty as Live>::Atomic,)*
+        }
+
+        impl $live {
+            pub fn snapshot(&self) -> $name {
+                $name { $($field: Live::load(&self.$field),)* }
+            }
+        }
+    };
+}
+
+/// A stats value and the atomic it lives in between snapshots.
+pub(crate) trait Live: Sized {
+    type Atomic: Default + fmt::Debug;
+    fn load(live: &Self::Atomic) -> Self;
+}
+
+impl Live for u64 {
+    type Atomic = AtomicU64;
+    fn load(live: &AtomicU64) -> u64 {
+        live.load(Relaxed)
+    }
+}
+
+impl Live for f32 {
+    type Atomic = AtomicF32;
+    fn load(live: &AtomicF32) -> f32 {
+        live.get()
+    }
+}
+
+impl Live for Option<bool> {
+    type Atomic = AtomicFlag;
+    fn load(live: &AtomicFlag) -> Option<bool> {
+        live.get()
+    }
+}
+
+/// An `f32` kept as its bits.
+#[derive(Debug, Default)]
+pub(crate) struct AtomicF32(AtomicU32);
+
+impl AtomicF32 {
+    pub fn new(v: f32) -> Self {
+        AtomicF32(AtomicU32::new(v.to_bits()))
+    }
+    pub fn set(&self, v: f32) {
+        self.0.store(v.to_bits(), Relaxed);
+    }
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Relaxed))
+    }
+}
+
+/// An `Option<bool>`: unknown, no or yes.
+#[derive(Debug, Default)]
+pub(crate) struct AtomicFlag(AtomicU8);
+
+impl AtomicFlag {
+    pub fn clear(&self) {
+        self.0.store(0, Relaxed);
+    }
+    /// Only the AAudio sink knows the answer.
+    #[cfg(target_os = "android")]
+    pub fn set(&self, v: Option<bool>) {
+        self.0.store(
+            match v {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            },
+            Relaxed,
+        );
+    }
+    pub fn get(&self) -> Option<bool> {
+        match self.0.load(Relaxed) {
+            0 => None,
+            v => Some(v == 2),
+        }
+    }
+}
+
+audio_stats! {
 /// Counters since the sink was created. Totals only grow; `buffered_ms`, `target_ms` and
 /// `device_ms` are current values.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct AudioStats {
+pub struct AudioStats, live LiveStats {
     /// Frames handed to `push`.
-    pub frames_in: u64,
+    frames_in: u64,
     /// Frames decoded from real packets.
-    pub frames_decoded: u64,
+    frames_decoded: u64,
     /// Frames sent to the device (decoded + concealed).
-    pub frames_played: u64,
+    frames_played: u64,
     /// Missing frames concealed with Opus PLC.
-    pub plc_frames: u64,
+    plc_frames: u64,
     /// Frames that arrived after their playout time.
-    pub late_dropped: u64,
+    late_dropped: u64,
     /// Frames dropped oldest-first because too much was queued.
-    pub overflow_dropped: u64,
+    overflow_dropped: u64,
     /// Frames removed with a crossfade to cut standing delay (one per trim).
-    pub trimmed: u64,
+    trimmed: u64,
     /// Frames dropped at `push`: ring full (the device stopped pulling) or packet too large.
-    pub push_dropped: u64,
-    pub decode_errors: u64,
+    push_dropped: u64,
+    decode_errors: u64,
     /// Times the buffer ran dry while playing; each restarts prefill.
-    pub underruns: u64,
+    underruns: u64,
     /// Errors reported by the device stream (xruns, device lost).
-    pub device_errors: u64,
+    device_errors: u64,
     /// Audio queued ahead of the speaker, excluding the device's own buffer (that is `device_ms`).
-    pub buffered_ms: f32,
+    buffered_ms: f32,
     /// Current adaptive prefill target.
-    pub target_ms: f32,
+    target_ms: f32,
     /// What the output device adds after the callback, as the OS reports it: its buffer, plus its
     /// own output latency (Bluetooth included where the OS knows it). 0 until the first callback.
     /// On Android: AAudio's presentation time of the next frame written, minus now.
-    pub device_ms: f32,
+    device_ms: f32,
     /// Android only (else 0): audio written to the AAudio stream that the OS mixer hasn't taken
     /// yet. The app's share of `device_ms`; the rest is the platform's (mixer, encoder, HDMI).
-    pub device_queued_ms: f32,
+    device_queued_ms: f32,
     /// Android only (else 0): the AAudio buffer size the stream is filled to.
-    pub device_buffer_ms: f32,
+    device_buffer_ms: f32,
     /// Android only: underruns the OS reports for the stream (`AAudioStream_getXRunCount`).
-    pub device_xruns: u64,
+    device_xruns: u64,
     /// Android only: whether AAudio granted the low-latency (FAST) path. `None` elsewhere.
-    pub device_fast: Option<bool>,
+    device_fast: Option<bool>,
+    /// Times an output failed to open and the next one was tried (on Android: AAudio, then
+    /// cpal). Non-zero means the device never got the low-latency path.
+    device_fallbacks: u64,
+}
 }
 
 impl fmt::Display for AudioStats {
@@ -192,6 +291,9 @@ impl fmt::Display for AudioStats {
                 self.device_xruns
             )?;
         }
+        if self.device_fallbacks > 0 {
+            write!(f, " fallbacks={}", self.device_fallbacks)?;
+        }
         if self.decode_errors + self.device_errors > 0 {
             write!(f, " err={} dev_err={}", self.decode_errors, self.device_errors)?;
         }
@@ -205,36 +307,17 @@ pub struct AudioControl(Arc<Shared>);
 
 impl AudioControl {
     pub fn set_muted(&self, muted: bool) {
-        self.0.muted.store(muted, Relaxed);
+        self.0.set_muted(muted);
     }
     /// Linear gain, clamped to 0.0..=1.0.
     pub fn set_volume(&self, gain: f32) {
-        let g = if gain.is_nan() { 0.0 } else { gain.clamp(0.0, 1.0) };
-        self.0.gain_bits.store(g.to_bits(), Relaxed);
+        self.0.set_volume(gain);
     }
     pub fn muted(&self) -> bool {
-        self.0.muted.load(Relaxed)
+        self.0.muted()
     }
     pub fn volume(&self) -> f32 {
-        f32::from_bits(self.0.gain_bits.load(Relaxed))
-    }
-    /// DualSense haptics on the pad's actuators ([`HapticsOut`]); on by default. Off sends
-    /// the haptics stream back to the rumble fallback.
-    pub fn set_haptics_enabled(&self, on: bool) {
-        self.0.haptics_on.store(on, Relaxed);
-        self.0.wake_haptics();
-    }
-    pub fn haptics_enabled(&self) -> bool {
-        self.0.haptics_on.load(Relaxed)
-    }
-    /// Strength of the haptics on the pad's actuators, clamped to 0.0..=1.0 (NaN is full
-    /// strength); 1.0 by default. Takes effect within one device buffer.
-    pub fn set_haptics_gain(&self, gain: f32) {
-        let g = if gain.is_nan() { 1.0 } else { gain.clamp(0.0, 1.0) };
-        self.0.haptics_gain_bits.store(g.to_bits(), Relaxed);
-    }
-    pub fn haptics_gain(&self) -> f32 {
-        f32::from_bits(self.0.haptics_gain_bits.load(Relaxed))
+        self.0.volume()
     }
 }
 
@@ -252,17 +335,19 @@ pub trait AudioSink: Send {
 }
 
 /// The device sink if there is an output device, otherwise a [`NullAudioSink`].
-/// On Android the sink is [`AAudioSink`] (low latency, USAGE_GAME, burst-sized buffer); it
-/// hands over to cpal only if its stream fails to open.
+/// On Android the sink plays through AAudio (low latency, USAGE_GAME, burst-sized buffer),
+/// and through cpal only if the AAudio stream fails to open.
 pub fn open_default() -> Box<dyn AudioSink> {
+    let cpal = output::Cpal::default_output().ok().map(|c| Box::new(c) as Box<dyn device::Output>);
     #[cfg(target_os = "android")]
     {
-        Box::new(AAudioSink::new())
+        let aaudio: Box<dyn device::Output> = Box::new(aaudio::AAudio);
+        Box::new(device::DeviceSink::new(std::iter::once(aaudio).chain(cpal).collect()))
     }
     #[cfg(not(target_os = "android"))]
-    match CpalSink::new() {
-        Ok(s) => Box::new(s),
-        Err(_) => Box::new(NullAudioSink::new()),
+    match cpal {
+        Some(c) => Box::new(device::DeviceSink::new(vec![c])),
+        None => Box::new(NullAudioSink::new()),
     }
 }
 
@@ -306,106 +391,44 @@ impl AudioSink for NullAudioSink {
 /// State shared by the sink, its control handles and the audio callback.
 #[derive(Debug)]
 pub(crate) struct Shared {
-    pub muted: AtomicBool,
-    pub gain_bits: AtomicU32,
-    pub haptics_on: AtomicBool,
-    /// Haptics strength as f32 bits, 0.0..=1.0; applied by the haptics device callback.
-    pub haptics_gain_bits: AtomicU32,
-    /// The haptics watcher thread, parked while there is nothing to poll for.
-    pub haptics_watcher: std::sync::Mutex<Option<std::thread::Thread>>,
-    pub frames_in: AtomicU64,
-    pub frames_decoded: AtomicU64,
-    pub frames_played: AtomicU64,
-    pub plc_frames: AtomicU64,
-    pub late_dropped: AtomicU64,
-    pub overflow_dropped: AtomicU64,
-    pub trimmed: AtomicU64,
-    pub push_dropped: AtomicU64,
-    pub decode_errors: AtomicU64,
-    pub underruns: AtomicU64,
-    pub device_errors: AtomicU64,
-    /// f32 bits.
-    pub buffered_ms: AtomicU32,
-    /// f32 bits.
-    pub target_ms: AtomicU32,
-    /// f32 bits.
-    pub device_ms: AtomicU32,
-    /// f32 bits.
-    pub device_queued_ms: AtomicU32,
-    /// f32 bits.
-    pub device_buffer_ms: AtomicU32,
-    pub device_xruns: AtomicU64,
-    /// 0 unknown (not the AAudio sink), 1 FAST denied, 2 FAST granted.
-    pub device_fast: AtomicU8,
+    muted: AtomicBool,
+    gain: AtomicF32,
+    stats: LiveStats,
+}
+
+impl std::ops::Deref for Shared {
+    type Target = LiveStats;
+
+    fn deref(&self) -> &LiveStats {
+        &self.stats
+    }
 }
 
 impl Shared {
     pub fn new() -> Self {
         Shared {
             muted: AtomicBool::new(false),
-            gain_bits: AtomicU32::new(1.0f32.to_bits()),
-            haptics_on: AtomicBool::new(true),
-            haptics_gain_bits: AtomicU32::new(1.0f32.to_bits()),
-            haptics_watcher: std::sync::Mutex::new(None),
-            frames_in: AtomicU64::new(0),
-            frames_decoded: AtomicU64::new(0),
-            frames_played: AtomicU64::new(0),
-            plc_frames: AtomicU64::new(0),
-            late_dropped: AtomicU64::new(0),
-            overflow_dropped: AtomicU64::new(0),
-            trimmed: AtomicU64::new(0),
-            push_dropped: AtomicU64::new(0),
-            decode_errors: AtomicU64::new(0),
-            underruns: AtomicU64::new(0),
-            device_errors: AtomicU64::new(0),
-            buffered_ms: AtomicU32::new(0),
-            target_ms: AtomicU32::new(0),
-            device_ms: AtomicU32::new(0),
-            device_queued_ms: AtomicU32::new(0),
-            device_buffer_ms: AtomicU32::new(0),
-            device_xruns: AtomicU64::new(0),
-            device_fast: AtomicU8::new(0),
+            gain: AtomicF32::new(1.0),
+            stats: LiveStats::default(),
         }
     }
 
-    /// Wakes the haptics watcher to look at the switch and the stream again.
-    pub fn wake_haptics(&self) {
-        if let Ok(w) = self.haptics_watcher.lock()
-            && let Some(t) = w.as_ref()
-        {
-            t.unpark();
-        }
+    fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Relaxed);
+    }
+    fn set_volume(&self, gain: f32) {
+        self.gain.set(if gain.is_nan() { 0.0 } else { gain.clamp(0.0, 1.0) });
+    }
+    fn muted(&self) -> bool {
+        self.muted.load(Relaxed)
+    }
+    fn volume(&self) -> f32 {
+        self.gain.get()
     }
 
     /// Gain to apply now: 0 when muted.
     pub fn gain(&self) -> f32 {
-        if self.muted.load(Relaxed) { 0.0 } else { f32::from_bits(self.gain_bits.load(Relaxed)) }
-    }
-
-    pub fn snapshot(&self) -> AudioStats {
-        AudioStats {
-            frames_in: self.frames_in.load(Relaxed),
-            frames_decoded: self.frames_decoded.load(Relaxed),
-            frames_played: self.frames_played.load(Relaxed),
-            plc_frames: self.plc_frames.load(Relaxed),
-            late_dropped: self.late_dropped.load(Relaxed),
-            overflow_dropped: self.overflow_dropped.load(Relaxed),
-            trimmed: self.trimmed.load(Relaxed),
-            push_dropped: self.push_dropped.load(Relaxed),
-            decode_errors: self.decode_errors.load(Relaxed),
-            underruns: self.underruns.load(Relaxed),
-            device_errors: self.device_errors.load(Relaxed),
-            buffered_ms: f32::from_bits(self.buffered_ms.load(Relaxed)),
-            target_ms: f32::from_bits(self.target_ms.load(Relaxed)),
-            device_ms: f32::from_bits(self.device_ms.load(Relaxed)),
-            device_queued_ms: f32::from_bits(self.device_queued_ms.load(Relaxed)),
-            device_buffer_ms: f32::from_bits(self.device_buffer_ms.load(Relaxed)),
-            device_xruns: self.device_xruns.load(Relaxed),
-            device_fast: match self.device_fast.load(Relaxed) {
-                0 => None,
-                v => Some(v == 2),
-            },
-        }
+        if self.muted.load(Relaxed) { 0.0 } else { self.gain.get() }
     }
 }
 
@@ -498,17 +521,17 @@ mod tests {
 
     #[test]
     fn haptics_gain_defaults_to_full_and_clamps() {
-        let c = NullAudioSink::new().control();
-        assert_eq!(c.haptics_gain(), 1.0);
-        c.set_haptics_gain(0.4);
-        assert_eq!(c.haptics_gain(), 0.4);
-        c.set_haptics_gain(-3.0);
-        assert_eq!(c.haptics_gain(), 0.0);
-        c.set_haptics_gain(2.5);
-        assert_eq!(c.haptics_gain(), 1.0);
-        c.set_haptics_gain(0.4);
-        c.set_haptics_gain(f32::NAN);
-        assert_eq!(c.haptics_gain(), 1.0);
+        let c = HapticsControl::default();
+        assert_eq!(c.gain(), 1.0);
+        c.set_gain(0.4);
+        assert_eq!(c.gain(), 0.4);
+        c.set_gain(-3.0);
+        assert_eq!(c.gain(), 0.0);
+        c.set_gain(2.5);
+        assert_eq!(c.gain(), 1.0);
+        c.set_gain(0.4);
+        c.set_gain(f32::NAN);
+        assert_eq!(c.gain(), 1.0);
     }
 
     #[test]
@@ -540,7 +563,7 @@ mod tests {
     #[test]
     fn sinks_are_send() {
         fn assert_send<T: Send>() {}
-        assert_send::<CpalSink>();
+        assert_send::<device::DeviceSink>();
         assert_send::<NullAudioSink>();
         assert_send::<AudioControl>();
     }

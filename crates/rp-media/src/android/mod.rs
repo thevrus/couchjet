@@ -11,7 +11,7 @@
 //!   stream's colour description, so HDR10 reaches the compositor tagged as BT.2020 PQ.
 //!
 //! The access-unit rewrite, IDR gating and counters are the platform-neutral ones from
-//! [`crate::windows`]: MediaCodec takes the same Annex-B form as the Media Foundation decoder.
+//! [`crate::decode`]: MediaCodec takes the same Annex-B form as the Media Foundation decoder.
 //!
 //! With generated frames asked for ([`McSink::set_frame_generation`], off by default) an 8-bit
 //! SDR stream of 1080p or less takes another way to the same window, through OpenGL ES: see
@@ -48,7 +48,8 @@ use ndk::media_error::MediaError;
 use ndk::native_window::{FrameRateCompatibility, NativeWindow};
 
 use crate::annexb::ParamSets;
-use crate::windows::{Counters, Step, fourcc, mf_input_au, step};
+use crate::counters::{Count, Level, Peak, SinkCounters, Timing};
+use crate::decode::{Step, annexb_input_au, fourcc, step};
 use crate::{Codec, ColorSpace, Error, Result, SinkStats, VideoFormat, VideoSink};
 
 /// How long `submit` waits for a free input buffer before dropping the frame: one frame interval
@@ -126,7 +127,7 @@ const IN_FLIGHT: usize = 32;
 
 struct Shared {
     epoch: Instant,
-    counters: Counters,
+    counters: SinkCounters,
     need_idr: AtomicBool,
     presenting: AtomicBool,
     /// Set by the output thread when the end-of-stream buffer from [`McSink::flush`] came out.
@@ -266,7 +267,7 @@ impl Session {
         // drawn into the window. Where that cannot be set up the decoder gets the window, as
         // without them.
         // HDR, 10-bit and anything over 1080p stay with the decoder and the window.
-        let fits = framegen::fits(format);
+        let fits = crate::pace::fits(format);
         let framegen = window
             .filter(|_| (generate.is_some() || upscale.on) && fits)
             .and_then(|window| framegen::FrameGen::start(window, format, shared, &stop, generate, upscale));
@@ -290,9 +291,10 @@ impl Session {
                 .name("rp-media-output".into())
                 .spawn(move || {
                     if through_reader {
-                        framegen::drain(&codec.0, &stop, &shared, software)
+                        drain(&codec.0, &stop, &shared, software, &mut framegen::ToReader)
                     } else {
-                        drain(&codec.0, &stop, &shared, render, software)
+                        let mut out = Newest { render, pending: None };
+                        drain(&codec.0, &stop, &shared, software, &mut out)
                     }
                 })
                 .map_err(|_| Error::Os { call: "thread spawn", status: -1 })?
@@ -356,57 +358,58 @@ fn media_format(mime: &str, format: &VideoFormat, params: &ParamSets) -> MediaFo
     f
 }
 
-/// The output thread: hands each decoded frame to the surface as soon as it is out, newest only.
-fn drain(codec: &MediaCodec, stop: &AtomicBool, shared: &Shared, render: bool, software: bool) {
+/// What the output thread does with a decoded frame; [`drain`] does the rest (the counters,
+/// the format, the end of the stream, a failed codec).
+trait Output<'a> {
+    /// A frame is out of the decoder, already counted as decoded.
+    fn decoded(&mut self, codec: &'a MediaCodec, shared: &Shared, buf: OutputBuffer<'a>, pts: u64);
+    /// How long the next dequeue may wait.
+    fn wait(&self) -> Duration {
+        OUTPUT_WAIT
+    }
+    /// Nothing newer is out (or the stream ended): show what is kept back.
+    fn settle(&mut self, _codec: &'a MediaCodec, _shared: &Shared) {}
+    /// The codec failed, or the thread stops: give back what is kept, unshown.
+    fn discard(&mut self, _codec: &'a MediaCodec) {}
+}
+
+/// The decoder's output thread, until `stop`.
+fn drain<'a>(
+    codec: &'a MediaCodec,
+    stop: &AtomicBool,
+    shared: &Shared,
+    software: bool,
+    out: &mut impl Output<'a>,
+) {
     let c = &shared.counters;
-    let mut timeout = OUTPUT_WAIT;
-    // A frame dequeued but not yet released: kept back while a newer one may be waiting.
-    let mut pending: Option<(OutputBuffer<'_>, u64)> = None;
     // Set by the first failed dequeue, cleared by the next good one.
     let mut dead = false;
     while !stop.load(Relaxed) {
-        match codec.dequeue_output_buffer(timeout) {
+        match codec.dequeue_output_buffer(out.wait()) {
             Ok(DequeuedOutputBufferInfoResult::Buffer(b)) if b.info().flags() & FLAG_END_OF_STREAM != 0 => {
                 // Everything before it is out: show the newest frame, then tell `flush`.
-                if let Some((buf, pts)) = pending.take() {
-                    show(codec, shared, buf, pts, render);
-                }
+                out.settle(codec, shared);
                 let _ = codec.release_output_buffer(b, false);
                 shared.eos.store(true, Relaxed);
-                timeout = OUTPUT_WAIT;
             }
             Ok(DequeuedOutputBufferInfoResult::Buffer(b)) => {
                 let now = shared.us(Instant::now());
                 let pts = b.info().presentation_time_us().max(0) as u64;
                 log_decoded(pts);
-                Counters::add(&c.decoded);
+                c.add(Count::Decoded);
                 if software {
-                    Counters::add(&c.software_decode_samples);
+                    c.add(Count::SoftwareDecodeSamples);
                 }
-                Counters::record(&c.last_decode_us, &c.decode_us_sum, now.saturating_sub(pts));
+                c.record(Timing::Decode, now.saturating_sub(pts));
                 dead = false;
-                if !render {
-                    // Headless: nothing is superseded, every frame counts as decoded.
-                    show(codec, shared, b, pts, render);
-                    continue;
-                }
-                if let Some((older, _)) = pending.replace((b, pts)) {
-                    let _ = codec.release_output_buffer(older, false);
-                    Counters::add(&c.dropped_superseded);
-                }
-                timeout = Duration::ZERO; // anything newer already out?
+                out.decoded(codec, shared, b, pts);
             }
-            Ok(DequeuedOutputBufferInfoResult::TryAgainLater) => {
-                if let Some((buf, pts)) = pending.take() {
-                    show(codec, shared, buf, pts, render);
-                }
-                timeout = OUTPUT_WAIT;
-            }
+            Ok(DequeuedOutputBufferInfoResult::TryAgainLater) => out.settle(codec, shared),
             Ok(DequeuedOutputBufferInfoResult::OutputFormatChanged) => {
                 let f = codec.output_format();
                 if let (Some(w), Some(h)) = (f.i32("width"), f.i32("height")) {
-                    c.width.store(w.max(0) as u64, Relaxed);
-                    c.height.store(h.max(0) as u64, Relaxed);
+                    c.set(Level::Width, w.max(0) as u64);
+                    c.set(Level::Height, h.max(0) as u64);
                 }
             }
             Ok(DequeuedOutputBufferInfoResult::OutputBuffersChanged) => {}
@@ -414,19 +417,52 @@ fn drain(codec: &MediaCodec, stop: &AtomicBool, shared: &Shared, render: bool, s
                 // The codec failed; `submit` sees the next queue fail too and the session starts
                 // over at an IDR. Counted once, then back off instead of spinning on a dead codec.
                 if !dead {
-                    Counters::add(&c.decode_errors);
+                    c.add(Count::DecodeErrors);
                     shared.need_idr.store(true, Relaxed);
                     dead = true;
                 }
-                if let Some((buf, _)) = pending.take() {
-                    let _ = codec.release_output_buffer(buf, false);
-                }
+                out.discard(codec);
                 std::thread::sleep(OUTPUT_WAIT);
             }
         }
     }
-    if let Some((buf, _)) = pending {
-        let _ = codec.release_output_buffer(buf, false);
+    out.discard(codec);
+}
+
+/// Hands each decoded frame to the surface as soon as it is out, newest only (headless: every
+/// frame, as decoded).
+struct Newest<'a> {
+    render: bool,
+    /// A frame dequeued but not yet released: kept back while a newer one may be waiting.
+    pending: Option<(OutputBuffer<'a>, u64)>,
+}
+
+impl<'a> Output<'a> for Newest<'a> {
+    fn decoded(&mut self, codec: &'a MediaCodec, shared: &Shared, buf: OutputBuffer<'a>, pts: u64) {
+        if !self.render {
+            // Headless: nothing is superseded, every frame counts as decoded.
+            show(codec, shared, buf, pts, false);
+        } else if let Some((older, _)) = self.pending.replace((buf, pts)) {
+            let _ = codec.release_output_buffer(older, false);
+            shared.counters.add(Count::DroppedSuperseded);
+        }
+    }
+
+    fn wait(&self) -> Duration {
+        // A frame kept back: is anything newer already out?
+        if self.pending.is_some() { Duration::ZERO } else { OUTPUT_WAIT }
+    }
+
+    fn settle(&mut self, codec: &'a MediaCodec, shared: &Shared) {
+        if let Some((buf, pts)) = self.pending.take() {
+            show(codec, shared, buf, pts, self.render);
+        }
+    }
+
+    fn discard(&mut self, codec: &'a MediaCodec) {
+        if let Some((buf, _)) = self.pending.take() {
+            let _ = codec.release_output_buffer(buf, false);
+        }
     }
 }
 
@@ -434,7 +470,7 @@ fn show(codec: &MediaCodec, shared: &Shared, buf: OutputBuffer<'_>, pts: u64, re
     let c = &shared.counters;
     let visible = render && shared.presenting.load(Relaxed);
     if render && !visible {
-        Counters::add(&c.skipped_hidden);
+        c.add(Count::SkippedHidden);
     }
     let released = if visible {
         // Show at the next vsync: an explicit `now` on the monotonic clock, instead of the
@@ -446,18 +482,18 @@ fn show(codec: &MediaCodec, shared: &Shared, buf: OutputBuffer<'_>, pts: u64, re
         codec.release_output_buffer(buf, false)
     };
     if released.is_err() {
-        Counters::add(&c.decode_errors);
+        c.add(Count::DecodeErrors);
         return;
     }
     let now = shared.us(Instant::now());
     let lag = shared.lag(pts).unwrap_or(0);
     if visible {
-        Counters::add(&c.presented);
-        Counters::record(&c.last_present_us, &c.present_us_sum, now.saturating_sub(pts));
+        c.add(Count::Presented);
+        c.record(Timing::Present, now.saturating_sub(pts));
     }
     if visible || !render {
         // Presented, or decoded for a headless sink: `arrival` → now.
-        Counters::record(&c.last_total_us, &c.total_us_sum, now.saturating_sub(pts) + lag);
+        c.record(Timing::Total, now.saturating_sub(pts) + lag);
     }
 }
 
@@ -514,7 +550,7 @@ impl McSink {
             window,
             shared: Arc::new(Shared {
                 epoch: Instant::now(),
-                counters: Counters::default(),
+                counters: SinkCounters::default(),
                 need_idr: AtomicBool::new(false),
                 presenting: AtomicBool::new(true),
                 eos: AtomicBool::new(false),
@@ -671,10 +707,10 @@ impl McSink {
         };
         shared.publish(gl::UpscaleState::default());
         let c = &self.shared.counters;
-        Counters::add(&c.sessions);
-        c.width.store(format.width.into(), Relaxed);
-        c.height.store(format.height.into(), Relaxed);
-        c.pixel_format.store(fourcc(format.pixel_format()).into(), Relaxed);
+        c.add(Count::Sessions);
+        c.set(Level::Width, format.width.into());
+        c.set(Level::Height, format.height.into());
+        c.set(Level::PixelFormat, u64::from(fourcc(format.pixel_format())));
         Ok(s)
     }
 
@@ -695,7 +731,7 @@ impl McSink {
             self.need_idr();
         }
         let hevc = format.codec.is_hevc();
-        let info = mf_input_au(hevc, au, &mut self.params, &mut self.scratch, &mut self.input);
+        let info = annexb_input_au(hevc, au, &mut self.params, &mut self.scratch, &mut self.input);
         if info.params_changed {
             match VideoFormat::from_param_sets(format.codec, &self.params) {
                 Ok(new) => {
@@ -706,8 +742,8 @@ impl McSink {
                     self.stream = Some(new);
                 }
                 Err(e) => {
-                    Counters::add(&c.submitted);
-                    Counters::add(&c.decode_errors);
+                    c.add(Count::Submitted);
+                    c.add(Count::DecodeErrors);
                     self.need_idr();
                     return Err(e);
                 }
@@ -719,18 +755,18 @@ impl McSink {
         match step(self.waiting_idr, &info) {
             Step::Skip => return Ok(false),
             Step::DropWaitingIdr => {
-                Counters::add(&c.submitted);
-                Counters::add(&c.dropped_waiting_idr);
+                c.add(Count::Submitted);
+                c.add(Count::DroppedWaitingIdr);
                 return Ok(true);
             }
-            Step::Decode => Counters::add(&c.submitted),
+            Step::Decode => c.add(Count::Submitted),
         }
         if self.session.is_none() {
             let format = self.stream.unwrap_or(format);
             match self.open(&format) {
                 Ok(s) => self.session = Some(s),
                 Err(e) => {
-                    Counters::add(&c.decode_errors);
+                    c.add(Count::DecodeErrors);
                     self.need_idr();
                     return Err(e);
                 }
@@ -752,12 +788,12 @@ impl McSink {
             Ok(false) => {
                 // No input buffer free in time: this frame is lost and with it the reference
                 // chain, so wait for the next IDR.
-                Counters::add(&c.dropped_by_decoder);
+                c.add(Count::DroppedByDecoder);
                 self.need_idr();
                 Ok(true)
             }
             Err(e) => {
-                Counters::add(&c.decode_errors);
+                c.add(Count::DecodeErrors);
                 // The codec's state is unknown now: a fresh one at the next IDR.
                 self.session = None;
                 self.need_idr();
@@ -822,8 +858,8 @@ impl VideoSink for McSink {
         if !matches!(result, Ok(false) | Err(Error::NotConfigured)) {
             let c = &self.shared.counters;
             let took = entered.elapsed().as_micros() as u64;
-            Counters::record(&c.last_submit_us, &c.submit_us_sum, took);
-            c.max_submit_us.fetch_max(took, Relaxed);
+            c.record(Timing::Submit, took);
+            c.peak(Peak::Submit, took);
         }
         result.map(|_| ())
     }

@@ -85,6 +85,7 @@ struct Difference {
 
 /// One plane of a picture with 8-bit samples: `height` rows of `stride` bytes. `width` is in
 /// samples, each one byte in a luma plane.
+#[cfg(any(target_vendor = "apple", test))]
 pub struct Plane<'a> {
     pub bytes: &'a [u8],
     pub stride: usize,
@@ -92,6 +93,7 @@ pub struct Plane<'a> {
     pub height: usize,
 }
 
+#[cfg(any(target_vendor = "apple", test))]
 impl Plane<'_> {
     /// Puts the sampled bytes into `out`, row by row. Leaves it empty when `bytes` is too
     /// short for the size given.
@@ -113,6 +115,7 @@ impl Plane<'_> {
 
 /// How many samples the detector takes from a picture of `size`, across and down: every
 /// [`STEP`]-th one, starting with the first.
+#[cfg(any(target_os = "android", test))]
 pub fn sampled_size(size: (usize, usize)) -> (usize, usize) {
     (size.0.div_ceil(STEP), size.1.div_ceil(STEP))
 }
@@ -135,12 +138,14 @@ pub struct Detector {
 impl Detector {
     /// True when the frame with the luma plane `frame` repeats the last new picture. A new
     /// picture becomes the one later frames are compared with.
+    #[cfg(test)]
     pub fn is_repeat(&mut self, frame: &Plane) -> bool {
         self.look(frame).repeat
     }
 
     /// What the frame with the luma plane `frame` is next to the last new picture. A new
     /// picture becomes the one later frames are compared with.
+    #[cfg(any(target_vendor = "apple", test))]
     pub fn look(&mut self, frame: &Plane) -> Seen {
         frame.sample(&mut self.sampled);
         self.judge((frame.width, frame.height))
@@ -150,6 +155,7 @@ impl Detector {
     /// buffer): `fill` puts the samples a [`Plane`] of `size` would give into the vector it is
     /// handed, [`sampled_size`] of them, row by row, in 8-bit video range. Left empty, the
     /// frame counts as a new picture with nothing to compare it with.
+    #[cfg(any(target_os = "android", test))]
     pub fn look_sampled(&mut self, size: (usize, usize), fill: impl FnOnce(&mut Vec<u8>)) -> Seen {
         self.sampled.clear();
         fill(&mut self.sampled);

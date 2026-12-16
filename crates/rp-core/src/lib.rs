@@ -319,6 +319,8 @@ pub(crate) struct Inner {
     pub video_visible: AtomicBool,
     /// Mute/volume for the audio sink, which the rx thread owns.
     pub audio: rp_audio::AudioControl,
+    /// The DualSense haptics switch and strength, for the session's `HapticsOut`.
+    pub haptics: rp_audio::HapticsControl,
     /// [`Link`] as u8, set by the shell for the verdict text.
     pub link: AtomicU8,
     /// Set once discovery says the console is a PS4; see [`Session::console`].
@@ -344,6 +346,7 @@ impl Inner {
             pad: input::Pad::new(),
             video_visible: AtomicBool::new(true),
             audio,
+            haptics: rp_audio::HapticsControl::default(),
             link: AtomicU8::new(Link::Unknown as u8),
             passcode: passcode::Exchange::default(),
             ps4: AtomicBool::new(false),
@@ -504,13 +507,13 @@ impl Session {
     /// DualSense haptics on the pad's own actuators (USB only); on by default. Off, the
     /// haptics stream arrives as `Rumble` events instead. Never blocks; any thread.
     pub fn set_haptics_enabled(&self, on: bool) {
-        self.inner.audio.set_haptics_enabled(on);
+        self.inner.haptics.set_enabled(on);
     }
 
     /// Strength of the DualSense actuator haptics, 0.0..=1.0 (full by default). Never blocks;
     /// any thread.
     pub fn set_haptics_gain(&self, gain: f32) {
-        self.inner.audio.set_haptics_gain(gain);
+        self.inner.haptics.set_gain(gain);
     }
 
     /// Never blocks. Queues the state for the input thread: stick and motion changes coalesce,

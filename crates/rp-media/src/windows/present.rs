@@ -53,10 +53,9 @@ use ::windows::core::{BOOL, Interface, PCSTR, s};
 
 use super::decode::Shared;
 use super::gpu::{ContextLock, Gpu, os};
-use super::{
-    Counters, Mailbox, PresentMode, crop_constants, letterbox, present_args, visible_rect,
-};
+use super::{Mailbox, PresentMode, crop_constants, letterbox, present_args, visible_rect};
 use crate::color::YuvToRgb;
+use crate::counters::{Count, Peak, SinkCounters, Timing};
 use crate::{ColorSpace, Error, PixelFormat, Result};
 
 /// How the presenter shows frames.
@@ -404,7 +403,7 @@ impl Renderer {
         let mut rect = RECT::default();
         // SAFETY: `hwnd` is valid for the sink's life (`MfSink::with_hwnd` contract).
         if let Err(e) = unsafe { GetClientRect(HWND(self.hwnd as *mut c_void), &mut rect) } {
-            Counters::add(&c.dropped_no_drawable);
+            c.add(Count::DroppedNoDrawable);
             return Err(e);
         }
         let size = (
@@ -412,7 +411,7 @@ impl Renderer {
             (rect.bottom - rect.top).max(0) as u32,
         );
         if size.0 == 0 || size.1 == 0 {
-            Counters::add(&c.skipped_hidden); // minimised
+            c.add(Count::SkippedHidden); // minimised
             return Ok(());
         }
 
@@ -421,17 +420,16 @@ impl Renderer {
             let wait_start = Instant::now();
             // SAFETY: the handle is the swap chain's waitable and lives as long as `self`.
             let waited = unsafe { WaitForSingleObjectEx(self.waitable, 500, false) };
-            c.max_drawable_wait_us
-                .fetch_max(wait_start.elapsed().as_micros() as u64, Relaxed);
+            c.peak(Peak::DrawableWait, wait_start.elapsed().as_micros() as u64);
             if waited != WAIT_OBJECT_0 {
-                Counters::add(&c.dropped_no_drawable);
+                c.add(Count::DroppedNoDrawable);
                 return Ok(());
             }
             self.have_slot = true;
         }
         // A newer frame may have come in while we waited: it wins.
         if let Some(newer) = mailbox.take(Duration::ZERO) {
-            Counters::add(&c.dropped_superseded);
+            c.add(Count::DroppedSuperseded);
             frame = newer;
         }
 
@@ -439,11 +437,11 @@ impl Renderer {
         if (size != self.size || self.target.is_none())
             && let Err(e) = self.resize(size)
         {
-            Counters::add(&c.dropped_no_drawable);
+            c.add(Count::DroppedNoDrawable);
             return Err(e);
         }
         if let Err(e) = self.draw(&frame, c) {
-            Counters::add(&c.dropped_no_drawable);
+            c.add(Count::DroppedNoDrawable);
             return Err(e);
         }
         let (sync, flags) = present_args(self.mode, self.tearing);
@@ -454,21 +452,13 @@ impl Renderer {
             // failed Present nothing was queued, so the slot is kept for the next frame.
             self.have_slot = false;
         } else {
-            Counters::add(&c.dropped_no_drawable);
+            c.add(Count::DroppedNoDrawable);
             return hr.ok();
         }
         let now = shared.us(Instant::now());
-        Counters::add(&c.presented);
-        Counters::record(
-            &c.last_present_us,
-            &c.present_us_sum,
-            now.saturating_sub(frame.decoded_us),
-        );
-        Counters::record(
-            &c.last_total_us,
-            &c.total_us_sum,
-            now.saturating_sub(frame.arrival_us),
-        );
+        c.add(Count::Presented);
+        c.record(Timing::Present, now.saturating_sub(frame.decoded_us));
+        c.record(Timing::Total, now.saturating_sub(frame.arrival_us));
         Ok(())
     }
 
@@ -497,7 +487,7 @@ impl Renderer {
     fn source(
         &mut self,
         frame: &Frame,
-        c: &Counters,
+        c: &SinkCounters,
     ) -> ::windows::core::Result<(ID3D11Texture2D, u32)> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: plain call into a valid out-struct.
@@ -534,7 +524,7 @@ impl Renderer {
             self.context
                 .CopySubresourceRegion(dst, 0, 0, 0, 0, &frame.texture, frame.slice, None);
         }
-        Counters::add(&c.gpu_copies);
+        c.add(Count::GpuCopies);
         Ok((dst.clone(), 0))
     }
 
@@ -589,7 +579,7 @@ impl Renderer {
     }
 
     /// Draws `frame` letterboxed into the back buffer. Caller holds the context lock.
-    fn draw(&mut self, frame: &Frame, c: &Counters) -> ::windows::core::Result<()> {
+    fn draw(&mut self, frame: &Frame, c: &SinkCounters) -> ::windows::core::Result<()> {
         let (texture, slice) = self.source(frame, c)?;
         let [y, uv] = self.views(&texture, slice, frame.out.pixel, frame.generation)?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
