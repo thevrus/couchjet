@@ -19,3 +19,9 @@ Note: main checkout has uncommitted edits in apps/apple (Controllers, Library, Q
 | W1a rp-proto R1/R2/R3/R14/R16 | couchjet-w1a untangle/w1a | a441f6a6caaa7dd50 | DONE, merged |
 | W1b rp-media R8 | couchjet-w1b untangle/w1b | ac21ce1d8c9158b24 | DONE, merged |
 | W1c rp-cli/psn R12/R4psn/R11 | couchjet-w1c untangle/w1c | a531f29d5f64c4d8f | DONE, merged |
+
+## Wave 2
+| id | worktree/branch | route | status |
+|---|---|---|---|
+| W2a rp-core R4 + R1/R2 consumers + rp-media Codec drop | couchjet-w2a untangle/w2a | reason/opus medium | sent |
+| W1d rp-cli Button/Console + rp-media window poll | couchjet-w1d untangle/w1d | build/sonnet medium | sent |
