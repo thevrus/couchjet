@@ -1,33 +1,13 @@
 //! Pairing (registration) with a console: discovery, UDP search, TCP regist.
 //! Blocking; call it off the UI thread. Moved from `rp regist` in rp-cli.
 
+use crate::RegistFile;
 use rp_proto::regist::{self, PsnId, RegistError, Request, ResponseStatus};
 use rp_proto::target::Target;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
-
-/// What a successful pairing returns. Save it; `regist_key` and `rp_key` are secrets.
-pub struct Pairing {
-    pub nickname: String,
-    pub mac: [u8; 6],
-    pub target: Target,
-    pub regist_key: [u8; 16],
-    pub rp_key: [u8; 16],
-}
-
-impl fmt::Debug for Pairing {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Pairing")
-            .field("nickname", &self.nickname)
-            .field("mac", &self.mac)
-            .field("target", &self.target)
-            .field("regist_key", &"<redacted>")
-            .field("rp_key", &"<redacted>")
-            .finish()
-    }
-}
 
 /// Display strings are written to be shown to a user as-is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +59,7 @@ fn io_err(what: &str, e: io::Error) -> PairError {
 
 /// Pairs with the console at `host` using the 8-digit `pin` shown on its screen and the
 /// base64 PSN account ID (from `rp_psn`). Each network step has a 3 s limit.
-pub fn pair(host: IpAddr, pin: u32, psn_account_id_b64: &str) -> Result<Pairing, PairError> {
+pub fn pair(host: IpAddr, pin: u32, psn_account_id_b64: &str) -> Result<RegistFile, PairError> {
     let account_id = regist::parse_psn_account_id(psn_account_id_b64)?;
 
     // The target (PS4 firmware generation / PS5) comes from the discovery reply.
@@ -90,7 +70,7 @@ pub fn pair(host: IpAddr, pin: u32, psn_account_id_b64: &str) -> Result<Pairing,
 }
 
 /// Search, then TCP regist. `port` is `regist::PORT` except in tests.
-fn register(host: IpAddr, port: u16, target: Target, pin: u32, account_id: [u8; 8]) -> Result<Pairing, PairError> {
+fn register(host: IpAddr, port: u16, target: Target, pin: u32, account_id: [u8; 8]) -> Result<RegistFile, PairError> {
     let mut ambassador = [0u8; 16];
     getrandom::fill(&mut ambassador).map_err(|e| PairError::Other(format!("random: {e}")))?;
     let req = Request::new(target, &ambassador, pin, PsnId::AccountId(account_id), regist::DEFAULT_LOCAL_ADDR)?;
@@ -106,7 +86,7 @@ fn register(host: IpAddr, port: u16, target: Target, pin: u32, account_id: [u8; 
     tcp.write_all(&req.bytes()).map_err(|e| io_err("send", e))?;
 
     let r = recv(&mut tcp, &req)?;
-    Ok(Pairing { nickname: r.server_nickname, mac: r.server_mac, target: r.target, regist_key: r.rp_regist_key, rp_key: r.rp_key })
+    Ok(RegistFile::from_result(&r))
 }
 
 /// UDP SRCx -> RESx. Returns the replying address, which is also the TCP peer.
@@ -165,14 +145,6 @@ fn recv(tcp: &mut TcpStream, req: &Request) -> Result<regist::RegistResult, Pair
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn debug_redacts_keys() {
-        let p = Pairing { nickname: "PS5".into(), mac: [1; 6], target: Target::Ps5_1, regist_key: [0xab; 16], rp_key: [0xcd; 16] };
-        let s = format!("{p:?}");
-        assert!(s.contains("<redacted>"));
-        assert!(!s.contains("171") && !s.contains("205") && !s.to_lowercase().contains("abab"), "{s}");
-    }
 
     use std::net::TcpListener;
     use std::thread;

@@ -5,7 +5,6 @@
 //! another file there, and never opens a regist file at all.
 
 use rp_proto::target::Console;
-use std::ffi::OsString;
 use std::fs;
 use rp_sys::atomic_file::{self, Existing};
 use std::io::{self, Read as _};
@@ -139,18 +138,9 @@ fn strip_comment(line: &str) -> &str {
     }
 }
 
-/// `$XDG_CONFIG_HOME/rp`, else `$HOME/.config/rp`. The Apple app keeps its pairings in
-/// `~/.config/rp` (`Pairing.swift`), and rp-core takes the directory as an argument.
-pub fn config_dir_from(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    match xdg.filter(|x| !x.is_empty()) {
-        Some(x) => Some(PathBuf::from(x).join("rp")),
-        None => home.filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".config").join("rp")),
-    }
-}
-
+/// [`rp_core::config_dir`], or why there is none.
 pub fn config_dir() -> Result<PathBuf, String> {
-    config_dir_from(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"))
-        .ok_or_else(|| "cannot find the config directory (HOME is not set)".to_string())
+    rp_core::config_dir().ok_or_else(|| "cannot find the config directory (HOME is not set)".to_string())
 }
 
 /// No file yet is an empty list. A file over 64 KiB is refused without reading the rest.
@@ -293,14 +283,6 @@ mod tests {
         assert_eq!(c.entries.len(), 2);
         assert!(c.set_default("den") && !c.set_default("nope"));
         assert_eq!(c.default_entry().unwrap().name, "den");
-    }
-
-    #[test]
-    fn config_dir_prefers_xdg() {
-        let o = |s: &str| Some(OsString::from(s));
-        assert_eq!(config_dir_from(o("/x"), o("/h")), Some(PathBuf::from("/x/rp")));
-        assert_eq!(config_dir_from(o(""), o("/h")), Some(PathBuf::from("/h/.config/rp")));
-        assert_eq!(config_dir_from(None, None), None);
     }
 
     #[test]

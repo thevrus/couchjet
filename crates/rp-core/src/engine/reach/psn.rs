@@ -232,19 +232,19 @@ fn regist_on(link: &RemoteLink) -> Result<(RudpChannel, RegistResult), Fail> {
 
 /// Registration only, for a lasting pairing without a PIN: the same exchange a PSN play
 /// session starts with, then nothing more. No session request and no control connection.
-/// On success the link comes back with the keys: save them first (`RegistFile::from_result`,
-/// never print them), then drop the link, which leaves its PSN session. Leaving is a network
+/// On success the link comes back with the pairing: save it first
+/// ([`crate::RegistFile::save_new_pairing`], never print the keys), then drop the link, which leaves its PSN session. Leaving is a network
 /// call a second Ctrl-C can cut short, so it must not come before the keys are on disk. On
 /// failure the link is dropped here.
 ///
 /// `stop` is looked at before the exchange; once started it runs to its RUDP timeouts
 /// (a few seconds when the console stays silent).
-pub fn register_remote(link: RemoteLink, stop: &AtomicBool) -> Result<(RegistResult, RemoteLink), SessionError> {
+pub fn register_remote(link: RemoteLink, stop: &AtomicBool) -> Result<(crate::RegistFile, RemoteLink), SessionError> {
     if stop.load(Ordering::SeqCst) {
         return Err(SessionError::Other("stopped".into()));
     }
     match regist_on(&link) {
-        Ok((_, keys)) => Ok((keys, link)),
+        Ok((_, keys)) => Ok((crate::RegistFile::from_result(&keys), link)),
         // A stop leaves no keys, so it is an error here.
         Err(f) => Err(f.end().err().unwrap_or_else(|| SessionError::Other("stopped".into()))),
     }

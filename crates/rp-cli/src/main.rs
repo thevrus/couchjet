@@ -267,12 +267,8 @@ fn regist(ip: &str, pin: &str, account_id: &str) -> Result<(), String> {
     // The same ID the apps accept when someone types it instead of signing in.
     let account_id = rp_psn::normalize_account_id(account_id)
         .ok_or("PSN account id must be the Base64 value or the numeric user id")?;
-    let p = rp_core::pair(ip, pin, &account_id).map_err(|e| e.to_string())?;
-    println!("target          {:?}", p.target);
-    println!("nickname        {}", p.nickname);
-    println!("mac             {}", rp_core::hex(&p.mac));
-    println!("rp-regist-key   {}", rp_core::hex(&p.regist_key));
-    println!("rp-key          {}", rp_core::hex(&p.rp_key));
+    // The `.regist` text: redirect it to a file to save the pairing.
+    print!("{}", rp_core::pair(ip, pin, &account_id).map_err(|e| e.to_string())?.to_text());
     Ok(())
 }
 
