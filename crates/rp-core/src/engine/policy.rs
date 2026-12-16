@@ -8,7 +8,7 @@
 use super::Fail;
 use super::resilience::{self, Level, Reconnect};
 use crate::{Codec, Picture, SessionConfig, SessionError};
-use rp_proto::discovery::Console;
+use rp_proto::target::Console;
 use rp_proto::stream::Codec as ProtoCodec;
 use std::time::{Duration, Instant};
 

@@ -46,11 +46,6 @@ impl Codec {
     }
 }
 
-/// Takion protocol version / BIG `client_version`.
-pub fn takion_version(target: Target) -> u32 {
-    if target.is_ps5() { 12 } else { 9 }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaunchSpec {
     pub target: Target,
@@ -234,7 +229,7 @@ impl StreamHandshake {
         let m = TakionMessage {
             r#type: PayloadType::Big as i32,
             big_payload: Some(BigPayload {
-                client_version: takion_version(c.launch_spec.target),
+                client_version: c.launch_spec.target.takion_version(),
                 session_key: c.session_id.clone(),
                 launch_spec,
                 encrypted_key: vec![0; 4],

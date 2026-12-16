@@ -72,7 +72,7 @@ fn fatal_encoding_and_takion_failures_hang_on_the_target_alone() {
     for t in [Target::Ps4_8, Target::Ps4_9, Target::Ps4_10, Target::Ps5_1] {
         assert!(session::init_request(t, "10.0.0.2", &[0; 16]).is_ok(), "{t:?}");
         for tag in [1, 0xdead_beef] {
-            assert!(Takion::<GkCrypt>::new(TakionConfig::new(tag, stream::takion_version(t) as u8)).is_ok(), "{t:?}");
+            assert!(Takion::<GkCrypt>::new(TakionConfig::new(tag, t.av_version())).is_ok(), "{t:?}");
         }
     }
 }

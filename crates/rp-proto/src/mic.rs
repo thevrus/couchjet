@@ -11,7 +11,9 @@
 //! Sealing is the Takion layer's job ([`crate::takion::Takion::send_mic`]); the header layout
 //! comes from [`crate::packet`].
 
-use crate::packet::{AUDIO_CODEC, PACKET_TYPE_AUDIO, V9_HEADER_SIZE_AUDIO, V12_HEADER_SIZE_AUDIO};
+use crate::av::AvVersion;
+use crate::packet::{AUDIO_CODEC, PACKET_TYPE_AUDIO, V7_HEADER_SIZE_BASE, V9_HEADER_SIZE_AUDIO, V12_HEADER_SIZE_AUDIO};
+use crate::target::Target;
 
 /// Opus frame size the console accepts.
 pub const FRAME_BYTES: usize = 40;
@@ -34,15 +36,19 @@ pub const STREAM_INFO_HEADER: [u8; 14] = {
 /// FEC field (raw 10273), units total minus one, unit index 0.
 const UNITS_NUMBER: u32 = (10273 & 0xffff) | (((UNITS as u32 - 1) & 0xff) << 16);
 
-/// The type byte and the audio header of the console's AV version.
-pub fn header_len(is_ps5: bool) -> usize {
-    1 + if is_ps5 { V12_HEADER_SIZE_AUDIO } else { V9_HEADER_SIZE_AUDIO }
+/// The type byte and the audio header of the stream's AV version.
+fn header_len(av: AvVersion) -> usize {
+    1 + match av {
+        AvVersion::V12 => V12_HEADER_SIZE_AUDIO,
+        AvVersion::V9 => V9_HEADER_SIZE_AUDIO,
+        AvVersion::V7 => V7_HEADER_SIZE_BASE,
+    }
 }
 
 /// Turns encoded Opus frames into mic datagrams. Keeps the two-frame history.
 #[derive(Debug, Clone)]
 pub struct MicPacketizer {
-    is_ps5: bool,
+    header_len: usize,
     frame_index: u16,
     /// `[two back, one back]`; `None` until the first frame, which then fills both.
     history: Option<[[u8; FRAME_BYTES]; 2]>,
@@ -56,15 +62,15 @@ pub struct MicPacket {
 }
 
 impl MicPacketizer {
-    pub fn new(is_ps5: bool) -> Self {
-        Self { is_ps5, frame_index: 0, history: None }
+    pub fn new(target: Target) -> Self {
+        Self { header_len: header_len(target.av_version()), frame_index: 0, history: None }
     }
 
     /// Builds the next datagram, or `None` if `frame` isn't exactly [`FRAME_BYTES`].
     pub fn push(&mut self, frame: &[u8]) -> Option<MicPacket> {
         let frame: [u8; FRAME_BYTES] = frame.try_into().ok()?;
         let [two_back, one_back] = *self.history.get_or_insert([frame, frame]);
-        let hl = header_len(self.is_ps5);
+        let hl = self.header_len;
         let mut buf = vec![0u8; hl + PAYLOAD_BYTES];
         buf[0] = PACKET_TYPE_AUDIO;
         buf[1..3].copy_from_slice(&self.frame_index.to_be_bytes());
@@ -97,20 +103,20 @@ mod tests {
 
     #[test]
     fn header_layout() {
-        let mut m = MicPacketizer::new(false);
+        let mut m = MicPacketizer::new(Target::Ps4_10);
         let p = m.push(&[7; FRAME_BYTES]).unwrap();
         assert_eq!(p.buf.len(), 19 + 120);
         assert_eq!(&p.buf[..10], &[3, 0, 0, 0, 1, 0x00, 0x02, 0x28, 0x21, 5]);
         assert_eq!(&p.buf[10..19], &[0; 9]);
         assert_eq!(p.payload_offset, 19);
 
-        let p5 = MicPacketizer::new(true).push(&[7; FRAME_BYTES]).unwrap();
+        let p5 = MicPacketizer::new(Target::Ps5_1).push(&[7; FRAME_BYTES]).unwrap();
         assert_eq!((p5.buf.len(), p5.payload_offset, p5.buf[19]), (20 + 120, 20, 0));
     }
 
     #[test]
     fn carries_two_previous_frames() {
-        let mut m = MicPacketizer::new(false);
+        let mut m = MicPacketizer::new(Target::Ps4_10);
         let first = m.push(&[1; FRAME_BYTES]).unwrap();
         assert!(first.buf[19..].iter().all(|&b| b == 1), "history starts as copies of the first frame");
         m.push(&[2; FRAME_BYTES]).unwrap();
@@ -122,12 +128,12 @@ mod tests {
 
     #[test]
     fn rejects_wrong_frame_size() {
-        assert!(MicPacketizer::new(false).push(&[0; 39]).is_none());
+        assert!(MicPacketizer::new(Target::Ps4_10).push(&[0; 39]).is_none());
     }
 
     #[test]
     fn frame_index_wraps() {
-        let mut m = MicPacketizer { frame_index: u16::MAX, ..MicPacketizer::new(false) };
+        let mut m = MicPacketizer { frame_index: u16::MAX, ..MicPacketizer::new(Target::Ps4_10) };
         let p = m.push(&[0; FRAME_BYTES]).unwrap();
         assert_eq!(&p.buf[1..5], &[0xff, 0xff, 0, 0]);
     }

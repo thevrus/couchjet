@@ -14,7 +14,7 @@ mod screenshot_cmd;
 mod status_cmd;
 mod stream_cmd;
 
-use rp_proto::discovery::Console;
+use rp_proto::target::Console;
 use std::net::IpAddr;
 use std::process::ExitCode;
 use args::Fail;

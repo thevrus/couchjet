@@ -12,7 +12,7 @@
 
 use crate::http;
 use crate::rpcrypt::{self, RpCrypt, RpCryptError};
-use crate::target::Target;
+use crate::target::{Endpoint, Target};
 use base64::Engine as _;
 use std::time::Duration;
 
@@ -103,15 +103,6 @@ pub fn regist_key_hex(regist_key: &[u8; 16]) -> String {
         .collect()
 }
 
-/// Init request path for a target.
-pub fn init_path(target: Target) -> &'static str {
-    match target {
-        Target::Ps4_8 | Target::Ps4_9 => "/sce/rp/session",
-        t if t.is_ps5() => "/sie/ps5/rp/sess/init",
-        _ => "/sie/ps4/rp/sess/init",
-    }
-}
-
 /// Session init request bytes. `host` is the numeric IP string.
 pub fn init_request(target: Target, host: &str, regist_key: &[u8; 16]) -> Result<Vec<u8>, SessionError> {
     init_request_at(target, host, PORT, regist_key)
@@ -122,24 +113,13 @@ pub fn init_request(target: Target, host: &str, regist_key: &[u8; 16]) -> Result
 pub fn init_request_at(target: Target, host: &str, port: u16, regist_key: &[u8; 16]) -> Result<Vec<u8>, SessionError> {
     let rp_version = target.rp_version().ok_or(SessionError::UnknownTarget)?;
     http::request(
-        &format!("GET {} HTTP/1.1\r\nHost: {host}:{port}\r\n", init_path(target)),
+        &format!("GET {} HTTP/1.1\r\nHost: {host}:{port}\r\n", target.request_path(Endpoint::SessionInit)),
         "close",
         0,
         &[("RP-Registkey", &regist_key_hex(regist_key)), ("Rp-Version", rp_version)],
         HTTP_BUF_SIZE,
     )
     .ok_or(SessionError::RequestTooLong)
-}
-
-/// Parses an `RP-Version` value into a target.
-pub fn rp_version_parse(s: &str, is_ps5: bool) -> Option<Target> {
-    match (is_ps5, s) {
-        (true, "1.0") => Some(Target::Ps5_1),
-        (false, "8.0") => Some(Target::Ps4_8),
-        (false, "9.0") => Some(Target::Ps4_9),
-        (false, "10.0") => Some(Target::Ps4_10),
-        _ => None,
-    }
 }
 
 /// Outcome of the session init request.
@@ -200,7 +180,7 @@ pub fn parse_init_response(buf: &[u8], target: Target) -> Result<Option<InitResu
         && let Some(server) = rp_version.as_deref()
         && server != ours
     {
-        let server_target = match rp_version_parse(server, target.is_ps5()) {
+        let server_target = match Target::from_rp_version(server, target.console()) {
             Some(t) => Some(t),
             // "probably nonsense, let's try with 9.0"
             None if server == "5.0" => Some(Target::Ps4_9),
@@ -260,8 +240,6 @@ mod tests {
         let lan = String::from_utf8(r).unwrap();
         assert_eq!(String::from_utf8(remote).unwrap(), lan.replace(":9295\r\n", ":50123\r\n"));
         assert!(init_request(Target::Ps5Unknown, "x", &k).is_err());
-        assert_eq!(init_path(Target::Ps4_9), "/sce/rp/session");
-        assert_eq!(init_path(Target::Ps4_10), "/sie/ps4/rp/sess/init");
     }
 
     #[test]

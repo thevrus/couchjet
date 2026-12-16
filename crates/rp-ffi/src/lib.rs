@@ -16,7 +16,7 @@ mod pairing;
 mod remote;
 
 use rp_core as core;
-use rp_proto::discovery::Console;
+use rp_proto::target::Console;
 use rp_proto::feedback::{self, RawTrigger};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};

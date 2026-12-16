@@ -762,15 +762,15 @@ pub enum TakionState {
 pub struct TakionConfig {
     /// Random 32-bit local tag; also the initial local DATA seq num.
     pub tag_local: u32,
-    /// Protocol version: 7, 9 or 12.
-    pub version: u8,
+    /// Protocol version, which fixes the AV header layout.
+    pub version: AvVersion,
     /// When true, AV packets that arrive before remote crypto is set are postponed.
     pub enable_crypt: bool,
     pub send_buffer_capacity: usize,
 }
 
 impl TakionConfig {
-    pub fn new(tag_local: u32, version: u8) -> Self {
+    pub fn new(tag_local: u32, version: AvVersion) -> Self {
         Self { tag_local, version, enable_crypt: true, send_buffer_capacity: SEND_BUFFER_SIZE }
     }
 }
@@ -889,7 +889,7 @@ pub struct Takion<C: PacketCrypto> {
 
 impl<C: PacketCrypto> Takion<C> {
     pub fn new(cfg: TakionConfig) -> Result<Self, TakionError> {
-        let av_version = AvVersion::from_protocol(cfg.version).ok_or(TakionError::InvalidData)?;
+        let av_version = cfg.version;
         Ok(Self {
             cfg,
             av_version,
@@ -1682,7 +1682,7 @@ mod tests {
     }
 
     fn connected() -> (Takion<NoCrypto>, Rec) {
-        connected_with(TakionConfig::new(TAG_LOCAL, 12))
+        connected_with(TakionConfig::new(TAG_LOCAL, AvVersion::V12))
     }
 
     fn connected_with(cfg: TakionConfig) -> (Takion<NoCrypto>, Rec) {
@@ -1711,7 +1711,7 @@ mod tests {
     #[test]
     fn handshake_fake_console() {
         // Handshake against a fake console, without sockets.
-        let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, 12)).unwrap();
+        let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, AvVersion::V12)).unwrap();
         let mut rec = Rec::default();
         t.connect(0, &mut rec);
         assert_eq!(rec.tx.len(), 1);
@@ -1747,7 +1747,7 @@ mod tests {
 
     #[test]
     fn handshake_retries_then_fails() {
-        let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, 9)).unwrap();
+        let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, AvVersion::V9)).unwrap();
         let mut rec = Rec::default();
         t.connect(0, &mut rec);
         assert_eq!(t.poll_timeout(), Some(EXPECT_TIMEOUT_US));
@@ -1771,7 +1771,7 @@ mod tests {
     #[test]
     fn timers_behave_the_same_an_hour_into_the_session() {
         for t0 in [0, 3_600_000_000] {
-            let (mut t, mut rec) = connected_at(TakionConfig::new(TAG_LOCAL, 12), t0);
+            let (mut t, mut rec) = connected_at(TakionConfig::new(TAG_LOCAL, AvVersion::V12), t0);
 
             // A data message and its resend.
             let sent = t0 + 1_000;
@@ -1800,7 +1800,7 @@ mod tests {
             assert_eq!(cc.next_timeout(), t0 + 20 + 2 * CONGESTION_INTERVAL_US);
 
             // A handshake nobody answers: three INITs, then HandshakeTimeout.
-            let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, 12)).unwrap();
+            let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, AvVersion::V12)).unwrap();
             let mut rec = Rec::default();
             t.connect(t0, &mut rec);
             for k in 1..u64::from(MAX_CONNECT_TRIES) {
@@ -1826,7 +1826,7 @@ mod tests {
     fn handshake_rejects_bad_streams_and_zero_tag() {
         let patches: [fn(&mut [u8]); 2] = [|m| put32(&mut m[17..], 0), |m| put16(&mut m[17 + 0xa..], 0x63)];
         for patch in patches {
-            let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, 12)).unwrap();
+            let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, AvVersion::V12)).unwrap();
             let mut rec = Rec::default();
             t.connect(0, &mut rec);
             let mut ia = fake_init_ack(TAG_LOCAL);
@@ -1839,7 +1839,7 @@ mod tests {
 
     #[test]
     fn handshake_skips_duplicate_init_ack() {
-        let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, 12)).unwrap();
+        let mut t = Takion::<NoCrypto>::new(TakionConfig::new(TAG_LOCAL, AvVersion::V12)).unwrap();
         let mut rec = Rec::default();
         t.connect(0, &mut rec);
         t.handle_datagram(1, &mut fake_init_ack(TAG_LOCAL), &mut rec);
@@ -1928,7 +1928,7 @@ mod tests {
 
     #[test]
     fn a_full_send_buffer_sends_untracked() {
-        let (mut t, mut rec) = connected_with(TakionConfig { send_buffer_capacity: 1, ..TakionConfig::new(TAG_LOCAL, 12) });
+        let (mut t, mut rec) = connected_with(TakionConfig { send_buffer_capacity: 1, ..TakionConfig::new(TAG_LOCAL, AvVersion::V12) });
         let first = t.send_data(0, 1, 1, b"a", &mut rec).unwrap();
         let second = t.send_data(0, 1, 1, b"b", &mut rec).unwrap();
         assert_eq!((second, rec.tx.len(), t.untracked()), (first + 1, 2, 1));
@@ -2012,7 +2012,7 @@ mod tests {
 
     #[test]
     fn mac_checked_and_av_decrypted() {
-        let mut t: Takion<XorCrypto> = Takion::new(TakionConfig::new(TAG_LOCAL, 9)).unwrap();
+        let mut t: Takion<XorCrypto> = Takion::new(TakionConfig::new(TAG_LOCAL, AvVersion::V9)).unwrap();
         let mut r2 = Rec::default();
         t.connect(0, &mut r2);
         t.handle_datagram(1, &mut fake_init_ack(TAG_LOCAL), &mut r2);
@@ -2054,7 +2054,7 @@ mod tests {
     }
 
     fn crypt_connected() -> (Takion<XorCrypto>, Rec) {
-        let mut t: Takion<XorCrypto> = Takion::new(TakionConfig::new(TAG_LOCAL, 12)).unwrap();
+        let mut t: Takion<XorCrypto> = Takion::new(TakionConfig::new(TAG_LOCAL, AvVersion::V12)).unwrap();
         let mut rec = Rec::default();
         t.connect(0, &mut rec);
         t.handle_datagram(1, &mut fake_init_ack(TAG_LOCAL), &mut rec);

@@ -22,21 +22,20 @@ use rp_proto::senkusha::SenkushaResult;
 use crate::{Counters, CtrlCmd, Inner, Report, SessionConfig, SessionError, SessionEvent, SessionStats, Tuning};
 use rp_audio::{AudioSink, AudioStats, HapticsOut};
 use rp_media::{SinkStats, VideoSink};
-use rp_proto::controller::StateVersion;
 use rp_proto::ctrl::{self, Ctrl, CtrlConfig, CtrlEvent};
-use rp_proto::discovery::{Console, Host, HostState};
+use rp_proto::discovery::{Host, HostState};
 use rp_proto::ecdh::Ecdh;
 #[cfg(test)]
 use rp_proto::gkcrypt::GkCrypt;
 use rp_proto::mic::MicPacketizer;
 use rp_proto::rpcrypt::RpCrypt;
 use rp_proto::session::{self, InitResult};
-use rp_proto::stream::{self, Codec as ProtoCodec, LaunchSpec};
+use rp_proto::stream::{Codec as ProtoCodec, LaunchSpec};
 #[cfg(test)]
 use rp_proto::stream::StreamError;
 #[cfg(test)]
 use rp_proto::takion::{Takion, TakionConfig, TakionError};
-use rp_proto::target::Target;
+use rp_proto::target::{Console, Target};
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
@@ -425,7 +424,7 @@ pub(crate) fn run(
                 meter: Meter::default(),
                 cmd_rx: Some(cmd_rx),
                 console: Console::Ps5,
-                packetizer: MicPacketizer::new(true),
+                packetizer: MicPacketizer::new(Target::Ps5_1),
                 streaming_at: None,
                 ask_passcode: true,
                 passcode_login: false,
@@ -459,7 +458,7 @@ fn session(cx: &mut Ctx<'_>) -> Result<(), SessionError> {
     };
     cx.console = host.console();
     cx.inner.ps4.store(cx.console == Console::Ps4, Ordering::Relaxed);
-    cx.packetizer = MicPacketizer::new(cx.console == Console::Ps5);
+    cx.packetizer = MicPacketizer::new(cx.console.newest_target());
     let cfg = cx.cfg;
     let mut policy = Policy::new(cfg, cx.console, cx.v);
     loop {
@@ -647,7 +646,7 @@ fn http_exchange(addr: SocketAddr, req: &[u8], target: Target) -> Result<InitRes
 /// The bool: the console asked for the passcode during login.
 fn open_session(cx: &Ctx<'_>, codec: ProtoCodec) -> Result<(Target, RpCrypt, Ctrl, TcpStream, bool), Fail> {
     let ip = cx.cfg.host;
-    let mut target = if cx.console == Console::Ps5 { Target::Ps5_1 } else { Target::Ps4_10 };
+    let mut target = cx.console.newest_target();
     let addr = SocketAddr::new(ip, session::PORT);
     let host_str = ip.to_string();
     let mut nonce = None;
@@ -1033,7 +1032,6 @@ fn stream(
     }
     let input_sock = sock.try_clone().map_err(|e| other(format!("udp clone: {e}")))?;
     let tag: [u8; 4] = random()?;
-    let takion_version = stream::takion_version(target);
     let base = cx.base;
     let start_us = us_since(base);
     let deadline_us = cx.tuning.deadline_us.unwrap_or(2 * SECOND_US / fps as u64);
@@ -1046,7 +1044,7 @@ fn stream(
             handshake_key,
             ecdh,
             tag: u32::from_le_bytes(tag),
-            takion_version: takion_version as u8,
+            takion_version: target.av_version(),
             path_mtu: path_mtu as usize,
             verbose: v,
         },
@@ -1055,7 +1053,7 @@ fn stream(
         // Only with a lower level to go to, and a login that restarts unattended.
         step_down: !cx.passcode_login && cx.remote.is_none() && resilience::lower(level).is_some(),
         asked: (width, height),
-        input_version: if target.is_ps5() || takion_version > 9 { StateVersion::V12 } else { StateVersion::V9 },
+        input_version: target.input_version(),
     }) {
         Ok(s) => s,
         Err(end) => return end.into_result(),

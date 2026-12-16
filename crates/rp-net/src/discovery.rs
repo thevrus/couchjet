@@ -1,9 +1,13 @@
 //! LAN discovery and wake-up: the UDP loops around `rp_proto::discovery`'s datagrams.
 
-use rp_proto::discovery::{Console, Host, PORT_PS4, PORT_PS5, Subnet, parse_response, srch_packet, wakeup_packet};
+use rp_proto::discovery::{Host, Subnet, parse_response, srch_packet, wakeup_packet};
+use rp_proto::target::Console;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
+
+/// The discovery ports searched, PS5's first.
+const CONSOLE_PORTS: [u16; 2] = [Console::Ps5.discovery_port(), Console::Ps4.discovery_port()];
 
 /// Local ports discovery sends from.
 const LOCAL_PORTS: std::ops::RangeInclusive<u16> = 9303..=9319;
@@ -47,13 +51,13 @@ fn next_port(sock: &mut UdpSocket) {
 /// Always waits the full `timeout`; [`probe`] returns as soon as one known console answers.
 pub fn discover(target: Option<IpAddr>, timeout: Duration) -> io::Result<Vec<Host>> {
     let dest = target.unwrap_or(IpAddr::V4(Ipv4Addr::BROADCAST));
-    search(dest, [PORT_PS5, PORT_PS4], timeout, None)
+    search(dest, CONSOLE_PORTS, timeout, None)
 }
 
 /// Unicast SRCH to `ip` and return its first parsable reply, or `None` after `timeout`.
 /// Re-sends every 250 ms like [`discover`]. Replies from other addresses are ignored.
 pub fn probe(ip: IpAddr, timeout: Duration) -> io::Result<Option<Host>> {
-    probe_ports(ip, [PORT_PS5, PORT_PS4], timeout)
+    probe_ports(ip, CONSOLE_PORTS, timeout)
 }
 
 /// [`probe`] with the destination ports (PS5, PS4) given, so tests can run a fake console.
@@ -176,7 +180,7 @@ pub fn discover_sweep(subnets: &[Subnet], timeout: Duration) -> io::Result<Vec<H
                 for ip in &targets[cursor..end] {
                     for c in [Console::Ps5, Console::Ps4] {
                         // Unreachable hosts are expected; replies are what matter.
-                        let _ = sock.send_to(&srch_packet(c), SocketAddr::new(IpAddr::V4(*ip), c.port()));
+                        let _ = sock.send_to(&srch_packet(c), SocketAddr::new(IpAddr::V4(*ip), c.discovery_port()));
                     }
                 }
                 cursor = end;
@@ -197,7 +201,7 @@ pub fn discover_sweep(subnets: &[Subnet], timeout: Duration) -> io::Result<Vec<H
 const WAKE_PORTS: usize = 3;
 
 pub fn wakeup(host: IpAddr, console: Console, credential: u64) -> io::Result<()> {
-    wakeup_to(SocketAddr::new(host, console.port()), &wakeup_packet(console, credential))
+    wakeup_to(SocketAddr::new(host, console.discovery_port()), &wakeup_packet(console, credential))
 }
 
 /// `packet` to `dest` from [`WAKE_PORTS`] local ports. An error only if none of them sent it.
@@ -234,7 +238,7 @@ mod tests {
     /// A fake PS5 on loopback answers the sweep. Skips if port 9302 is taken.
     #[test]
     fn sweep_finds_fake_console_on_loopback() {
-        let Ok(console) = UdpSocket::bind((Ipv4Addr::LOCALHOST, PORT_PS5)) else { return };
+        let Ok(console) = UdpSocket::bind((Ipv4Addr::LOCALHOST, Console::Ps5.discovery_port())) else { return };
         let responder = std::thread::spawn(move || {
             let mut buf = [0u8; 256];
             console.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -256,7 +260,7 @@ mod tests {
     /// goes to stays open until the next pass is due.
     #[test]
     fn sweep_finds_a_console_that_answers_late() {
-        let Ok(console) = UdpSocket::bind((Ipv4Addr::LOCALHOST, PORT_PS5)) else { return };
+        let Ok(console) = UdpSocket::bind((Ipv4Addr::LOCALHOST, Console::Ps5.discovery_port())) else { return };
         let responder = std::thread::spawn(move || {
             let mut buf = [0u8; 256];
             console.set_read_timeout(Some(Duration::from_secs(2))).unwrap();

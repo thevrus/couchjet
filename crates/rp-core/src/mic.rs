@@ -206,7 +206,7 @@ mod tests {
     #[test]
     fn packetizer_index_is_continuous_across_mutes() {
         let (mut m, _) = MicState::new(false);
-        let mut pk = rp_proto::mic::MicPacketizer::new(true);
+        let mut pk = rp_proto::mic::MicPacketizer::new(rp_proto::target::Target::Ps5_1);
         let mut sent = vec![];
         let mut feed = |m: &MicState, n: usize, sent: &mut Vec<u16>| {
             for _ in 0..n {

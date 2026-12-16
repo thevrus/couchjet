@@ -41,7 +41,7 @@ pub(crate) fn config(path_mtu: usize) -> LinkConfig {
         handshake_key: HK,
         ecdh: Ecdh::from_private_bytes(&CLIENT_KEY).unwrap(),
         tag: 0x1234_5678,
-        takion_version: 12,
+        takion_version: rp_proto::av::AvVersion::V12,
         path_mtu,
         verbose: false,
     }

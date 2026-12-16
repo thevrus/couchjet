@@ -16,7 +16,7 @@ use crate::http;
 use crate::rpcrypt::RpCrypt;
 use crate::session::{self, SessionError};
 use crate::stream::Codec;
-use crate::target::Target;
+use crate::target::{Endpoint, Target};
 use base64::Engine as _;
 
 /// Ctrl receive buffer size; `8 + payload` above this is fatal.
@@ -212,15 +212,6 @@ impl std::fmt::Debug for Ctrl {
     }
 }
 
-/// Ctrl request path.
-pub fn ctrl_path(target: Target) -> &'static str {
-    match target {
-        Target::Ps4_8 | Target::Ps4_9 => "/sce/rp/session/ctrl",
-        t if t.is_ps5() => "/sie/ps5/rp/sess/ctrl",
-        _ => "/sie/ps4/rp/sess/ctrl",
-    }
-}
-
 /// Encrypted ctrl message frame: `u32 BE size, u16 BE type, u16 0, payload`.
 /// A non-empty payload is encrypted with `counter` and the counter advanced.
 pub fn encode_message(rpcrypt: &RpCrypt, counter: &mut u64, msg_type: u16, payload: &[u8]) -> Vec<u8> {
@@ -324,7 +315,7 @@ impl Ctrl {
         let auth = self.b64_enc(&regist_key);
         let did = self.b64_enc(&did);
         let os_type = self.b64_enc(OS_TYPE);
-        let bitrate = (target >= Target::Ps4_10).then(|| self.b64_enc(&[0; 4]));
+        let bitrate = (!target.is_ps4_pre10()).then(|| self.b64_enc(&[0; 4]));
         let streaming_type = target
             .is_ps5()
             .then(|| self.b64_enc(&self.cfg.codec.streaming_type().to_le_bytes()));
@@ -349,7 +340,7 @@ impl Ctrl {
         }
         let start = format!(
             "GET {} HTTP/1.1\r\nHost: {}:{}\r\n",
-            ctrl_path(target),
+            target.request_path(Endpoint::Ctrl),
             self.cfg.host,
             self.remote_port.unwrap_or(session::PORT),
         );

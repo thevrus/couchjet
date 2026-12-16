@@ -33,7 +33,7 @@
 
 use prost::Message as _;
 
-use crate::av::{self, AvHeader};
+use crate::av::{self, AvHeader, AvVersion};
 use crate::packet::{NoCrypto, V7_HEADER_SIZE_BASE};
 use crate::proto::{
     BigPayload, PayloadType, SenkushaClientMtuCommand, SenkushaCommand, SenkushaEchoCommand,
@@ -50,7 +50,7 @@ use crate::takion::{
 /// Console UDP port for Senkusha.
 pub const PORT: u16 = 9297;
 /// Takion protocol version of the Senkusha connection.
-pub const TAKION_VERSION: u8 = 7;
+pub const TAKION_VERSION: AvVersion = AvVersion::V7;
 /// Version sent in the protocol request and in BIG.
 pub const CLIENT_VERSION: u32 = 9;
 pub const CONNECT_TIMEOUT_US: u64 = 30_000_000;

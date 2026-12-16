@@ -2,7 +2,8 @@
 //! The JSON is the console's own discovery reply and carries no key or PSN identifier.
 
 use crate::args::{Fail, plain};
-use rp_proto::discovery::{Console, Host, HostState};
+use rp_proto::discovery::{Host, HostState};
+use rp_proto::target::Console;
 use serde_json::{Value, json};
 use std::net::IpAddr;
 use std::time::Duration;

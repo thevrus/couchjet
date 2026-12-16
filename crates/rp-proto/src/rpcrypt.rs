@@ -62,7 +62,7 @@ fn bright_ambassador_table(
     nonce: &Key,
     morning: &Key,
 ) -> Result<(Key, Key), RpCryptError> {
-    if target < Target::Ps4_10 {
+    if target.is_ps4_pre10() {
         return Err(RpCryptError::InvalidData);
     }
     let ps5 = target.is_ps5();
@@ -114,7 +114,7 @@ pub fn bright_ambassador(
 /// Column `off` of one of the 16 x 0x20 key tables the `>= Ps4_10` targets use. Errors as the
 /// callers document: an older target, or `off` outside the table.
 fn table_key(target: Target, ps5: &'static [u8], ps4: &'static [u8], off: usize) -> Result<Key, RpCryptError> {
-    if target < Target::Ps4_10 || off >= 0x20 {
+    if target.is_ps4_pre10() || off >= 0x20 {
         return Err(RpCryptError::InvalidData);
     }
     let table = if target.is_ps5() { ps5 } else { ps4 };

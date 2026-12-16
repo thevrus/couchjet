@@ -15,17 +15,6 @@ pub enum AvVersion {
     V12,
 }
 
-impl AvVersion {
-    pub fn from_protocol(version: u8) -> Option<Self> {
-        match version {
-            7 => Some(Self::V7),
-            9 => Some(Self::V9),
-            12 => Some(Self::V12),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AvError {
     BufTooSmall,

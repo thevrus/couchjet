@@ -4,33 +4,8 @@
 //! Wire format: HTTP-like text, `\n` line endings, NUL-terminated datagram.
 //! Console replies `HTTP/1.1 200 Ok` (ready) or `HTTP/1.1 620 Server Standby`.
 
+use crate::target::{Console, Target};
 use std::net::{IpAddr, Ipv4Addr};
-
-pub const PORT_PS4: u16 = 987;
-pub const PORT_PS5: u16 = 9302;
-pub const PROTO_PS4: &str = "00020020";
-pub const PROTO_PS5: &str = "00030010";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Console {
-    Ps4,
-    Ps5,
-}
-
-impl Console {
-    pub fn port(self) -> u16 {
-        match self {
-            Console::Ps4 => PORT_PS4,
-            Console::Ps5 => PORT_PS5,
-        }
-    }
-    pub fn proto(self) -> &'static str {
-        match self {
-            Console::Ps4 => PROTO_PS4,
-            Console::Ps5 => PROTO_PS5,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostState {
@@ -54,19 +29,25 @@ pub struct Host {
 }
 
 impl Host {
+    /// A PS5 when the reply carries the PS5 protocol version, else (any other or none) a PS4.
     pub fn console(&self) -> Console {
-        if self.protocol_version.as_deref() == Some(PROTO_PS5) {
+        if self.protocol_version.as_deref() == Some(Console::Ps5.discovery_proto()) {
             Console::Ps5
         } else {
             Console::Ps4
         }
+    }
+
+    /// The console's generation from its `system-version`, for registration.
+    pub fn target(&self) -> Target {
+        Target::from_system_version(self.system_version.as_deref().unwrap_or(""), self.console())
     }
 }
 
 pub fn srch_packet(console: Console) -> Vec<u8> {
     let mut p = format!(
         "SRCH * HTTP/1.1\ndevice-discovery-protocol-version:{}\n",
-        console.proto()
+        console.discovery_proto()
     )
     .into_bytes();
     p.push(0);
@@ -78,7 +59,7 @@ pub fn wakeup_packet(console: Console, credential: u64) -> Vec<u8> {
     let mut p = format!(
         "WAKEUP * HTTP/1.1\nclient-type:vr\nauth-type:R\nmodel:w\napp-type:r\n\
          user-credential:{credential}\ndevice-discovery-protocol-version:{}\n",
-        console.proto()
+        console.discovery_proto()
     )
     .into_bytes();
     p.push(0);

@@ -16,7 +16,7 @@
 use crate::http;
 use crate::rpcrypt::{Key, RpCrypt, RpCryptError};
 use crate::session::reason_string;
-use crate::target::Target;
+use crate::target::{Endpoint, Target};
 use base64::Engine as _;
 use std::time::Duration;
 
@@ -118,29 +118,20 @@ pub fn parse_psn_account_id(b64: &str) -> Result<[u8; PSN_ACCOUNT_ID_SIZE], Regi
         .map_err(|_| RegistError::InvalidData("PSN account id must decode to 8 bytes"))
 }
 
-fn request_path(target: Target) -> &'static str {
-    match target {
-        Target::Ps5Unknown | Target::Ps5_1 => "/sie/ps5/rp/sess/rgst",
-        Target::Ps4_8 | Target::Ps4_9 => "/sce/rp/regist",
-        _ => "/sie/ps4/rp/sess/rgst",
-    }
-}
-
 /// HTTP request header.
 pub fn request_header(
     target: Target,
     payload_len: usize,
     local_addr: &str,
 ) -> Result<Vec<u8>, RegistError> {
-    let rp_version = if target >= Target::Ps4_9 {
-        Some(target.rp_version().ok_or(RegistError::UnsupportedTarget(target))?)
-    } else {
-        None
+    let rp_version = match target {
+        Target::Ps4Unknown | Target::Ps4_8 => None,
+        t => Some(t.rp_version().ok_or(RegistError::UnsupportedTarget(t))?),
     };
     let extra: Vec<_> = rp_version.map(|v| ("RP-Version", v)).into_iter().collect();
     // The second request line, ` HTTP/1.1`, and the upper-case `HOST` are what the console expects.
     http::request(
-        &format!("POST {} HTTP/1.1\r\n HTTP/1.1\r\nHOST: {local_addr}\r\n", request_path(target)),
+        &format!("POST {} HTTP/1.1\r\n HTTP/1.1\r\nHOST: {local_addr}\r\n", target.request_path(Endpoint::Regist)),
         "close",
         payload_len,
         &extra,
@@ -182,7 +173,7 @@ fn payload_with(
         PsnId::OnlineId(id) => Some(id),
         PsnId::AccountId(_) => None,
     };
-    let crypt = if target < Target::Ps4_10 {
+    let crypt = if target.is_ps4_pre10() {
         let crypt = RpCrypt::init_regist_ps4_pre10(ambassador, pin);
         buf[0x11c..0x12c].copy_from_slice(&crypt.aeropause_ps4_pre10());
         crypt
@@ -211,7 +202,7 @@ fn payload_with(
     let inner = match (online_id, psn_id) {
         (Some(id), _) => format!("Client-Type: Windows\r\nNp-Online-Id: {id}\r\n"),
         (None, PsnId::AccountId(account_id)) => {
-            let client_type = if target < Target::Ps4_10 {
+            let client_type = if target.is_ps4_pre10() {
                 CLIENT_TYPE_PS4_PRE10
             } else {
                 CLIENT_TYPE
@@ -330,7 +321,7 @@ impl Request {
         local_addr: &str,
         secret: &PsnSecret,
     ) -> Result<Self, RegistError> {
-        if target < Target::Ps4_10 {
+        if target.is_ps4_pre10() {
             return Err(RegistError::UnsupportedTarget(target));
         }
         let (payload, crypt) = payload_with(target, ambassador, 0, PsnId::AccountId(account_id), Some(secret))?;

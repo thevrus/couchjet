@@ -9,6 +9,7 @@
 //!   `cargo test -p rp-proto --release --test input_contention -- --ignored --nocapture`
 
 use rp_proto::av::PacketStats;
+use rp_proto::av::AvVersion;
 use rp_proto::fec;
 use rp_proto::frame::{FrameAssembler, FrameAssemblerConfig, FrameEvent};
 use rp_proto::gkcrypt::GkCrypt;
@@ -30,7 +31,7 @@ const REMOTE_INDEX: u8 = 3;
 const LOCAL_INDEX: u8 = 2;
 
 fn connected(sink: &mut impl TakionSink) -> Takion<GkCrypt> {
-    let mut t = Takion::new(TakionConfig::new(TAG, 9)).unwrap();
+    let mut t = Takion::new(TakionConfig::new(TAG, AvVersion::V9)).unwrap();
     t.connect(0, sink);
     let init = InitPayload { tag: 0x1337, a_rwnd: 0x19000, outbound_streams: 0x64, inbound_streams: 0x64, initial_seq_num: 0x1337 };
     t.handle_datagram(0, &mut encode_init_ack(TAG, &init, &[0; 32]), sink);

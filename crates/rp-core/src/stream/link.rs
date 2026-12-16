@@ -33,7 +33,7 @@ pub(crate) struct LinkConfig {
     pub(crate) ecdh: Ecdh,
     /// Random; Takion's local tag is this with the low bit set.
     pub(crate) tag: u32,
-    pub(crate) takion_version: u8,
+    pub(crate) takion_version: rp_proto::av::AvVersion,
     /// min(mtu_in, mtu_out): BIG is fragmented to it.
     pub(crate) path_mtu: usize,
     pub(crate) verbose: bool,

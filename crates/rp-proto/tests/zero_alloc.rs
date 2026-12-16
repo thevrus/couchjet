@@ -4,6 +4,7 @@
 //! units, FEC recovery, deadline abandonment) and audio pass-through must allocate nothing.
 
 use rp_proto::av::{AvHeader, PacketStats};
+use rp_proto::av::AvVersion;
 use rp_proto::fec;
 use rp_proto::frame::{AudioReceiver, FrameAssembler, FrameAssemblerConfig, FrameEvent};
 use rp_proto::packet::NoCrypto;
@@ -106,7 +107,7 @@ impl TakionSink for Pipeline {
 #[test]
 fn video_and_audio_hot_path_does_not_allocate() {
     let tag = 0x1234_5678;
-    let mut t: Takion<NoCrypto> = Takion::new(TakionConfig { enable_crypt: false, ..TakionConfig::new(tag, 9) }).unwrap();
+    let mut t: Takion<NoCrypto> = Takion::new(TakionConfig { enable_crypt: false, ..TakionConfig::new(tag, AvVersion::V9) }).unwrap();
     let mut p = Pipeline {
         asm: FrameAssembler::new(FrameAssemblerConfig::default()),
         stats: PacketStats::new(),

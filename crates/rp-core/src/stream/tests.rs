@@ -139,7 +139,7 @@ impl StreamIo for ScriptIo {
     }
     fn mic(&mut self, out: &mut Vec<MicPacket>) -> bool {
         self.calls.push(Call::Mic);
-        let p = self.packetizer.get_or_insert_with(|| MicPacketizer::new(true));
+        let p = self.packetizer.get_or_insert_with(|| MicPacketizer::new(rp_proto::target::Target::Ps5_1));
         for _ in 0..std::mem::take(&mut self.mic_frames) {
             out.extend(p.push(&[0x11; 40]));
         }
@@ -481,10 +481,6 @@ fn every_reachable_end_tears_down_in_order() {
     woke(r.feed(2_000, d));
     let d = r.console.bang(true);
     assert_eq!(ended(r.feed(3_000, d)), Ended { end: End::Handshake(StreamError::BadSignature), disconnect_sent: false });
-
-    // Takion will not construct: the stream never starts.
-    let cfg = StreamConfig { link: LinkConfig { takion_version: 0, ..config(MTU) }, ..stream_config(1080) };
-    assert!(matches!(Stream::new(cfg), Err(End::Setup(m)) if m.starts_with("takion: ")));
 }
 
 /// Audio that arrives after Takion connects but before the keys exist is held by Takion and
