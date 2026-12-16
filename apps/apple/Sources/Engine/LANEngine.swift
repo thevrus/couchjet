@@ -3,7 +3,7 @@ import os
 import SwiftUI
 
 /// Talks to real PlayStations on the local network. Discovery and the connection check use
-/// the console's own discovery protocol, in Rust (`rp-ffi` over `crates/rp-proto/src/discovery.rs`).
+/// the console's own discovery protocol, in Rust (`rp-ffi` over `crates/rp-proto/src/console/discovery.rs`).
 /// Streaming goes through the Rust engine (`rp-ffi`, see `RustEngine.swift`) with the keys from
 /// `~/.config/rp`, which PIN pairing (`Pairing.swift`) writes. A console that isn't on this
 /// network is reached through PlayStation Network instead, with the kept sign-in and no keys.

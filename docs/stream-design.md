@@ -79,7 +79,7 @@ Inside the loop every exit sets `result` and breaks so the teardown runs (`try_b
 | 12 | 1534 | Takion disconnected | `ConnectionLost` | `Rejected` | if connected |
 | 13 | 1541, 1545 | corrupt or IDR send error | `other` | `other` | if connected |
 | 14 | 1550 | console DISCONNECT | `other("the console ended the stream: ..")` | `Rejected` | never (`ended_by_console`) |
-| 15 | 1561 | handshake error (a bad BANG through `on_bang`, `rp-proto/src/stream.rs:277`). An undecodable message is not an exit: it is dropped (`rp-proto/src/stream.rs:259-262`) | `Rejected` | `Rejected` | if connected |
+| 15 | 1561 | handshake error (a bad BANG through `on_bang`, `rp-proto/src/media/stream.rs:277`). An undecodable message is not an exit: it is dropped (`rp-proto/src/media/stream.rs:259-262`) | `Rejected` | `Rejected` | if connected |
 | 16 | 1586, 1605 | handshake reply or first IDR send error | `other` | `other` | if connected |
 
 The DISCONNECT rule is one line: `connected && !ended_by_console && !sock_failed` (1644). After c0c3e6d a send error is no longer a full resend buffer; it is a closed Takion or a MAC failure.
@@ -435,7 +435,7 @@ Deletion test: two users (the tap in Stream, the reader in rp-bench). Without it
 
 Every seam has two real users on the day it lands. Link, MediaRx and Recording are concrete types with no trait: each has one implementation and a trait would be a hypothetical seam. Existing seams (`TakionSink`, `VideoSink`, `AudioSink`, `EventSink`) are unchanged; `TakionSink` becomes private to Link.
 
-The test adapter plugs in at `StreamIo`. A scripted peer (`FakeConsole`, built from the helpers that `rp-proto/src/stream.rs:392-440` already uses for BANG and STREAMINFO, plus `encode_init_ack` and `encode_cookie_ack`) produces the datagrams that tests feed to `step`.
+The test adapter plugs in at `StreamIo`. A scripted peer (`FakeConsole`, built from the helpers that `rp-proto/src/media/stream.rs:392-440` already uses for BANG and STREAMINFO, plus `encode_init_ack` and `encode_cookie_ack`) produces the datagrams that tests feed to `step`.
 
 ### 5.7 Logging
 

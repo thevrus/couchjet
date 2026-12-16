@@ -134,11 +134,6 @@ class AppSettings(
         set(v) = prefs.edit().putLong(UPDATE_SKIPPED, v).apply()
 
 
-    /**
-     * [fit] is [fitRows] for this screen; [displayHdr] is whether it can show HDR.
-     * TODO: Apple also requires a PS5 for HDR; gate on the console model once the library
-     * (b5's Library.kt) knows it.
-     */
     /** What a stream asks the console for: the engine picks the size (the ladder and the
      * 1080 cap) and gates HDR on the screen and the console being a PS5. */
     fun picture(

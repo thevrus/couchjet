@@ -29,7 +29,7 @@ Maintained by harness-factory from `.harness/config.json`. Edit the config and r
 
 ## Code structure
 
-- Run `deslop-please --allow .harness/deslop-allow.txt` (needs `rustup component add rust-analyzer`) so only new errors fail. The baseline lives in `.harness/deslop-allow.txt` (44 diagnostics on 2026-12-01). It isn't a hook or a build check yet.
+- Run `deslop-please --allow .harness/deslop-allow.txt` (needs `rustup component add rust-analyzer`) so only new errors fail. The baseline lives in `.harness/deslop-allow.txt` (9 diagnostics on 2026-12-16, down from 44). It isn't a hook or a build check yet.
 - These field leaks are kept on purpose because the accessor is the right interface: `Ctrl::out` (`take_outgoing` is the sans-IO output drain), `VtMetalSink::synchronous` (example-only mode toggle) and `rp_audio::Shared::muted` (`AudioControl::set_muted` is the cross-thread mute switch).
 - Fix what it flags from first principles; don't make mechanical moves just to hide an error.
     - `module-cycle` and `tangle`: what is the intended layer of abstraction? Which module belongs on which layer?
