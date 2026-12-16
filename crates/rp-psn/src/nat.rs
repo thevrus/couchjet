@@ -13,8 +13,8 @@
 //! person's, so the caller decides whether to show it.
 
 use crate::holepunch::stun;
-use crate::remote::stun_query;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
+use crate::stun_io;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 
 /// How the network maps one socket's traffic to the internet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,19 +61,18 @@ impl std::fmt::Debug for NatCheck {
 pub fn nat_check(socket: &UdpSocket, servers: &[(&str, u16)]) -> NatCheck {
     let mut addrs: Vec<SocketAddr> = Vec::new();
     for (host, port) in servers {
-        let found = (*host, *port).to_socket_addrs().ok().and_then(|mut all| all.find(SocketAddr::is_ipv4));
-        if let Some(addr) = found
+        if let Some(addr) = stun_io::resolve(host, *port)
             && !addrs.contains(&addr)
         {
             addrs.push(addr);
         }
     }
-    let Some((first_server, first)) = addrs.iter().find_map(|&s| stun_query(socket, s).map(|m| (s, m))) else {
+    let Some((first_server, first)) = addrs.iter().find_map(|&s| stun_io::query(socket, s).map(|m| (s, m))) else {
         return classify(None, &[]);
     };
     let mut rest: Vec<SocketAddr> = addrs.into_iter().filter(|&s| s != first_server).collect();
     rest.sort_by_key(|s| s.ip() == first_server.ip());
-    let second = rest.into_iter().find_map(|s| stun_query(socket, s).map(|m| (s, m)));
+    let second = rest.into_iter().find_map(|s| stun_io::query(socket, s).map(|m| (s, m)));
     let local = local_address(socket, first_server);
     let answers: Vec<(SocketAddr, SocketAddrV4)> = std::iter::once((first_server, first)).chain(second).collect();
     classify(local, &answers)
@@ -92,12 +91,7 @@ fn local_address(socket: &UdpSocket, server: SocketAddr) -> Option<SocketAddrV4>
     if !bound.ip().is_unspecified() {
         return Some(bound);
     }
-    // No packet is sent: connecting a UDP socket only picks the route.
-    let route = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|s| s.connect(server).and_then(|()| s.local_addr()));
-    match route {
-        Ok(SocketAddr::V4(r)) => Some(SocketAddrV4::new(*r.ip(), bound.port())),
-        _ => None,
-    }
+    stun_io::route_local(server).map(|ip| SocketAddrV4::new(ip, bound.port()))
 }
 
 /// The verdict from this socket's own address (when known) and, in the order they answered,

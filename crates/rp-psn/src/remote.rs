@@ -17,9 +17,10 @@
 use crate::holepunch::{self, Action, Candidate, Check, Message, Probe, Selected, stun};
 use crate::psn_api::{self, Created};
 use crate::push::{Notification, Push};
+use crate::stun_io;
 use crate::{Error, Platform, PsnConsole};
 use std::collections::VecDeque;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -89,8 +90,6 @@ const UNREACHABLE: &str = "no direct connection to the console could be made fro
 const LATE_PROBES: Duration = Duration::from_secs(1);
 /// Longest that answering probes may hold up a punch after the accept, however often the console asks.
 const PROBES_MAX: Duration = Duration::from_secs(3);
-/// Per STUN server and try. One 5 s wait is the alternative; two shorter tries get past a lost packet.
-const STUN_WAIT: Duration = Duration::from_secs(1);
 /// Notifications that may wait unread.
 const NOTICES_MAX: usize = 256;
 /// Offers kept for a later punch. A console sends one per socket, twice at most.
@@ -380,13 +379,10 @@ impl Remote {
     /// which it tries anyway.
     fn public_address(&self, socket: &UdpSocket) -> Result<(SocketAddrV4, Ipv4Addr), Error> {
         for (host, port) in &self.stun_servers {
-            let server = (host.as_str(), *port).to_socket_addrs().ok().and_then(|mut all| all.find(SocketAddr::is_ipv4));
-            let Some(server) = server else { continue };
-            let Some(public) = stun_query(socket, server) else { continue };
-            // No packet is sent: connecting a UDP socket only picks the route.
-            let route = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|s| s.connect(server).and_then(|()| s.local_addr()));
-            if let Ok(SocketAddr::V4(local)) = route {
-                return Ok((public, *local.ip()));
+            let Some(server) = stun_io::resolve(host, *port) else { continue };
+            let Some(public) = stun_io::query(socket, server) else { continue };
+            if let Some(local) = stun_io::route_local(server) {
+                return Ok((public, local));
             }
         }
         Err(Error::Remote("could not find this network's public address (no STUN server answered)"))
@@ -399,32 +395,6 @@ impl Drop for Remote {
         self.stop.store(true, Ordering::Relaxed);
         let _ = self.signal.leave(&self.created);
     }
-}
-
-pub(crate) fn stun_query(socket: &UdpSocket, server: SocketAddr) -> Option<SocketAddrV4> {
-    let transaction = random().ok()?;
-    let mut buf = [0u8; 1500];
-    for _ in 0..2 {
-        socket.send_to(&stun::binding_request(transaction), server).ok()?;
-        let until = Instant::now() + STUN_WAIT;
-        loop {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            socket.set_read_timeout(Some(left)).ok()?;
-            match socket.recv_from(&mut buf) {
-                Ok((n, from)) if from == server => {
-                    if let Some(public) = stun::parse_binding_response(&buf[..n], &transaction) {
-                        return Some(public);
-                    }
-                }
-                Ok(_) => {}
-                Err(_) => break,
-            }
-        }
-    }
-    None
 }
 
 /// Answers the console's probes on a socket connected to it. Once `accepted` is set, it

@@ -13,6 +13,7 @@ mod psn_api;
 mod push;
 mod remote;
 mod store;
+mod stun_io;
 
 pub use account::{Account, SignedIn};
 pub use devices::{Platform, PsnConsole};
