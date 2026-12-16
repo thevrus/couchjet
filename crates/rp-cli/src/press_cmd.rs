@@ -37,57 +37,56 @@ pub fn gate() -> Result<(), Fail> {
     }
 }
 
-/// A button: its bit in `ControllerState::buttons`, and the analog value for a trigger.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Button {
-    bits: u32,
-    l2: u8,
-    r2: u8,
-}
-
-const fn bit(bits: u32) -> Button {
-    Button { bits, l2: 0, r2: 0 }
-}
-
-/// Every button `rp press` takes, in the order help lists them.
-const BUTTONS: [(&str, Button); 19] = [
-    ("cross", bit(BUTTON_CROSS)),
-    ("circle", bit(BUTTON_MOON)),
-    ("square", bit(BUTTON_BOX)),
-    ("triangle", bit(BUTTON_PYRAMID)),
-    ("up", bit(BUTTON_DPAD_UP)),
-    ("down", bit(BUTTON_DPAD_DOWN)),
-    ("left", bit(BUTTON_DPAD_LEFT)),
-    ("right", bit(BUTTON_DPAD_RIGHT)),
-    ("l1", bit(BUTTON_L1)),
-    ("r1", bit(BUTTON_R1)),
-    // The triggers are analog: the digital bit is never set, the value is.
-    ("l2", Button { bits: 0, l2: 255, r2: 0 }),
-    ("r2", Button { bits: 0, l2: 0, r2: 255 }),
-    ("l3", bit(BUTTON_L3)),
-    ("r3", bit(BUTTON_R3)),
-    ("options", bit(BUTTON_OPTIONS)),
-    ("create", bit(BUTTON_SHARE)),
-    ("share", bit(BUTTON_SHARE)),
-    ("ps", bit(BUTTON_PS)),
-    ("touchpad", bit(BUTTON_TOUCHPAD)),
+/// Every button `rp press` takes, in the order help lists them. `share` is the same button as
+/// `create` and is listed after it.
+const ORDER: [Button; 18] = [
+    Button::Cross,
+    Button::Circle,
+    Button::Square,
+    Button::Triangle,
+    Button::Up,
+    Button::Down,
+    Button::Left,
+    Button::Right,
+    Button::L1,
+    Button::R1,
+    Button::L2,
+    Button::R2,
+    Button::L3,
+    Button::R3,
+    Button::Options,
+    Button::Create,
+    Button::Ps,
+    Button::Touchpad,
 ];
 
 pub fn button(name: &str) -> Option<Button> {
-    BUTTONS.iter().find(|(n, _)| *n == name).map(|&(_, b)| b)
+    Button::from_name(name)
 }
 
 /// The button names, space separated.
 pub fn names() -> String {
-    BUTTONS.map(|(n, _)| n).join(" ")
+    let mut v = vec![];
+    for b in ORDER {
+        v.push(b.name());
+        if b == Button::Create {
+            v.push("share");
+        }
+    }
+    v.join(" ")
 }
 
 pub fn is_button(name: &str) -> bool {
     button(name).is_some()
 }
 
+/// The triggers are analog: the digital bit is never set, the value is.
 pub fn pressed(b: Button) -> ControllerState {
-    ControllerState { buttons: b.bits, l2: b.l2, r2: b.r2, ..ControllerState::default() }
+    match b {
+        Button::L2 => ControllerState { l2: 255, ..ControllerState::default() },
+        Button::R2 => ControllerState { r2: 255, ..ControllerState::default() },
+        _ => ControllerState { buttons: b.bit(), ..ControllerState::default() },
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -190,16 +189,16 @@ mod tests {
     fn names_map_to_their_bits_and_unknown_does_not() {
         assert!(!is_button("x") && !is_button("Cross"));
         assert_eq!(button("create"), button("share"));
-        assert_eq!(pressed(button("cross").unwrap()).buttons, BUTTON_CROSS);
-        assert_eq!(pressed(button("circle").unwrap()).buttons, BUTTON_MOON);
-        assert_eq!(pressed(button("up").unwrap()).buttons, BUTTON_DPAD_UP);
+        assert_eq!(pressed(button("cross").unwrap()).buttons, Button::Cross.bit());
+        assert_eq!(pressed(button("circle").unwrap()).buttons, Button::Circle.bit());
+        assert_eq!(pressed(button("up").unwrap()).buttons, Button::Up.bit());
     }
 
     #[test]
     fn the_agent_guide_lists_every_button() {
         let skill = include_str!("SKILL.md");
         let line = skill.lines().find(|l| l.contains("Buttons are")).unwrap();
-        for (n, _) in BUTTONS {
+        for n in names().split(' ') {
             assert!(line.contains(n), "SKILL.md does not list {n}");
         }
     }

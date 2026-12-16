@@ -4,6 +4,7 @@
 //! `consoles.<pid>.<random>.tmp`), creates `consoles.lock` to serialize writers, never reads
 //! another file there, and never opens a regist file at all.
 
+use rp_proto::target::Console;
 use std::ffi::OsString;
 use std::fs;
 use crate::atomic_file::{self, Existing};
@@ -21,7 +22,7 @@ pub struct Entry {
     pub name: String,
     pub ip: IpAddr,
     pub regist: String,
-    pub ps4: bool,
+    pub console: Console,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -73,14 +74,14 @@ impl Consoles {
             let (name, ip, rest) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or("").trim());
             check_name(name).map_err(|_| bad("bad console name"))?;
             let ip = ip.parse().map_err(|_| bad("bad ip"))?;
-            let (regist, ps4) = match rest.rsplit_once(char::is_whitespace) {
-                Some((path, "ps4")) if !path.trim().is_empty() => (path.trim(), true),
-                _ => (rest, false),
+            let (regist, console) = match rest.rsplit_once(char::is_whitespace) {
+                Some((path, "ps4")) if !path.trim().is_empty() => (path.trim(), Console::Ps4),
+                _ => (rest, Console::Ps5),
             };
             if regist.is_empty() {
                 return Err(bad("missing regist file"));
             }
-            c.entries.push(Entry { name: name.to_string(), ip, regist: regist.to_string(), ps4 });
+            c.entries.push(Entry { name: name.to_string(), ip, regist: regist.to_string(), console });
         }
         if let Some(d) = &c.default
             && c.get(d).is_none()
@@ -96,7 +97,7 @@ impl Consoles {
             s.push_str(&format!("default {d}\n"));
         }
         for e in &self.entries {
-            s.push_str(&format!("{} {} {}{}\n", e.name, e.ip, e.regist, if e.ps4 { " ps4" } else { "" }));
+            s.push_str(&format!("{} {} {}{}\n", e.name, e.ip, e.regist, if e.console == Console::Ps4 { " ps4" } else { "" }));
         }
         s
     }
@@ -238,8 +239,8 @@ mod tests {
 
     fn sample() -> Consoles {
         let mut c = Consoles::default();
-        c.upsert(Entry { name: "den".into(), ip: "10.0.0.7".parse().unwrap(), regist: "/keys/my den.regist".into(), ps4: false });
-        c.upsert(Entry { name: "attic".into(), ip: "10.0.0.8".parse().unwrap(), regist: "/keys/attic.regist".into(), ps4: true });
+        c.upsert(Entry { name: "den".into(), ip: "10.0.0.7".parse().unwrap(), regist: "/keys/my den.regist".into(), console: Console::Ps5 });
+        c.upsert(Entry { name: "attic".into(), ip: "10.0.0.8".parse().unwrap(), regist: "/keys/attic.regist".into(), console: Console::Ps4 });
         c.set_default("attic");
         c
     }
@@ -271,7 +272,7 @@ mod tests {
         let c = Consoles::parse("# hi\n\ndefault a # the main one\na 10.0.0.1 /k/a#1.regist # note\n  b 10.0.0.2 /k/b ps4\n").unwrap();
         assert_eq!(c.default.as_deref(), Some("a"));
         assert_eq!(c.entries[0].regist, "/k/a#1.regist");
-        assert!(c.entries[1].ps4 && c.entries[1].regist == "/k/b");
+        assert!(c.entries[1].console == Console::Ps4 && c.entries[1].regist == "/k/b");
     }
 
     #[test]
@@ -287,7 +288,7 @@ mod tests {
     #[test]
     fn upsert_keeps_order_and_default_switches() {
         let mut c = sample();
-        c.upsert(Entry { name: "den".into(), ip: "10.0.0.9".parse().unwrap(), regist: "/n".into(), ps4: false });
+        c.upsert(Entry { name: "den".into(), ip: "10.0.0.9".parse().unwrap(), regist: "/n".into(), console: Console::Ps5 });
         assert_eq!(c.entries[0].ip.to_string(), "10.0.0.9");
         assert_eq!(c.entries.len(), 2);
         assert!(c.set_default("den") && !c.set_default("nope"));
@@ -371,7 +372,7 @@ mod tests {
                 let dir = &dir;
                 s.spawn(move || {
                     modify::<_, String>(dir, |all| {
-                        all.upsert(Entry { name: n.clone(), ip: "10.0.0.7".parse().unwrap(), regist: format!("/k/{n}"), ps4: false });
+                        all.upsert(Entry { name: n.clone(), ip: "10.0.0.7".parse().unwrap(), regist: format!("/k/{n}"), console: Console::Ps5 });
                         all.set_default(n);
                         Ok(())
                     })

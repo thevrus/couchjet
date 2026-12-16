@@ -32,8 +32,8 @@ pub fn use_console(args: &[&str], reserved: impl Fn(&str) -> bool) -> Result<(),
             }
             Ok(name)
         }
-        [name, ip, regist] => add(all, name, ip, regist, false),
-        [name, ip, regist, _] => add(all, name, ip, regist, true),
+        [name, ip, regist] => add(all, name, ip, regist, Console::Ps5),
+        [name, ip, regist, _] => add(all, name, ip, regist, Console::Ps4),
         _ => unreachable!("checked above"),
     })?;
     eprintln!("default console is now {name}");
@@ -41,7 +41,7 @@ pub fn use_console(args: &[&str], reserved: impl Fn(&str) -> bool) -> Result<(),
 }
 
 /// `name` has passed `consoles::check_new_name`.
-fn add<'a>(all: &mut Consoles, name: &'a str, ip: &str, regist: &str, ps4: bool) -> Result<&'a str, Fail> {
+fn add<'a>(all: &mut Consoles, name: &'a str, ip: &str, regist: &str, console: Console) -> Result<&'a str, Fail> {
     let ip: IpAddr = ip.parse().map_err(|e| Fail::usage(format!("bad ip: {e}")))?;
     // The path is stored, never opened here. A relative path would break from another directory.
     let path = std::path::absolute(regist).map_err(|e| format!("bad regist path: {e}"))?;
@@ -49,7 +49,7 @@ fn add<'a>(all: &mut Consoles, name: &'a str, ip: &str, regist: &str, ps4: bool)
     if !path.is_file() {
         return Err(Fail::usage(format!("no regist file at {regist}")));
     }
-    all.upsert(Entry { name: name.to_string(), ip, regist: regist.to_string(), ps4 });
+    all.upsert(Entry { name: name.to_string(), ip, regist: regist.to_string(), console });
     all.set_default(name);
     // A path the line format cannot carry would corrupt the file, so refuse it here.
     if Consoles::parse(&all.to_text()).as_ref() != Ok(&*all) {
@@ -67,7 +67,7 @@ pub fn list_json(all: &Consoles) -> Value {
                     "name": e.name,
                     "ip": e.ip.to_string(),
                     "regist": e.regist,
-                    "ps4": e.ps4,
+                    "ps4": e.console == Console::Ps4,
                     "default": all.default.as_deref() == Some(&e.name),
                 })
             })
@@ -86,7 +86,7 @@ pub fn list(json: bool) -> Result<(), Fail> {
     }
     for e in &all.entries {
         let mark = if all.default.as_deref() == Some(&e.name) { "*" } else { " " };
-        println!("{mark} {:<16} {:<15} {}{}", e.name, e.ip, plain(&e.regist), if e.ps4 { "  ps4" } else { "" });
+        println!("{mark} {:<16} {:<15} {}{}", e.name, e.ip, plain(&e.regist), if e.console == Console::Ps4 { "  ps4" } else { "" });
     }
     Ok(())
 }
@@ -106,7 +106,7 @@ pub fn wake_for(name: Option<&str>) -> Result<(IpAddr, u64, Console), Fail> {
     let regist = RegistFile::load(Path::new(&e.regist))?;
     let cred = wake_credential(&regist.regist_key)
         .ok_or_else(|| Fail::from("this regist file has no wake credential (its registration key is not hex text), so pass the key: rp wake <ip> <regist-key-hex>".to_string()))?;
-    Ok((e.ip, cred, if e.ps4 { Console::Ps4 } else { Console::Ps5 }))
+    Ok((e.ip, cred, e.console))
 }
 
 #[cfg(test)]
@@ -127,7 +127,7 @@ mod tests {
     fn tried(path: &str) -> Result<(), Fail> {
         // Paths do not need to exist for the round-trip check, so build the list directly.
         let mut all = Consoles::default();
-        all.upsert(Entry { name: "den".into(), ip: "10.0.0.7".parse().unwrap(), regist: path.into(), ps4: false });
+        all.upsert(Entry { name: "den".into(), ip: "10.0.0.7".parse().unwrap(), regist: path.into(), console: Console::Ps5 });
         all.set_default("den");
         if Consoles::parse(&all.to_text()).as_ref() != Ok(&all) { Err(Fail::usage("x")) } else { Ok(()) }
     }
@@ -148,19 +148,19 @@ mod tests {
         let bad = dir.join("a ps4");
         std::fs::write(&bad, "x").unwrap();
         let mut all = Consoles::default();
-        let e = add(&mut all, "den", "10.0.0.7", bad.to_str().unwrap(), false).unwrap_err();
+        let e = add(&mut all, "den", "10.0.0.7", bad.to_str().unwrap(), Console::Ps5).unwrap_err();
         assert_eq!(e.code, 2);
         let good = dir.join("a.regist");
         std::fs::write(&good, "x").unwrap();
-        assert!(add(&mut all, "den", "10.0.0.7", good.to_str().unwrap(), false).is_ok());
+        assert!(add(&mut all, "den", "10.0.0.7", good.to_str().unwrap(), Console::Ps5).is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn consoles_json_shape_has_no_key_fields() {
         let mut all = Consoles::default();
-        all.upsert(Entry { name: "den".into(), ip: "10.0.0.7".parse().unwrap(), regist: "/k/den.regist".into(), ps4: false });
-        all.upsert(Entry { name: "attic".into(), ip: "10.0.0.8".parse().unwrap(), regist: "/k/attic.regist".into(), ps4: true });
+        all.upsert(Entry { name: "den".into(), ip: "10.0.0.7".parse().unwrap(), regist: "/k/den.regist".into(), console: Console::Ps5 });
+        all.upsert(Entry { name: "attic".into(), ip: "10.0.0.8".parse().unwrap(), regist: "/k/attic.regist".into(), console: Console::Ps4 });
         all.set_default("attic");
         let v = list_json(&all);
         assert_eq!(
