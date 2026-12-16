@@ -110,9 +110,7 @@ pub fn result_json(path: &str, size: Option<(u32, u32)>, app: Option<&str>) -> V
 }
 
 pub fn run(ip: IpAddr, regist: &str, o: &Opts, json: bool) -> Result<(), Fail> {
-    if !cfg!(target_os = "macos") {
-        return Err("screenshot needs macOS".to_string().into());
-    }
+    headless::check_stills()?;
     check_out(o.out, o.force)?;
     let mut h = headless::open(ip, regist)?;
     let shot = h.still(Duration::from_millis(o.wait_ms));

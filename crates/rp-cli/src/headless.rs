@@ -38,6 +38,14 @@ fn sink() -> (Box<dyn rp_media::VideoSink + Send>, Option<Arc<dyn LastFrame>>) {
     (Box::new(session::NullSink::default()), None)
 }
 
+const NO_STILLS: &str = "screenshot needs macOS";
+
+/// Stills come from the macOS decoder. Elsewhere a command that wants one is refused before
+/// it starts a session.
+pub fn check_stills() -> Result<(), Fail> {
+    if cfg!(target_os = "macos") { Ok(()) } else { Err(NO_STILLS.to_string().into()) }
+}
+
 const INTERRUPTED: &str = "interrupted";
 /// How often waits look at the interrupt flag.
 const SLICE: Duration = Duration::from_millis(100);
@@ -99,7 +107,7 @@ impl Headless {
 
     /// The newest decoded picture as a JPEG, waiting up to `wait` for the first one.
     pub fn still(&mut self, wait: Duration) -> Result<Vec<u8>, Fail> {
-        let Some(last) = self.last.clone() else { return Err("screenshot needs macOS".to_string().into()) };
+        let Some(last) = self.last.clone() else { return Err(NO_STILLS.to_string().into()) };
         let deadline = Instant::now() + wait;
         loop {
             if let Some(jpeg) = last.jpeg() {

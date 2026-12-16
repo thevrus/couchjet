@@ -47,8 +47,7 @@ See and drive
                                      Refuses an existing file unless --force
   rp press [CONSOLE] <button>... [--hold-ms N] [--gap-ms N] [--screenshot <out.jpg> [--force]]
                                      press up to 100 buttons (hold 100 ms, gap 250 ms):
-                                     cross circle square triangle up down left right
-                                     l1 r1 l2 r2 l3 r3 options create share ps touchpad
+{buttons}
                                      Off unless RP_ALLOW_INPUT=1. Automated input can break
                                      PlayStation Network terms (Terms of Service section 10.7
                                      bans bots or scripts) and get an account or console
@@ -100,6 +99,22 @@ so wait 15 s between screenshot, press, play and stream runs.
 
 exit codes: 0 ok, 1 error, 2 usage error, 3 console not found or not answering";
 
+/// [`USAGE`] with the button names filled in, wrapped under the description column.
+fn usage() -> String {
+    let indent = " ".repeat(37);
+    let mut lines: Vec<String> = vec![];
+    for name in press_cmd::names().split(' ') {
+        match lines.last_mut() {
+            Some(l) if l.len() + 1 + name.len() <= indent.len() + 56 => {
+                l.push(' ');
+                l.push_str(name);
+            }
+            _ => lines.push(format!("{indent}{name}")),
+        }
+    }
+    USAGE.replace("{buttons}", &lines.join("\n"))
+}
+
 /// A wrong command line: the one-line reason, then where to look.
 fn usage_hint(what: &str) -> Fail {
     Fail::usage(format!("{what}\nrun `rp help` for the commands"))
@@ -117,57 +132,76 @@ fn main() -> ExitCode {
     }
 }
 
-const KNOWN: [&str; 14] =
-    ["discover", "status", "consoles", "use", "wake", "rest", "screenshot", "press", "psn", "regist", "hevc-refs", "stream", "play", "--skill"];
+/// Commands that print JSON under `--json`, by their leading words.
+const JSON_COMMANDS: [&[&str]; 5] = [&["discover"], &["status"], &["screenshot"], &["consoles"], &["psn", "consoles"]];
 
-/// Commands that print JSON under `--json`.
 fn takes_json(args: &[&str]) -> bool {
-    matches!(args, ["discover", ..] | ["status", ..] | ["screenshot", ..] | ["consoles"] | ["psn", "consoles"])
+    JSON_COMMANDS.iter().any(|c| args.starts_with(c))
 }
 
 fn run(args: &[&str], json: bool) -> Result<(), Fail> {
     if json && !takes_json(args) {
-        return Err(Fail::usage("--json works with discover, status, screenshot, consoles and psn consoles"));
+        let names: Vec<String> = JSON_COMMANDS.iter().map(|c| c.join(" ")).collect();
+        let (last, rest) = names.split_last().expect("not empty");
+        return Err(Fail::usage(format!("--json works with {} and {last}", rest.join(", "))));
     }
     let s = |r: Result<(), String>| r.map_err(Fail::from);
-    match args {
-        [] | ["help"] | ["-h"] | ["--help"] => {
-            println!("{USAGE}");
+    let Some((&cmd, rest)) = args.split_first() else {
+        println!("{}", usage());
+        return Ok(());
+    };
+    let wrong = || Err(usage_hint(&format!("wrong arguments for rp {cmd}")));
+    match cmd {
+        "help" | "-h" | "--help" | "--version" | "-V" | "--skill" if !rest.is_empty() => wrong(),
+        "help" | "-h" | "--help" => {
+            println!("{}", usage());
             Ok(())
         }
-        ["--version"] | ["-V"] => {
+        "--version" | "-V" => {
             println!("rp {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        ["--skill"] => {
+        "--skill" => {
             print!("{SKILL}");
             Ok(())
         }
-        ["discover"] => status_cmd::discover(None, json),
-        ["discover", ip] => status_cmd::discover(Some(ip.parse().map_err(|e| Fail::usage(format!("bad ip: {e}")))?), json),
-        ["status"] => status_target(None, json),
-        ["status", target] => status_target(Some(target), json),
-        ["consoles"] => named_cmd::list(json),
-        ["use", rest @ ..] => named_cmd::use_console(rest, reserved_word),
-        ["wake", ip, key] if ip.parse::<IpAddr>().is_ok() => s(wake(ip, key, Console::Ps5)),
-        ["wake", ip, key, "ps4"] if ip.parse::<IpAddr>().is_ok() => s(wake(ip, key, Console::Ps4)),
-        ["wake"] => wake_saved(None),
-        ["wake", name] if name.parse::<IpAddr>().is_err() => wake_saved(Some(name)),
-        ["rest", rest @ ..] => {
+        "discover" => match rest {
+            [] => status_cmd::discover(None, json),
+            [ip] => status_cmd::discover(Some(ip.parse().map_err(|e| Fail::usage(format!("bad ip: {e}")))?), json),
+            _ => wrong(),
+        },
+        "status" => match rest {
+            [] => status_target(None, json),
+            [target] => status_target(Some(target), json),
+            _ => wrong(),
+        },
+        "consoles" => match rest {
+            [] => named_cmd::list(json),
+            _ => wrong(),
+        },
+        "use" => named_cmd::use_console(rest, reserved_word),
+        "wake" => match rest {
+            [ip, key] if ip.parse::<IpAddr>().is_ok() => s(wake(ip, key, Console::Ps5)),
+            [ip, key, "ps4"] if ip.parse::<IpAddr>().is_ok() => s(wake(ip, key, Console::Ps4)),
+            [] => wake_saved(None),
+            [name] if name.parse::<IpAddr>().is_err() => wake_saved(Some(name)),
+            _ => wrong(),
+        },
+        "rest" => {
             let r = args::resolve(args::split_spec(rest)?, named_cmd::load_all)?;
             if !r.rest.is_empty() {
                 return Err(usage_hint(&format!("rp rest takes no options, got {}", r.rest.join(" "))));
             }
             s(rest_cmd::run(&r.ip.to_string(), &r.regist))
         }
-        ["screenshot", rest @ ..] => {
+        "screenshot" => {
             args::check_collision(rest, screenshot_cmd::is_out_path, named_cmd::load_all)?;
             let spec = args::split_spec_unless(rest, screenshot_cmd::is_out_path)?;
             let opts = screenshot_cmd::parse(spec.rest())?;
             let r = args::resolve(spec, named_cmd::load_all)?;
             screenshot_cmd::run(r.ip, &r.regist, &opts, json)
         }
-        ["press", rest @ ..] => {
+        "press" => {
             press_cmd::gate()?;
             args::check_collision(rest, press_cmd::is_button, named_cmd::load_all)?;
             let spec = args::split_spec_unless(rest, press_cmd::is_button)?;
@@ -175,24 +209,31 @@ fn run(args: &[&str], json: bool) -> Result<(), Fail> {
             let r = args::resolve(spec, named_cmd::load_all)?;
             press_cmd::run(r.ip, &r.regist, &opts)
         }
-        ["psn"] => s(psn_cmd::account_id()),
-        ["psn", "login"] => s(psn_cmd::login()),
-        ["psn", "consoles"] => s(psn_cmd::consoles(json)),
-        ["psn", "logout"] => s(psn_cmd::logout()),
-        ["psn", "register", rest @ ..] => psn_cmd::register(rest),
-        ["regist", ip, pin, account_id] => s(regist(ip, pin, account_id)),
-        ["hevc-refs", rest @ ..] => s(hevc_refs::run(rest)),
-        ["stream", rest @ ..] => {
+        "psn" => match rest {
+            [] => s(psn_cmd::account_id()),
+            ["login"] => s(psn_cmd::login()),
+            ["consoles"] => s(psn_cmd::consoles(json)),
+            ["logout"] => s(psn_cmd::logout()),
+            ["register", rest @ ..] => psn_cmd::register(rest),
+            _ => wrong(),
+        },
+        "regist" => match rest {
+            [ip, pin, account_id] => s(regist(ip, pin, account_id)),
+            _ => wrong(),
+        },
+        "hevc-refs" => s(hevc_refs::run(rest)),
+        "stream" => {
             let r = args::resolve(args::split_spec(rest)?, named_cmd::load_all)?;
             s(stream_cmd::run(&r.ip.to_string(), &r.regist, r.rest))
         }
-        ["play", "--psn", name, rest @ ..] => s(play_cmd::run_psn(name, rest)),
-        ["play", rest @ ..] => {
-            let r = args::resolve(args::split_spec(rest)?, named_cmd::load_all)?;
-            s(play_cmd::run(&r.ip.to_string(), &r.regist, r.rest))
-        }
-        [cmd, ..] if KNOWN.contains(cmd) => Err(usage_hint(&format!("wrong arguments for rp {cmd}"))),
-        [cmd, ..] => Err(usage_hint(&format!("unknown command {cmd}"))),
+        "play" => match rest {
+            ["--psn", name, rest @ ..] => s(play_cmd::run_psn(name, rest)),
+            _ => {
+                let r = args::resolve(args::split_spec(rest)?, named_cmd::load_all)?;
+                s(play_cmd::run(&r.ip.to_string(), &r.regist, r.rest))
+            }
+        },
+        _ => Err(usage_hint(&format!("unknown command {cmd}"))),
     }
 }
 
@@ -304,8 +345,9 @@ mod tests {
 
     #[test]
     fn usage_fits_a_terminal_and_has_no_semicolons() {
-        assert!(USAGE.lines().all(|l| l.chars().count() <= 100), "a usage line is over 100 columns");
-        assert!(!USAGE.contains(';'));
+        assert!(usage().lines().all(|l| l.chars().count() <= 100), "a usage line is over 100 columns");
+        assert!(!usage().contains(';'));
+        assert!(press_cmd::names().split(' ').all(|n| usage().contains(n)));
     }
 
     #[test]

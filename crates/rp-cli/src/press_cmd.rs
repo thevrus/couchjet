@@ -19,12 +19,10 @@ const MAX_MS: u64 = 10_000;
 const MAX_BUTTONS: usize = 100;
 /// Time for the console to see the controller before the first press.
 const SETTLE: Duration = Duration::from_millis(500);
-/// Time for the game to draw the result of the last press before a still.
 /// Time for the final release to leave before the session stops.
 const RELEASE: Duration = Duration::from_millis(150);
+/// Time for the game to draw the result of the last press before a still.
 const DRAW: Duration = Duration::from_millis(700);
-
-const NAMES: &str = "cross circle square triangle up down left right l1 r1 l2 r2 l3 r3 options create share ps touchpad";
 
 pub fn allowed(env: Option<&str>) -> bool {
     env == Some("1")
@@ -46,30 +44,41 @@ pub struct Button {
     r2: u8,
 }
 
+const fn bit(bits: u32) -> Button {
+    Button { bits, l2: 0, r2: 0 }
+}
+
+/// Every button `rp press` takes, in the order help lists them.
+const BUTTONS: [(&str, Button); 19] = [
+    ("cross", bit(BUTTON_CROSS)),
+    ("circle", bit(BUTTON_MOON)),
+    ("square", bit(BUTTON_BOX)),
+    ("triangle", bit(BUTTON_PYRAMID)),
+    ("up", bit(BUTTON_DPAD_UP)),
+    ("down", bit(BUTTON_DPAD_DOWN)),
+    ("left", bit(BUTTON_DPAD_LEFT)),
+    ("right", bit(BUTTON_DPAD_RIGHT)),
+    ("l1", bit(BUTTON_L1)),
+    ("r1", bit(BUTTON_R1)),
+    // The triggers are analog: the digital bit is never set, the value is.
+    ("l2", Button { bits: 0, l2: 255, r2: 0 }),
+    ("r2", Button { bits: 0, l2: 0, r2: 255 }),
+    ("l3", bit(BUTTON_L3)),
+    ("r3", bit(BUTTON_R3)),
+    ("options", bit(BUTTON_OPTIONS)),
+    ("create", bit(BUTTON_SHARE)),
+    ("share", bit(BUTTON_SHARE)),
+    ("ps", bit(BUTTON_PS)),
+    ("touchpad", bit(BUTTON_TOUCHPAD)),
+];
+
 pub fn button(name: &str) -> Option<Button> {
-    let bits = |bits| Some(Button { bits, l2: 0, r2: 0 });
-    match name {
-        "cross" => bits(BUTTON_CROSS),
-        "circle" => bits(BUTTON_MOON),
-        "square" => bits(BUTTON_BOX),
-        "triangle" => bits(BUTTON_PYRAMID),
-        "up" => bits(BUTTON_DPAD_UP),
-        "down" => bits(BUTTON_DPAD_DOWN),
-        "left" => bits(BUTTON_DPAD_LEFT),
-        "right" => bits(BUTTON_DPAD_RIGHT),
-        "l1" => bits(BUTTON_L1),
-        "r1" => bits(BUTTON_R1),
-        "l3" => bits(BUTTON_L3),
-        "r3" => bits(BUTTON_R3),
-        "options" => bits(BUTTON_OPTIONS),
-        "create" | "share" => bits(BUTTON_SHARE),
-        "ps" => bits(BUTTON_PS),
-        "touchpad" => bits(BUTTON_TOUCHPAD),
-        // The triggers are analog: the digital bit is never set, the value is.
-        "l2" => Some(Button { bits: 0, l2: 255, r2: 0 }),
-        "r2" => Some(Button { bits: 0, l2: 0, r2: 255 }),
-        _ => None,
-    }
+    BUTTONS.iter().find(|(n, _)| *n == name).map(|&(_, b)| b)
+}
+
+/// The button names, space separated.
+pub fn names() -> String {
+    BUTTONS.map(|(n, _)| n).join(" ")
 }
 
 pub fn is_button(name: &str) -> bool {
@@ -112,18 +121,18 @@ pub fn parse<'a>(rest: &[&'a str]) -> Result<Opts<'a>, Fail> {
             }
             f if f.starts_with('-') => return Err(Fail::usage(format!("unknown flag {f}"))),
             _ if o.buttons.len() >= MAX_BUTTONS => return Err(Fail::usage(format!("at most {MAX_BUTTONS} buttons per run"))),
-            name => o.buttons.push(button(name).ok_or_else(|| Fail::usage(format!("unknown button {name}: use {NAMES}")))?),
+            name => o.buttons.push(button(name).ok_or_else(|| Fail::usage(format!("unknown button {name}: use {}", names())))?),
         }
     }
     if o.buttons.is_empty() {
-        return Err(Fail::usage(format!("name at least one button: {NAMES}")));
+        return Err(Fail::usage(format!("name at least one button: {}", names())));
     }
     Ok(o)
 }
 
 pub fn run(ip: IpAddr, regist: &str, o: &Opts) -> Result<(), Fail> {
-    if o.screenshot.is_some() && !cfg!(target_os = "macos") {
-        return Err("screenshot needs macOS".to_string().into());
+    if o.screenshot.is_some() {
+        headless::check_stills()?;
     }
     if let Some(out) = o.screenshot {
         screenshot_cmd::check_out(out, o.force)?;
@@ -177,15 +186,21 @@ mod tests {
     }
 
     #[test]
-    fn every_name_maps_and_unknown_does_not() {
-        for n in NAMES.split(' ') {
-            assert!(is_button(n), "{n}");
-        }
+    fn names_map_to_their_bits_and_unknown_does_not() {
         assert!(!is_button("x") && !is_button("Cross"));
         assert_eq!(button("create"), button("share"));
         assert_eq!(pressed(button("cross").unwrap()).buttons, BUTTON_CROSS);
         assert_eq!(pressed(button("circle").unwrap()).buttons, BUTTON_MOON);
         assert_eq!(pressed(button("up").unwrap()).buttons, BUTTON_DPAD_UP);
+    }
+
+    #[test]
+    fn the_agent_guide_lists_every_button() {
+        let skill = include_str!("SKILL.md");
+        let line = skill.lines().find(|l| l.contains("Buttons are")).unwrap();
+        for (n, _) in BUTTONS {
+            assert!(line.contains(n), "SKILL.md does not list {n}");
+        }
     }
 
     #[test]
