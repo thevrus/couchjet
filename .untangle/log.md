@@ -64,3 +64,5 @@ Each root fix below solves the per-area fixes nested beneath it.
   UNVERIFIED: windows target not installed — windows/decode.rs, present.rs edits reviewed by diff only. Apple never calls pace::fits (VT enforces).
   Carried: rp-core Inner now has haptics: HapticsControl; SinkStats Apple-only fields (needs rp-core/ffi/apps); F3 settings + F8 codec -> W2.
 - Wave 1 merged: 903 passed/0 failed/12 ignored, clippy clean, deslop ok with 10 allowed (from 44). Shared::muted kept (AGENTS.md).
+- W1d merged: press_cmd uses rp_proto Button; consoles Entry stores Console (disk format and --json unchanged).
+  Ruling (p4.F8, deferred to cleanup): rp-cli session/app_window.rs is the real play window (full screen, 16:9, drawable tracking, Cmd+Q -> quit flag, done timer); rp-media apple/window.rs serves only examples/play_clip.rs. Fix = move the CLI window into rp-media as THE window and have play_clip use it; not a done-poll bolt-on.
