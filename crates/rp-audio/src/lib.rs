@@ -38,6 +38,7 @@
 mod aaudio;
 mod drift;
 pub mod haptics;
+mod device;
 mod output;
 mod playout;
 
@@ -45,10 +46,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 
-#[cfg(target_os = "android")]
-pub use aaudio::AAudioSink;
 pub use haptics::HapticsOut;
-pub use output::CpalSink;
 
 /// Size of the audio header in bytes.
 pub const AUDIO_HEADER_SIZE: usize = 14;
@@ -189,6 +187,9 @@ impl AtomicF32 {
 pub(crate) struct AtomicFlag(AtomicU8);
 
 impl AtomicFlag {
+    pub fn clear(&self) {
+        self.0.store(0, Relaxed);
+    }
     /// Only the AAudio sink knows the answer.
     #[cfg(target_os = "android")]
     pub fn set(&self, v: Option<bool>) {
@@ -252,6 +253,9 @@ pub struct AudioStats, live LiveStats {
     device_xruns: u64,
     /// Android only: whether AAudio granted the low-latency (FAST) path. `None` elsewhere.
     device_fast: Option<bool>,
+    /// Times an output failed to open and the next one was tried (on Android: AAudio, then
+    /// cpal). Non-zero means the device never got the low-latency path.
+    device_fallbacks: u64,
 }
 }
 
@@ -286,6 +290,9 @@ impl fmt::Display for AudioStats {
                 if fast { "yes" } else { "no" },
                 self.device_xruns
             )?;
+        }
+        if self.device_fallbacks > 0 {
+            write!(f, " fallbacks={}", self.device_fallbacks)?;
         }
         if self.decode_errors + self.device_errors > 0 {
             write!(f, " err={} dev_err={}", self.decode_errors, self.device_errors)?;
@@ -347,17 +354,19 @@ pub trait AudioSink: Send {
 }
 
 /// The device sink if there is an output device, otherwise a [`NullAudioSink`].
-/// On Android the sink is [`AAudioSink`] (low latency, USAGE_GAME, burst-sized buffer); it
-/// hands over to cpal only if its stream fails to open.
+/// On Android the sink plays through AAudio (low latency, USAGE_GAME, burst-sized buffer),
+/// and through cpal only if the AAudio stream fails to open.
 pub fn open_default() -> Box<dyn AudioSink> {
+    let cpal = output::Cpal::default_output().ok().map(|c| Box::new(c) as Box<dyn device::Output>);
     #[cfg(target_os = "android")]
     {
-        Box::new(AAudioSink::new())
+        let aaudio: Box<dyn device::Output> = Box::new(aaudio::AAudio);
+        Box::new(device::DeviceSink::new(std::iter::once(aaudio).chain(cpal).collect()))
     }
     #[cfg(not(target_os = "android"))]
-    match CpalSink::new() {
-        Ok(s) => Box::new(s),
-        Err(_) => Box::new(NullAudioSink::new()),
+    match cpal {
+        Some(c) => Box::new(device::DeviceSink::new(vec![c])),
+        None => Box::new(NullAudioSink::new()),
     }
 }
 
@@ -577,7 +586,7 @@ mod tests {
     #[test]
     fn sinks_are_send() {
         fn assert_send<T: Send>() {}
-        assert_send::<CpalSink>();
+        assert_send::<device::DeviceSink>();
         assert_send::<NullAudioSink>();
         assert_send::<AudioControl>();
     }

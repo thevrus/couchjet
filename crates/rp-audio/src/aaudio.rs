@@ -67,20 +67,19 @@ pub(crate) mod math {
 }
 
 #[cfg(target_os = "android")]
-pub use sink::AAudioSink;
+pub(crate) use sink::AAudio;
 
 #[cfg(target_os = "android")]
 mod sink {
     use super::math;
-    use crate::CpalSink;
-    use crate::output::{Mixer, push_packet};
-    use crate::playout::{Packet, Playout, RING_SLOTS};
-    use crate::{AudioControl, AudioError, AudioFormat, AudioSink, AudioStats, Shared};
+    use crate::device::Output;
+    use crate::output::Mixer;
+    use crate::playout::Playout;
+    use crate::{AudioError, Shared};
     use ndk::audio::{
         AudioCallbackResult, AudioContentType, AudioDirection, AudioFormat as NdkFormat, AudioPerformanceMode,
         AudioSharingMode, AudioStream, AudioStreamBuilder, AudioStreamState, AudioUsage, Clockid,
     };
-    use rtrb::{Producer, RingBuffer};
     use std::sync::Arc;
     use std::sync::atomic::Ordering::Relaxed;
 
@@ -133,69 +132,12 @@ mod sink {
         }
     }
 
-    /// Plays to Android's default output through AAudio. If the stream can't be opened as asked,
-    /// plays through cpal instead (same counters and control handle).
-    pub struct AAudioSink {
-        shared: Arc<Shared>,
-        tx: Option<Producer<Packet>>,
-        stream: Option<OwnedStream>,
-        fallback: Option<CpalSink>,
-    }
+    /// Android's default output through AAudio: low latency, USAGE_GAME, a burst-sized buffer.
+    pub(crate) struct AAudio;
 
-    const _: () = {
-        const fn assert_send<T: Send>() {}
-        assert_send::<AAudioSink>();
-    };
-
-    impl AAudioSink {
-        pub fn new() -> Self {
-            AAudioSink { shared: Arc::new(Shared::new()), tx: None, stream: None, fallback: None }
-        }
-    }
-
-    impl Default for AAudioSink {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
-
-    impl AudioSink for AAudioSink {
-        fn configure(&mut self, header: &[u8]) -> Result<AudioFormat, AudioError> {
-            let f = AudioFormat::parse(header)?;
-            self.stream = None;
-            self.tx = None;
-            self.fallback = None;
-            self.shared.device_fast.set(None);
-            let (tx, rx) = RingBuffer::new(RING_SLOTS);
-            let playout = Playout::new(rx, &f, self.shared.clone())?;
-            match open(playout, f.rate, &self.shared) {
-                Ok(stream) => {
-                    self.stream = Some(stream);
-                    self.tx = Some(tx);
-                    Ok(f)
-                }
-                Err(_) => {
-                    let mut cpal = CpalSink::with_shared(self.shared.clone())?;
-                    let f = cpal.configure(header)?;
-                    self.fallback = Some(cpal);
-                    Ok(f)
-                }
-            }
-        }
-
-        fn push(&mut self, frame_index: u16, opus: &[u8]) {
-            match self.fallback.as_mut() {
-                Some(c) => c.push(frame_index, opus),
-                None => push_packet(self.tx.as_mut(), &self.shared, frame_index, opus),
-            }
-        }
-
-        fn control(&self) -> AudioControl {
-            AudioControl(self.shared.clone())
-        }
-
-        fn stats(&self) -> AudioStats {
-            self.shared.snapshot()
+    impl Output for AAudio {
+        fn open(&self, playout: Playout, rate: u32, shared: &Arc<Shared>) -> Result<Box<dyn Send>, AudioError> {
+            Ok(Box::new(open(playout, rate, shared)?))
         }
     }
 

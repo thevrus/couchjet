@@ -2,14 +2,13 @@
 //! Feeds 2 s of a 440 Hz Opus tone at real-time pace into the default output device (muted
 //! unless `--audible`) and prints the sink's stats once a second.
 
-use rp_audio::{AudioSink, CpalSink};
 use std::time::{Duration, Instant};
 
 const PS5_HEADER: [u8; 14] = [2, 16, 0, 0, 0xbb, 0x80, 0, 0, 0x01, 0xe0, 0, 0, 0, 0];
 
 fn main() {
     let audible = std::env::args().any(|a| a == "--audible");
-    let mut sink = CpalSink::new().expect("no output device");
+    let mut sink = rp_audio::open_default();
     let fmt = sink.configure(&PS5_HEADER).expect("configure");
     println!("format {fmt:?}");
     sink.control().set_volume(if audible { 0.3 } else { 0.0 });
