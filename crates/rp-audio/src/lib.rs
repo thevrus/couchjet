@@ -37,7 +37,7 @@
 
 mod aaudio;
 mod drift;
-pub mod haptics;
+mod haptics;
 mod device;
 mod output;
 mod playout;
@@ -46,12 +46,12 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 
-pub use haptics::{HapticsControl, HapticsOut};
+pub use haptics::{HapticsControl, HapticsOut, is_dualsense};
 
 /// Size of the audio header in bytes.
 pub const AUDIO_HEADER_SIZE: usize = 14;
 /// Largest Opus packet for one frame (RFC 6716 §3.4: 1275 bytes) plus slack.
-pub const MAX_PACKET: usize = 1276;
+pub(crate) const MAX_PACKET: usize = 1276;
 /// Opus decodes at these rates only.
 const OPUS_RATES: [u32; 5] = [8_000, 12_000, 16_000, 24_000, 48_000];
 /// Longest Opus frame: 120 ms at 48 kHz.

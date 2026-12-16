@@ -10,6 +10,7 @@ use crate::ColorSpace;
 /// its layer `kCGColorSpaceITUR_709`, which converts to linear sRGB as exactly v^2.4 on macOS 27.2
 /// (measured 2026-11-27). Anything that linearises SDR frames itself (the saved still) must use
 /// this value, or it will not match the live picture.
+#[cfg(target_vendor = "apple")]
 pub const SDR_DISPLAY_GAMMA: f32 = 2.4;
 
 /// Shader constants: `rgb = y * (t.y - offset.y) + cb * (t.cb - offset.cb) + cr * (t.cr - offset.cr)`

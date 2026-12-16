@@ -23,15 +23,22 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub mod annexb;
-pub mod color;
+#[cfg(any(target_vendor = "apple", target_os = "windows", test))]
+mod color;
 mod counters;
-pub mod dedup;
-pub mod latency;
-pub mod motion;
-pub mod pace;
+// Frame generation and its measures: Apple and Android.
+#[cfg(any(target_vendor = "apple", target_os = "android", test))]
+mod dedup;
+#[cfg(any(target_vendor = "apple", test))]
+mod latency;
+#[cfg(any(target_os = "android", test))]
+mod motion;
+#[cfg(any(target_vendor = "apple", target_os = "android", test))]
+mod pace;
 pub mod skip;
-pub mod sps;
-pub mod upscale;
+mod sps;
+#[cfg(any(target_os = "android", test))]
+mod upscale;
 
 #[cfg(target_vendor = "apple")]
 pub mod apple;
