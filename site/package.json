@@ -17,5 +17,8 @@
     "posthog-js": "1.454.2",
     "tailwindcss": "4.3.5",
     "typescript": "6"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0"
   }
 }

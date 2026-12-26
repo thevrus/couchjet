@@ -63,6 +63,34 @@ const then = [
         <a class="get relative overflow-hidden" id="get" href="/install/mac" data-track="download_click" data-track-platform="Mac">Download for Mac</a>
         <span class="text-ui text-white/85" id="get-note">macOS 26 or later</span>
       </div>
+      <!-- Inline on purpose: swapping the hero label after paint wraps the
+           row on mobile and shifts everything below (CLS 0.098). Keep in
+           sync with the bundled script at the end of this file. -->
+      <script is:inline>
+        (() => {
+          const ua = navigator.userAgent;
+          const os = /Android/.test(ua)
+            ? /TV|AFT|BRAVIA|GoogleTV/i.test(ua) ? "tv" : "android"
+            : /iPad|iPhone/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "ios"
+            : /Macintosh/.test(ua) ? "mac" : null;
+          const heroFor = {
+            android: ["Download for Android", "/install/android", "Android 11 or later", "Android phone"],
+            ios: ["Get the iPad preview", "#ipad", "Through AltStore or SideStore", null],
+            tv: ["Install on this TV", "#android-tv", "Through the Downloader app", null],
+          };
+          const get = document.querySelector("a.get");
+          const pick = os ? heroFor[os] : undefined;
+          if (get && pick) {
+            const [label, href, note, track] = pick;
+            get.textContent = label;
+            get.href = href;
+            if (track) get.dataset.trackPlatform = track;
+            else delete get.dataset.track;
+            const n = document.getElementById("get-note");
+            if (n) n.textContent = note;
+          }
+        })();
+      </script>
     </div>
   </section>
 
@@ -159,28 +187,15 @@ const then = [
   start();
   addEventListener("hashchange", start);
 
-  // Which device is this? The hero button follows it, and its row says so.
+  // The hero button label already swapped inline above (before paint, for
+  // CLS); this script only tags the visitor's row. Keep `os` in sync with
+  // the inline script in the hero.
   const ua = navigator.userAgent;
   const os = /Android/.test(ua)
     ? /TV|AFT|BRAVIA|GoogleTV/i.test(ua) ? "tv" : "android"
     : /iPad|iPhone/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "ios"
     : /Macintosh/.test(ua) ? "mac" : null;
-  const heroFor: Record<string, [string, string, string, string | null]> = {
-    android: ["Download for Android", "/install/android", "Android 11 or later", "Android phone"],
-    ios: ["Get the iPad preview", "#ipad", "Through AltStore or SideStore", null],
-    tv: ["Install on this TV", "#android-tv", "Through the Downloader app", null],
-  };
   const get = document.querySelector<HTMLAnchorElement>("a.get");
-  const pick = os ? heroFor[os] : undefined;
-  if (get && pick) {
-    const [label, href, note, track] = pick;
-    get.textContent = label;
-    get.href = href;
-    if (track) get.dataset.trackPlatform = track;
-    else delete get.dataset.track;
-    const n = document.getElementById("get-note");
-    if (n) n.textContent = note;
-  }
   if (os) document.querySelector(`.row[data-os="${os}"] .here`)?.classList.remove("hidden");
 
   // The hero button gives a little under the finger, and so do the row buttons.

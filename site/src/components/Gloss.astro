@@ -11,8 +11,22 @@ const { lit = 1, class: className = "" } = Astro.props;
 
 <script>
   import { startGloss } from "../lib/gloss";
+  // The shader is decorative and the poster behind it is the designed
+  // fallback (same as when WebGL2 is missing), so compiling it can wait
+  // for an idle moment instead of blocking first paint / TBT.
+  const startIdle = (cb: () => void) => {
+    const ric = (
+      window as unknown as {
+        requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void;
+      }
+    ).requestIdleCallback;
+    if (ric) ric(cb, { timeout: 2000 });
+    else setTimeout(cb, 300);
+  };
   document.querySelectorAll<HTMLCanvasElement>("canvas[data-gloss]").forEach((canvas) => {
     if (canvas.closest("[data-connect]")) return;
-    if (canvas.parentElement) startGloss(canvas, canvas.parentElement);
+    if (!canvas.parentElement) return;
+    const host = canvas.parentElement;
+    startIdle(() => startGloss(canvas, host));
   });
 </script>
