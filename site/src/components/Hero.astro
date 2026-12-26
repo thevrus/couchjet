@@ -25,26 +25,26 @@ import RefractFilter from "./RefractFilter.astro";
       <Gloss />
     </div>
 
-    <nav class="wrap absolute top-5 left-1/2 flex -translate-x-1/2 items-center justify-center py-2.5 sm:justify-between">
+    <nav class="wrap absolute top-group left-1/2 flex -translate-x-1/2 items-center justify-center sm:justify-between">
       <a href="#top" class="font-logo text-logo tracking-logo text-white uppercase">Couchjet</a>
       <div class="hidden sm:block"><DownloadMenu /></div>
     </nav>
 
     <div class="wrap flex flex-col items-center text-center">
-      <a href="/guides/help-test-couchjet-beta" class="beta-pill mb-5">
+      <a href="/guides/help-test-couchjet-beta" class="beta-pill mb-group">
         <span>Couchjet is in beta. Help us test it</span>
         <ArrowUpRight size={15} stroke-width={2.25} aria-hidden="true" />
       </a>
       <h1 class="max-w-[14ch] font-display text-balance text-display font-semibold tracking-display text-white">
         Remote Play, done properly.
       </h1>
-      <p class="mx-auto mt-5 max-w-[34rem] text-lead text-pretty text-white/90">
+      <p class="mx-auto mt-group max-w-[34rem] text-lead text-pretty text-white/90">
         Your PS5 on a Mac, iPad, Android phone or Android&nbsp;TV. Free, open source and built in Rust for speed. GTA&nbsp;6 at 60&nbsp;fps, not&nbsp;30.
       </p>
-      <DownloadMenu class="mt-7" align="center" />
+      <DownloadMenu class="mt-block" align="center" />
     </div>
 
-    <a href="#play" class="scroll-hint absolute bottom-5 left-1/2 -translate-x-1/2 text-ui text-white/85 hover:text-white">
+    <a href="#play" class="scroll-hint absolute bottom-group left-1/2 -translate-x-1/2 text-ui text-white/85 hover:text-white">
       <svg viewBox="0 0 24 32" width="22" height="30" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
         <rect x="3" y="2" width="18" height="28" rx="9" />
         <path class="wheel" d="M12 8.5v4" />
@@ -57,18 +57,18 @@ import RefractFilter from "./RefractFilter.astro";
 <style>
   /* Quiet on purpose: small, mostly transparent, text a step down from the headline. */
   .beta-pill {
-    display: inline-flex; align-items: center; gap: 0.45rem;
-    padding: 0.38rem 0.85rem 0.38rem 1rem; border-radius: 999px;
+    display: inline-flex; align-items: center; gap: var(--spacing-bond);
+    padding: var(--spacing-item) var(--spacing-related) var(--spacing-item) var(--spacing-inset); border-radius: 999px;
     position: relative;
     background: rgb(6 13 31 / 0.34); color: rgb(255 255 255 / 0.82); font-size: 0.875rem; font-weight: 500; line-height: 1.2;
     -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
     box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1);
   }
   /* The pill stays small to the eye; its tap area is a full 44px tall. */
-  .beta-pill::after { content: ""; position: absolute; inset: -0.5rem 0; }
+  .beta-pill::after { content: ""; position: absolute; inset: calc(-1 * var(--spacing-item)) 0; }
   .beta-pill:focus-visible, .scroll-hint:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
   .beta-pill svg { flex: none; }
-  .scroll-hint { display: flex; align-items: center; gap: 0.75rem; padding-block: 0.4375rem; white-space: nowrap; }
+  .scroll-hint { display: flex; align-items: center; gap: var(--spacing-related); min-height: 2.75rem; white-space: nowrap; }
   @media (max-height: 40rem) { .scroll-hint { display: none; } }
 </style>
 

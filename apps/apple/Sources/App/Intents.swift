@@ -83,6 +83,104 @@ private enum PlayError: Error, CustomLocalizedStringResourceConvertible {
     }
 }
 
+/// Stops the open game, as Stop Playing does in the Game menu, or with `turnOff` puts the
+/// console into rest mode too.
+struct StopPlayingIntent: AppIntent {
+    static let title: LocalizedStringResource = "Stop Playing"
+    static let description = IntentDescription("Stops the game playing in Couchjet, and can turn the PlayStation off.")
+
+    @Parameter(title: "Turn Off PlayStation", default: false)
+    var turnOff: Bool
+
+    @Dependency private var library: Library
+
+    init() {}
+    init(turnOff: Bool) { self.turnOff = turnOff }
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Stop playing") { \.$turnOff }
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try library.perform(turnOff ? .turnOff : .stop).check()
+        return .result()
+    }
+}
+
+/// Mutes or unmutes the microphone in the open game. Sets it, never toggles: "mute" while muted
+/// stays muted.
+struct SetMicrophoneIntent: AppIntent {
+    static let title: LocalizedStringResource = "Mute Microphone"
+    static let description = IntentDescription("Mutes or unmutes your microphone in the game playing in Couchjet.")
+
+    @Parameter(title: "Muted", default: true)
+    var muted: Bool
+
+    @Dependency private var library: Library
+
+    init() {}
+    init(muted: Bool) { self.muted = muted }
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Microphone muted: \(\.$muted)")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try library.setMicMuted(muted).check()
+        return .result()
+    }
+}
+
+/// Mutes or unmutes the open game's sound on this device. Sets it, never toggles.
+struct SetGameSoundIntent: AppIntent {
+    static let title: LocalizedStringResource = "Mute Game Sound"
+    static let description = IntentDescription("Mutes or unmutes the sound of the game playing in Couchjet.")
+
+    @Parameter(title: "Muted", default: true)
+    var muted: Bool
+
+    @Dependency private var library: Library
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Game sound muted: \(\.$muted)")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try library.setSoundMuted(muted).check()
+        return .result()
+    }
+}
+
+#if os(macOS)
+/// Puts the open game into Picture in Picture, or back into its window.
+struct TogglePictureInPictureIntent: AppIntent {
+    static let title: LocalizedStringResource = "Picture in Picture"
+    static let description = IntentDescription("Moves the game playing in Couchjet into Picture in Picture, or back.")
+
+    @Dependency private var library: Library
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try library.perform(.pictureInPicture).check()
+        return .result()
+    }
+}
+#endif
+
+private struct StreamActionError: Error, CustomLocalizedStringResourceConvertible {
+    let message: String
+    var localizedStringResource: LocalizedStringResource { "\(message)" }
+}
+
+private extension StreamOutcome {
+    func check() throws {
+        if self != .done { throw StreamActionError(message: message) }
+    }
+}
+
 struct CouchjetShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -96,6 +194,30 @@ struct CouchjetShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Play PlayStation",
             systemImageName: "playstation.logo"
+        )
+        AppShortcut(
+            intent: StopPlayingIntent(),
+            phrases: ["Stop playing with \(.applicationName)"],
+            shortTitle: "Stop Playing",
+            systemImageName: "stop.fill"
+        )
+        AppShortcut(
+            intent: StopPlayingIntent(turnOff: true),
+            phrases: ["Stop playing and turn off my PlayStation with \(.applicationName)"],
+            shortTitle: "Stop and Turn Off",
+            systemImageName: "power"
+        )
+        AppShortcut(
+            intent: SetMicrophoneIntent(muted: true),
+            phrases: ["Mute my microphone with \(.applicationName)"],
+            shortTitle: "Mute Microphone",
+            systemImageName: "mic.slash"
+        )
+        AppShortcut(
+            intent: SetMicrophoneIntent(muted: false),
+            phrases: ["Unmute my microphone with \(.applicationName)"],
+            shortTitle: "Unmute Microphone",
+            systemImageName: "mic"
         )
     }
 }

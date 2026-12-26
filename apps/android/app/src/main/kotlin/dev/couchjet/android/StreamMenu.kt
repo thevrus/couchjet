@@ -166,11 +166,12 @@ fun QuickMenu(m: QuickMenuModel, byKeys: Boolean, actions: QuickMenuActions) {
             // A phone on its side is short and wide: the two cards go side by side there, where the
             // Mac would shed them.
             val sideBySide = maxHeight < 560.dp && maxWidth >= 600.dp
-            Column(Modifier.fillMaxSize().padding(if (maxHeight < 480.dp) 16.dp else Layout.gutter)) {
+            Column(Modifier.fillMaxSize().padding(if (maxHeight < 480.dp) Space.Inset else Layout.gutter)) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopStart) {
                     ReadoutPanel(m.consoleName, m.status, m.failed, m.stats, m.picture, m.controller, m.playingSince, sideBySide)
                 }
-                Box(Modifier.padding(top = 16.dp).fillMaxWidth()) {
+                // The panel's own padding is [Space.Inset], so the gap to the row is no larger.
+                Box(Modifier.padding(top = Space.Inset).fillMaxWidth()) {
                     // Words where they fit, symbols alone on a narrow screen.
                     FirstThatFits(
                         vertical = false,
@@ -256,8 +257,8 @@ private fun Controls(
         StreamPill(
             "Resume", actions::resume, Modifier.focusAs(null), lit = true, iconOnly = iconOnly, canFocus = canFocus,
         ) { PlayGlyph(it, 14.dp) }
-        Spacer(Modifier.width(24.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Spacer(Modifier.width(Space.Group))
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.Item)) {
             StreamPill(
                 if (m.soundMuted) "Sound Off" else "Sound On", actions::toggleSound,
                 label = if (m.soundMuted) "Sound Off. Game sound is muted" else "Sound On. Game sound is playing",
@@ -279,7 +280,7 @@ private fun Controls(
                 ) { Box(Modifier.size(20.dp)) { PadGlyph(it, filled = true) } }
             }
         }
-        Spacer(Modifier.width(24.dp))
+        Spacer(Modifier.width(Space.Group))
         StreamPill(
             "Stop", { toggle(Sub.Stop) }, Modifier.focusAs(Sub.Stop).anchoredAs(Sub.Stop),
             iconOnly = iconOnly, canFocus = canFocus,
@@ -287,7 +288,11 @@ private fun Controls(
     }
 }
 
-private val MenuPad = 6.dp
+private val MenuPad = Space.Item
+/** A menu row's sides; with [MenuPad], the tick sits [Space.Inset] in from the menu's edge. */
+private val MenuRowPad = Space.Item
+/** The tick's or icon's slot: a size, not a gap. */
+private val MenuSlot = 20.dp
 private val MenuShape = RoundedCornerShape(Corner.menu)
 /** Concentric with the menu, inside its padding. */
 private val ItemShape = RoundedCornerShape(Corner.menu - MenuPad)
@@ -299,7 +304,7 @@ private fun MenuPanel(at: Rect, alignEnd: Boolean, content: @Composable ColumnSc
         Modifier
             .layout { measurable, c ->
                 val p: Placeable = measurable.measure(c.copy(minWidth = 0, minHeight = 0))
-                val margin = 8.dp.roundToPx()
+                val margin = Space.Item.roundToPx()
                 val x = (if (alignEnd) at.right.roundToInt() - p.width else at.left.roundToInt())
                     .coerceIn(margin, (c.maxWidth - p.width - margin).coerceAtLeast(margin))
                 val y = (at.top.roundToInt() - p.height - margin).coerceAtLeast(margin)
@@ -319,13 +324,15 @@ private fun MenuPanel(at: Rect, alignEnd: Boolean, content: @Composable ColumnSc
 private fun MenuHeader(title: String) {
     Text(
         title, style = Type.body.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = Color.White.copy(alpha = 0.5f),
-        modifier = Modifier.padding(start = 38.dp, end = 10.dp, top = 4.dp, bottom = 2.dp),
+        // Lined up with the items' words, past the tick's slot. The row under it is tall enough to
+        // give the header its air below.
+        modifier = Modifier.padding(start = MenuRowPad + MenuSlot + Space.Bond, end = MenuRowPad, top = Space.Bond),
     )
 }
 
 @Composable
 private fun MenuDivider() {
-    Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).height(1.dp).background(Color.White.copy(alpha = 0.12f)))
+    Box(Modifier.fillMaxWidth().padding(horizontal = MenuRowPad, vertical = Space.Bond).height(1.dp).background(Color.White.copy(alpha = 0.12f)))
 }
 
 /**
@@ -352,22 +359,22 @@ private fun MenuItem(
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 40.dp)
+            .heightIn(min = 40.dp) // a row's height, not spacing
             .background(if (lit) Tone.blue else Color.Transparent, ItemShape)
             .focusRequester(focus)
             .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { if (check == true) contentDescription = "$title, selected" }
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = MenuRowPad),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (check != null || icon != null) {
-            Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(MenuSlot), contentAlignment = Alignment.Center) {
                 when {
                     icon != null -> icon(ink)
                     check == true -> CheckGlyph(ink)
                 }
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(Space.Bond))
         }
         Text(title, style = Type.body, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -424,7 +431,7 @@ fun StreamNoticeHost(notice: StreamNotice?, atTop: Boolean, onGone: (StreamNotic
         onGone(n)
     }
     Box(
-        Modifier.fillMaxSize().windowInsetsPadding(Layout.safe).padding(horizontal = 16.dp),
+        Modifier.fillMaxSize().windowInsetsPadding(Layout.safe).padding(horizontal = Space.Inset),
         contentAlignment = if (atTop) Alignment.TopCenter else Alignment.BottomCenter,
     ) {
         AnimatedVisibility(
@@ -435,12 +442,12 @@ fun StreamNoticeHost(notice: StreamNotice?, atTop: Boolean, onGone: (StreamNotic
             val n = shown ?: return@AnimatedVisibility
             Row(
                 Modifier
-                    .padding(top = if (atTop) 14.dp else 0.dp, bottom = if (atTop) 0.dp else 28.dp)
-                    .height(40.dp)
+                    .padding(top = if (atTop) Space.Related else Space.None, bottom = if (atTop) Space.None else Space.Group)
+                    .height(40.dp) // the capsule's height, not spacing
                     .panelGlass(CircleShape)
                     .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = Space.Inset),
+                horizontalArrangement = Arrangement.spacedBy(Space.Bond),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
@@ -481,11 +488,11 @@ fun SwitchingPicture(to: String) {
             Spinner(size = 28.dp, color = Color.White)
             Text(
                 "Switching to $to…", style = Type.status.copy(fontWeight = FontWeight.SemiBold), color = Color.White,
-                textAlign = TextAlign.Center, modifier = Modifier.padding(top = 16.dp),
+                textAlign = TextAlign.Center, modifier = Modifier.padding(top = Space.Related),
             )
             Text(
                 "Back in a few seconds. Your game keeps running.", style = Type.body, color = LabelInk,
-                textAlign = TextAlign.Center, modifier = Modifier.padding(top = 10.dp),
+                textAlign = TextAlign.Center, modifier = Modifier.padding(top = Space.Item),
             )
         }
     }

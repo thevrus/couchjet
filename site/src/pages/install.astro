@@ -52,31 +52,31 @@ const then = [
   <PosterPreload slot="head" />
   <section class="relative isolate overflow-hidden bg-[#030509]">
     <Backdrop />
-    <nav class="wrap flex items-center justify-center pt-7 pb-2.5 sm:justify-between">
+    <nav class="wrap flex items-center justify-center pt-group pb-item sm:justify-between">
       <a href="/" class="inline-flex min-h-11 items-center font-logo text-logo tracking-logo text-white uppercase">Couchjet</a>
       <a href="/guides" class="hidden min-h-11 items-center text-ui text-white/85 hover:text-white sm:inline-flex">Guides</a>
     </nav>
-    <div class="wrap pt-[clamp(4rem,12vh,6.5rem)] pb-[clamp(4rem,11vh,6rem)]">
+    <div class="wrap py-section">
       <h1 class="font-display text-display font-semibold tracking-display text-balance text-white">Download Couchjet.</h1>
-      <p class="mt-6 max-w-[34rem] text-lead text-pretty text-white/90">Free and open source, forever. No account with us, nothing to sell.</p>
-      <div class="mt-10 flex flex-wrap items-center gap-x-6 gap-y-3">
+      <p class="mt-group max-w-[34rem] text-lead text-pretty text-white/90">Free and open source, forever. No account with us, nothing to sell.</p>
+      <div class="mt-block flex flex-wrap items-center gap-x-group gap-y-related">
         <a class="get relative overflow-hidden" id="get" href="/install/mac" data-track="download_click" data-track-platform="Mac">Download for Mac</a>
         <span class="text-ui text-white/85" id="get-note">macOS 26 or later</span>
       </div>
     </div>
   </section>
 
-  <main class="wrap pt-[clamp(3.5rem,9vh,5rem)] pb-[clamp(4rem,12vh,7rem)]">
+  <main class="wrap py-section">
     {
       groups.map((g) => (
         <section class="group" aria-labelledby={`g-${g.id}`}>
           <h2 id={`g-${g.id}`} class="font-display text-h3 font-semibold tracking-title text-ink">{g.title}</h2>
-          <ul class="mt-3">
+          <ul class="mt-related">
             {g.rows.map((r) => (
               <li class="row" id={r.id} data-os={r.key}>
                 <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d={r.mark} /></svg>
                 <div>
-                  <p class="flex flex-wrap items-baseline gap-x-2.5 font-display text-title font-semibold tracking-title text-ink">
+                  <p class="flex flex-wrap items-baseline gap-x-item font-display text-title font-semibold tracking-title text-ink">
                     {r.name} <span class="here hidden font-sans text-caption font-normal tracking-normal text-blue">{r.here}</span>
                   </p>
                   <p class="text-ui text-pretty text-ink/88">{r.req}</p>
@@ -108,12 +108,12 @@ const then = [
                     </div>
                     <div class="more" id="ipad-more" hidden>
                       <p class="max-w-[40rem] text-ui text-pretty text-ink/88">AltStore and SideStore install apps with your own Apple Account. The first setup needs a computer, and the app needs a refresh every 7 days.</p>
-                      <ol class="steps mt-4">
+                      <ol class="steps mt-related">
                         <li>Set up <a href="https://altstore.io">AltStore</a> or <a href="https://sidestore.io">SideStore</a>.</li>
                         <li>In its Sources tab, add this source.</li>
                         <li>Install Couchjet from that source.</li>
                       </ol>
-                      <CopyCode class="mt-4" code={files.altstore} label="Copy the AltStore source address" />
+                      <CopyCode class="mt-related" code={files.altstore} label="Copy the AltStore source address" />
                     </div>
                   </>
                 )}
@@ -133,13 +133,13 @@ const then = [
       ))
     }
 
-    <section class="mt-[clamp(4.5rem,12vh,6.5rem)]" aria-labelledby="then">
+    <section class="mt-section" aria-labelledby="then">
       <h2 id="then" class="font-display text-h3 font-semibold tracking-title text-ink">Once it’s installed</h2>
-      <ul class="mt-6 grid gap-x-10 gap-y-7 sm:grid-cols-3">
+      <ul class="mt-block grid gap-x-block gap-y-group sm:grid-cols-3">
         {then.map(([t, d]) => (
           <li>
             <p class="font-display text-title font-semibold tracking-title text-ink">{t}</p>
-            <p class="mt-1.5 text-ui text-pretty text-ink/88">{d}</p>
+            <p class="mt-bond text-ui text-pretty text-ink/88">{d}</p>
           </li>
         ))}
       </ul>
@@ -224,7 +224,7 @@ const then = [
     min-height: 3rem;
     align-items: center;
     border-radius: 999px;
-    padding: 0 1.5rem;
+    padding: 0 var(--spacing-group);
     color: var(--color-ink);
     font-size: var(--text-ui);
     font-weight: 600;
@@ -247,15 +247,15 @@ const then = [
   .get:focus-visible { outline: 2px solid #fff; outline-offset: 3px; border-radius: 999px; }
 
   /* One row per platform: brand mark, name and what it needs, then what to press. A rounded hairline above each. */
-  .group + .group { margin-top: 3.5rem; }
+  .group + .group { margin-top: var(--spacing-region); }
   .row {
     position: relative;
     display: grid;
     grid-template-columns: 2.75rem minmax(0, 1fr) auto;
     align-items: center;
-    gap: 1.25rem;
-    padding: 1.5rem 0;
-    scroll-margin-top: 2rem;
+    gap: var(--spacing-inset);
+    padding: var(--spacing-group) 0;
+    scroll-margin-top: var(--spacing-block);
   }
   .row::before {
     content: "";
@@ -265,17 +265,18 @@ const then = [
     border-radius: 1px;
     background: color-mix(in srgb, var(--color-ink) 10%, transparent);
   }
-  .row + .row::before { left: 4rem; }
+  /* The hairline starts at the text column: mark width plus the gap. */
+  .row + .row::before { left: calc(2.75rem + var(--spacing-inset)); }
   .mark { width: 2.25rem; height: 2.25rem; fill: var(--color-ink); }
-  .acts { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0.5rem; }
+  .acts { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--spacing-item); }
   .more { grid-column: 2 / -1; }
 
   .btn {
     display: inline-flex;
     min-height: 2.75rem;
     align-items: center;
-    gap: 0.5rem;
-    padding: 0 1.125rem;
+    gap: var(--spacing-bond);
+    padding: 0 var(--spacing-inset);
     border-radius: 999px;
     font-size: var(--text-ui);
     font-weight: 600;
@@ -290,29 +291,30 @@ const then = [
   .btn.soft { color: var(--color-ink); }
   .btn.soft:hover { background: color-mix(in srgb, var(--color-ink) 6%, transparent); }
 
-  .qr { display: flex; align-items: center; gap: 0.875rem; margin-right: 0.75rem; }
+  .qr { display: flex; align-items: center; gap: var(--spacing-related); margin-right: var(--spacing-related); }
   .qr-code { width: 4.5rem; height: 4.5rem; }
   .qr-code :global(svg) { display: block; width: 100%; height: 100%; }
 
-  .addr { padding: 0.625rem 0.875rem; border-radius: 0.75rem; background: color-mix(in srgb, var(--color-ink) 4.5%, transparent); line-height: 1.2; }
+  .addr { padding: var(--spacing-item) var(--spacing-related); border-radius: 0.75rem; background: color-mix(in srgb, var(--color-ink) 4.5%, transparent); line-height: 1.2; }
   .copy-addr:hover { background: color-mix(in srgb, var(--color-ink) 6%, transparent); }
 
   .steps {
     list-style: decimal;
-    padding-left: 1.4rem;
+    padding-left: var(--spacing-group);
     font-size: var(--text-ui);
     color: color-mix(in srgb, var(--color-ink) 88%, white);
   }
-  .steps li + li { margin-top: 0.35rem; }
+  .steps li + li { margin-top: var(--spacing-item); }
   .steps a { color: var(--color-blue); }
   .steps a:hover { text-decoration: underline; text-underline-offset: 0.18em; }
 
   @media (max-width: 760px) {
-    .row { grid-template-columns: 2.25rem minmax(0, 1fr); gap: 0.75rem 1rem; padding: 1.25rem 0; }
-    .row + .row::before { left: 3.25rem; }
+    .row { grid-template-columns: 2.25rem minmax(0, 1fr); gap: var(--spacing-related) var(--spacing-inset); padding: var(--spacing-inset) 0; }
+    .row + .row::before { left: calc(2.25rem + var(--spacing-inset)); }
     .mark { width: 1.875rem; height: 1.875rem; }
     .acts { grid-column: 2 / -1; flex-direction: row-reverse; justify-content: flex-end; }
-    .acts > .btn.soft:only-child { margin-left: -1.125rem; }
+    /* optical: pulls the borderless button back by its own padding so its label lines up with the text column */
+    .acts > .btn.soft:only-child { margin-left: calc(-1 * var(--spacing-inset)); }
     .acts:has(.addr) { flex-direction: row; justify-content: flex-start; }
     .more { grid-column: 1 / -1; }
     .qr { display: none; }

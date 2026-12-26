@@ -13,7 +13,7 @@ const { code, label, class: cls = "" } = Astro.props;
 <!-- A command block with a copy button. The icon turns into a check for two seconds, and a screen reader hears "Copied". -->
 <div class:list={["copy-code relative rounded-2xl", cls]}>
   <pre><code>{code}</code></pre>
-  <button type="button" class="copy absolute top-1 right-1 inline-flex size-11 items-center justify-center rounded-xl text-ink/88 hover:text-ink" data-copy={code} aria-label={label}>
+  <button type="button" class="copy absolute top-bond right-bond inline-flex size-11 items-center justify-center rounded-xl text-ink/88 hover:text-ink" data-copy={code} aria-label={label}>
     <Copy class="copy-idle" size={18} stroke-width={2} aria-hidden="true" />
     <Check class="copy-done hidden" size={18} stroke-width={2.25} aria-hidden="true" />
   </button>
@@ -24,7 +24,8 @@ const { code, label, class: cls = "" } = Astro.props;
   .copy-code { background: color-mix(in srgb, var(--color-ink) 4.5%, transparent); }
   pre {
     overflow-x: auto;
-    padding: 1.1rem 3.5rem 1.1rem 1.25rem;
+    /* The right side clears the 44px copy button and its bond offset (56 on the numeric scale). */
+    padding: var(--spacing-inset) calc(var(--spacing) * 14) var(--spacing-inset) var(--spacing-inset);
     font-size: var(--text-caption);
     line-height: 1.7;
     color: var(--color-ink);

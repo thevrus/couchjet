@@ -59,6 +59,10 @@ Rules for the Couchjet website in `site/` (landing page, guides). Each one comes
   Why (*inferred*): chrome around the hero distracts from it.
   <!-- 2026-11-30: "remove padding from hero and border radius"; "no need bg"; "and no need border"; "remove from the nav"; "center this copy vertically horizontally"; 2026-12-01: "remove download from nav on mobile, just center the logo on mobile" -->
 
+- **Every padding, margin and gap uses a spacing token from `docs/spacing.md` (`bond`, `item`, `related`, `inset`, `group`, `block`, `region`, `section`), chosen by how closely the two things belong. Never write a clamp, a vh value or an arbitrary size such as `mt-[4.5rem]` for spacing, and never a half step such as `mt-1.5`. Each level out is at least one step larger than the level inside it. The numeric scale (`px-16`) is only for geometry with no relationship. The app replicas drawn in `em` or `cqw` inside the iPad frame are drawing geometry, not spacing.**
+  Why: one spacing system for the site and the apps, so every gap says how related two things are.
+  <!-- 2026-12-16: tokens defined in src/styles/global.css; section steps 64, 96, 128 at md and lg; the wrap gutter steps 24, 32, 48, 64 -->
+
 ## Motion
 
 - **All animation goes through `src/lib/motion.ts` (Motion). Never write `@keyframes`, `animation:` or `transition:` in a component or stylesheet.**

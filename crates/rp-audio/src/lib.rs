@@ -29,7 +29,6 @@
 //!
 //! Known limits:
 //! - Drift beyond ±500 ppm still ends in trims (fast console) or underruns (slow).
-//! - An underrun cuts to silence mid-buffer instead of fading (a possible click).
 //! - The zero-allocation tests see Rust allocations only. libopus's decoder works on the stack
 //!   in its default build, but C `malloc` isn't intercepted by the tests.
 //! - If the output device disappears, the stream's errors are counted (`device_errors`) but

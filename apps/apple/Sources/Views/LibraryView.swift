@@ -182,7 +182,7 @@ private struct Sidebar: View {
                         .transition(.rise(reduceMotion: reduceMotion))
                 }
                 if library.isScanning && library.consoles.isEmpty {
-                    HStack(spacing: 8) {
+                    HStack(spacing: Space.bond) {
                         ProgressView().controlSize(.small)
                         Text("Searching…").foregroundStyle(.secondary)
                     }
@@ -204,7 +204,7 @@ private struct Sidebar: View {
             // Return or double-click: play if set up, otherwise start setup.
             if let id = ids.first { library.requestPlay(id) }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .safeAreaInset(edge: .bottom, spacing: Space.none) {
             Button {
                 library.isAddingConsole = true
             } label: {
@@ -216,8 +216,8 @@ private struct Sidebar: View {
             .padTarget("add-console", shape: .rect, group: "consoles") { library.isAddingConsole = true }
             .buttonStyle(.borderless)
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
+            .padding(.horizontal, Space.inset)
+            .padding(.vertical, Space.related)
         }
     }
 
@@ -237,7 +237,7 @@ private struct ConsoleRow: View {
 
     var body: some View {
         Label {
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: Space.bond) {
                 Text(console.name)
                 Text(library.statusLine(console))
                     .font(.subheadline)
@@ -251,7 +251,7 @@ private struct ConsoleRow: View {
                 // One nod when the console wakes, so the change is seen from across the room.
                 .symbolEffect(.bounce, options: .nonRepeating, value: wakes)
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, Space.bond)
         .onChange(of: console.state) { _, state in
             if state == .ready, !reduceMotion { wakes += 1 }
         }

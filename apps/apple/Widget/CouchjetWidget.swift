@@ -80,7 +80,7 @@ struct PlayWidgetView: View {
         Group {
             if family == .systemMedium { medium } else { small }
         }
-        .padding(16)
+        .padding(Space.inset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .widgetURL(playURL)
     }
@@ -96,10 +96,10 @@ struct PlayWidgetView: View {
     }
 
     private var medium: some View {
-        HStack(alignment: .bottom, spacing: 16) {
-            VStack(alignment: .leading, spacing: 0) {
+        HStack(alignment: .bottom, spacing: Space.related) {
+            VStack(alignment: .leading, spacing: Space.none) {
                 logo
-                Spacer(minLength: 8)
+                Spacer(minLength: Space.item)
                 Text(name)
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(.white)
@@ -113,15 +113,15 @@ struct PlayWidgetView: View {
     }
 
     private var small: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: Space.none) {
             logo
-            Spacer(minLength: 8)
+            Spacer(minLength: Space.item)
             Text(name)
                 .font(.headline)
                 .foregroundStyle(.white)
                 .lineLimit(2)
                 .minimumScaleFactor(0.8)
-                .padding(.bottom, 10)
+                .padding(.bottom, Space.item)
             playButton
         }
     }

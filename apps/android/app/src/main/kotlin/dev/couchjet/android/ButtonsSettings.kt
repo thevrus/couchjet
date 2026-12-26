@@ -34,7 +34,7 @@ fun ButtonsContent(onBack: () -> Unit) {
             "Choose what each button does in games. Couchjet’s menus keep the usual buttons. Changes apply the next time you play.",
             style = Type.subheadline,
             color = Tone.secondary,
-            modifier = Modifier.padding(start = GroupInset + RowPad, end = GroupInset + RowPad, top = 4.dp),
+            modifier = Modifier.padding(start = GroupInset + RowPad, end = GroupInset + RowPad, top = Space.Bond),
         )
         FormSection {
             ToggleRow(

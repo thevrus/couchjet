@@ -39,6 +39,7 @@ import Gloss from "./Gloss.astro";
     background: linear-gradient(90deg, rgb(89 160 225 / 0), rgb(89 160 225 / 0.5), rgb(89 160 225 / 0));
     mix-blend-mode: plus-lighter;
   }
+  /* Scaled replica of the app connect screen: cqw sizes follow the frame, so they are drawing geometry, not spacing tokens (docs/spacing.md, Not spacing). */
   .connect-copy { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
   .connect-name { margin: 0; font-family: var(--font-display); font-size: clamp(1.125rem, 3.3cqw, 2.75rem); font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; }
   .connect-wait { display: flex; flex-direction: column; align-items: center; }

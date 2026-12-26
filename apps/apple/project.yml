@@ -180,6 +180,8 @@ targets:
     sources:
       - path: Widget
         excludes: ["*.plist", "*.entitlements"]
+      # The spacing tokens, shared with the app.
+      - path: Sources/Views/Spacing.swift
     info:
       path: Widget/Info-Mac.plist
       properties:
@@ -216,6 +218,8 @@ targets:
     sources:
       - path: Widget
         excludes: ["*.plist", "*.entitlements"]
+      # The spacing tokens, shared with the app.
+      - path: Sources/Views/Spacing.swift
     info:
       path: Widget/Info-iPad.plist
       properties:

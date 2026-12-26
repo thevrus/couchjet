@@ -35,35 +35,35 @@ const schema = [
   noindex={draft}
   schema={schema}
 >
-  <header class="wrap flex items-center justify-between py-6">
+  <header class="wrap flex items-center justify-between py-group">
     <a href="/" class="font-logo text-logo tracking-logo text-ink uppercase">Couchjet</a>
     <a href="/guides" class="inline-flex min-h-11 items-center text-ui text-ink/88 transition-colors hover:text-ink">Guides</a>
   </header>
 
-  <main class="wrap pt-[clamp(2rem,8vh,5rem)] pb-[clamp(4rem,12vh,8rem)]">
+  <main class="wrap pt-region pb-section">
     <article class:list={["guide", article ? "max-w-[40rem]" : "max-w-[56rem]"]}>
       {
         draft && (
-          <p class="mb-6 text-caption text-ink/88">
+          <p class="mb-group text-caption text-ink/88">
             Draft. Hidden from search and left out of the production build.
           </p>
         )
       }
       {
         article && (
-          <a href="/guides" class="mb-6 inline-flex min-h-11 items-center text-ui !text-ink/88 !no-underline hover:!text-ink">&larr; Guides</a>
+          <a href="/guides" class="mb-group inline-flex min-h-11 items-center text-ui !text-ink/88 !no-underline hover:!text-ink">&larr; Guides</a>
         )
       }
       <h1 class="font-display text-h2 font-bold tracking-heading text-balance text-ink">{h1}</h1>
       {
         article && (
-          <p class="mt-4 text-ui text-ink/88">
+          <p class="mt-related text-ui text-ink/88">
             By {author?.url ? <a href={author.url}>{author.name}</a> : (author?.name ?? "the Couchjet team")} &middot; Last checked{" "}
             <time datetime={modified}>{formatLastUpdated(modified)}</time>
           </p>
         )
       }
-      <div class="guide-body mt-10">
+      <div class="guide-body mt-block">
         <slot />
       </div>
     </article>
@@ -92,16 +92,14 @@ const schema = [
     line-height: 1.5;
     color: var(--color-ink);
   }
-  .guide-body > p:first-child + p {
-    margin-top: 1rem;
-  }
+  /* Paragraphs are groups of sentences: group apart. A heading sits a step closer to what it introduces than to what came before. */
   .guide-body p,
   .guide-body ul,
   .guide-body ol {
-    margin-top: 1.1rem;
+    margin-top: var(--spacing-group);
   }
   .guide-body h2 {
-    margin-top: 3rem;
+    margin-top: var(--spacing-region);
     font-size: var(--text-h3);
     line-height: 1.2;
     font-weight: 700;
@@ -109,17 +107,20 @@ const schema = [
     color: var(--color-ink);
     text-wrap: balance;
   }
+  .guide-body h2 + * {
+    margin-top: var(--spacing-related);
+  }
   .guide-body ul {
     list-style: disc;
-    padding-left: 1.4rem;
+    padding-left: var(--spacing-group);
   }
   .guide-body ol {
     list-style: decimal;
-    padding-left: 1.4rem;
+    padding-left: var(--spacing-group);
   }
   .guide-body li {
-    margin-top: 0.5rem;
-    padding-left: 0.2rem;
+    margin-top: var(--spacing-item);
+    padding-left: var(--spacing-bond);
   }
   .guide a {
     color: var(--color-deep);
@@ -140,7 +141,7 @@ const schema = [
   }
   .guide-body table {
     display: block;
-    margin-top: 1.5rem;
+    margin-top: var(--spacing-group);
     overflow-x: auto;
     border-collapse: collapse;
     font-size: 1rem;
@@ -149,7 +150,7 @@ const schema = [
   }
   .guide-body th,
   .guide-body td {
-    padding: 0.7rem 1rem 0.7rem 0;
+    padding: var(--spacing-related) var(--spacing-inset) var(--spacing-related) 0;
     border-bottom: 1px solid color-mix(in srgb, var(--color-ink) 12%, transparent);
     text-align: left;
     vertical-align: top;

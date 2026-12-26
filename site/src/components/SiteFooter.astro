@@ -12,10 +12,10 @@ const links = [
 ];
 ---
 
-<footer class="pb-7">
-  <div class="wrap mb-10 h-px bg-ink/10"></div>
+<footer class="pb-group">
+  <div class="wrap mb-block h-px bg-ink/10"></div>
   <div class="wrap">
-    <nav aria-label="Footer" class="flex flex-wrap gap-x-7 text-ui">
+    <nav aria-label="Footer" class="flex flex-wrap gap-x-group text-ui">
       {
         links.map((l) => (
           <a class="inline-flex min-h-11 items-center text-ink/88 transition-colors duration-150 hover:text-ink" href={l.href}>
@@ -25,16 +25,16 @@ const links = [
       }
     </nav>
 
-    <p class="mt-8 max-w-[30rem] text-caption text-ink/88">
+    <p class="mt-block max-w-[30rem] text-caption text-ink/88">
       Not affiliated with or endorsed by Sony Interactive Entertainment. PlayStation and PS5 are trademarks of their owner.
     </p>
-    <p class="mt-5 max-w-[30rem] text-caption text-ink/88">
+    <p class="mt-related max-w-[30rem] text-caption text-ink/88">
       &copy; {year} Couchjet &middot; Free and open source under the GNU AGPL v3.
     </p>
   </div>
 
   <!-- The signature: the brand word full-bleed, cut partway down the letterforms and faded out so the cut is never a line. -->
-  <div class="signature-clip mt-12 overflow-hidden text-center select-none" aria-hidden="true">
+  <div class="signature-clip mt-region overflow-hidden text-center select-none" aria-hidden="true">
     <span class="signature sig-stack font-logo leading-none uppercase whitespace-nowrap">
       <span class="sig-base">Couchjet</span>
       <span class="sig-lit">Couchjet</span>
@@ -45,13 +45,13 @@ const links = [
 <style>
   .signature-clip {
     /* Sized so the word spans exactly the content column (3.456em wide) and lines up with the text above. */
-    font-size: calc(min(100vw - 2 * clamp(1.5rem, 6vw, 6rem), 80rem) / 3.456);
+    font-size: calc(min(100vw - 2 * var(--gutter), 80rem) / 3.456);
     height: 0.76em;
     -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 22%, rgb(0 0 0 / 0.93) 31%, rgb(0 0 0 / 0.82) 40%, rgb(0 0 0 / 0.69) 49%, rgb(0 0 0 / 0.55) 58%, rgb(0 0 0 / 0.41) 67%, rgb(0 0 0 / 0.28) 75%, rgb(0 0 0 / 0.17) 83%, rgb(0 0 0 / 0.08) 90%, rgb(0 0 0 / 0.02) 96%, transparent 100%);
     mask-image: linear-gradient(to bottom, #000 0%, #000 22%, rgb(0 0 0 / 0.93) 31%, rgb(0 0 0 / 0.82) 40%, rgb(0 0 0 / 0.69) 49%, rgb(0 0 0 / 0.55) 58%, rgb(0 0 0 / 0.41) 67%, rgb(0 0 0 / 0.28) 75%, rgb(0 0 0 / 0.17) 83%, rgb(0 0 0 / 0.08) 90%, rgb(0 0 0 / 0.02) 96%, transparent 100%);
   }
   .signature {
-    margin-top: -0.06em;
+    margin-top: -0.06em; /* optical: lifts the caps so the cut falls at the same height on every letter */
     letter-spacing: 0.02em;
     color: color-mix(in srgb, var(--color-ink) 19%, transparent);
   }

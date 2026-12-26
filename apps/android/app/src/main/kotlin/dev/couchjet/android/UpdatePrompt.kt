@@ -52,7 +52,7 @@ fun UpdatePrompt() {
                 onDismissRequest = { hiddenFor = s.release.versionCode },
                 title = { Text("Downloading Couchjet ${s.release.version}", style = Type.title2) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(Space.Related)) {
                         // White on a faint track, as every other control here: no Material purple.
                         LinearProgressIndicator(
                             progress = { s.progress },

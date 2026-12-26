@@ -6,7 +6,7 @@ struct ConsoleDetail: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: Space.none) {
                 // Picking another console brings its page up into focus; the backdrop stays put
                 // and only shifts color, so the window reads as one surface.
                 ZStack(alignment: .bottomLeading) {
@@ -20,11 +20,11 @@ struct ConsoleDetail: View {
                 }
                 // Side by side when they fit, stacked when the window is narrow.
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 48) {
+                    HStack(alignment: .top, spacing: Space.block) {
                         ConnectionSection(console: console)
                         ControllerSection()
                     }
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: Space.group) {
                         ConnectionSection(console: console)
                         ControllerSection()
                     }
@@ -32,9 +32,9 @@ struct ConsoleDetail: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .opacity(console.isPaired || console.playsOverInternet ? 1 : 0)
                 .accessibilityHidden(!(console.isPaired || console.playsOverInternet))
-                .padding(.horizontal, Layout.gutter)
-                .padding(.top, 8)
-                .padding(.bottom, Layout.gutter)
+                // The hero's bottom padding (block) is the gap above this band.
+                .gutter(.horizontal)
+                .gutter(.bottom)
             }
         }
         .scrollEdgeEffectHidden(true, for: .top)
@@ -48,7 +48,6 @@ struct ConsoleDetail: View {
 }
 
 enum Layout {
-    static let gutter: CGFloat = 40
     /// Height reserved under the hero so the Connection figures sit on the fold.
     static let connectionHeight: CGFloat = 120
 }
@@ -63,7 +62,7 @@ private struct Hero: View {
     @State private var picked: (() -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: Space.none) {
             Spacer(minLength: 0)
             Text(console.name)
                 .heroTitle()
@@ -77,10 +76,10 @@ private struct Hero: View {
                     .lineLimit(1)
                     .contentTransition(.opacity)
             }
-            .padding(.top, 2)
+            .padding(.top, Space.bond)
 
-            GlassEffectContainer(spacing: 12) {
-                HStack(spacing: 12) {
+            GlassEffectContainer(spacing: Space.item) {
+                HStack(spacing: Space.item) {
                     if console.remotePlayIsOff {
                         // Nothing to press until it is turned on at the console.
                         Text("Turn on Remote Play on the \(console.model.rawValue)")
@@ -100,7 +99,7 @@ private struct Hero: View {
                         }
                             .font(.title3.weight(.semibold))
                             .foregroundStyle(.black)
-                            .padding(.horizontal, 14)
+                            .padding(.horizontal, Space.inset)
                             .frame(minWidth: 132)
                             // A new label replaces the old one outright; interpolating two strings
                             // of different widths inside a resizing capsule makes them overlap.
@@ -135,18 +134,18 @@ private struct Hero: View {
                     .accessibilityLabel("More actions")
                 }
             }
-            .padding(.top, 24)
+            .padding(.top, Space.group)
 
             if library.offersSignIn(for: console) {
                 SignInOffer()
-                    .padding(.top, 12)
+                    .padding(.top, Space.inset)
                     .transition(.opacity)
             } else {
                 Text(hint)
                     .font(.callout)
                     .frame(maxWidth: 420, alignment: .leading)
                     .foregroundStyle(.secondary)
-                    .padding(.top, 12)
+                    .padding(.top, Space.inset)
                     .opacity(hint.isEmpty ? 0 : 1)
                 #if os(iOS)
                 // The hint says to search again, and the iPad has no menu bar to do it from.
@@ -156,13 +155,13 @@ private struct Hero: View {
                         .font(.callout.weight(.medium))
                         .padTarget("hint-search", shape: .rect) { Task { await library.scan() } }
                         .disabled(library.isScanning)
-                        .padding(.top, 4)
+                        .padding(.top, Space.bond)
                 }
                 #endif
             }
         }
-        .padding(.horizontal, Layout.gutter)
-        .padding(.bottom, 28)
+        .gutter(.horizontal)
+        .padding(.bottom, Space.region)
         .frame(maxWidth: .infinity, alignment: .leading)
         // In the library, so L1 and R1 can't change the console under it.
         .sheet(item: Bindable(library).actionsTarget, onDismiss: {
@@ -233,12 +232,12 @@ private struct SignInOffer: View {
     @Environment(Library.self) private var library
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Space.related) {
             Text("Away from home? Sign in to PlayStation Network to play over the internet.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 16) {
+            HStack(spacing: Space.item) {
                 Button("Sign In…") { library.isSigningIn = true }
                     .padTarget("offer-signIn", shape: .rect) { library.isSigningIn = true }
                 Button("Not Now") { withAnimation(.smooth) { library.dismissSignInOffer() } }
@@ -261,11 +260,11 @@ private struct ActionsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: Space.none) {
             Text(console.name)
                 .font(.title2.weight(.bold))
                 .lineLimit(2)
-            VStack(spacing: 10) {
+            VStack(spacing: Space.related) {
                 if library.canPlayOverInternet(console) {
                     choice("Play Over the Internet", id: "internet") { library.requestPlayOverInternet(console.id) }
                 }
@@ -277,7 +276,7 @@ private struct ActionsSheet: View {
                     .disabled(!library.canRemove(console.id))
                 // Set apart, as in a system action sheet: leaving isn't one of the actions.
                 choice("Cancel", id: "cancel", role: .cancel) {}
-                    .padding(.top, 8)
+                    .padding(.top, Space.item)
             }
             #if os(iOS)
             // Real buttons, big enough for a finger: plain iOS buttons are bare text links.
@@ -288,9 +287,9 @@ private struct ActionsSheet: View {
             #else
             .controlSize(.large)
             #endif
-            .padding(.top, 20)
+            .padding(.top, Space.group)
         }
-        .padding(28)
+        .padding(Space.group)
         #if os(iOS)
         .frame(idealWidth: 400, maxWidth: 400)
         // The sheet hugs the choices instead of a tall, mostly empty iPad sheet.
@@ -339,14 +338,14 @@ private struct ConnectionSection: View {
         let checking = library.testing.contains(console.id) && verdict == nil
         let fix = verdict?.fixAdvice
         // On the headline's baseline, so the icon sits the same with one line of text or two.
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        HStack(alignment: .firstTextBaseline, spacing: Space.item) {
             Image(systemName: console.playsOverInternet ? "globe" : console.state == .unreachable ? "wifi.slash" : "wifi",
                   variableValue: verdict?.quality.bars ?? console.link?.bars ?? 0)
                 .font(.title3.weight(.semibold))
                 .symbolEffect(.variableColor.iterative, isActive: checking)
                 .frame(width: 28)
                 .accessibilityHidden(true)
-            let details = VStack(alignment: .leading, spacing: 2) {
+            let details = VStack(alignment: .leading, spacing: Space.bond) {
                 Text(headline)
                     .font(.headline)
                     .contentTransition(.opacity)
@@ -426,12 +425,12 @@ private struct ControllerSection: View {
 
     var body: some View {
         let pad = controllers.pads.first
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        HStack(alignment: .firstTextBaseline, spacing: Space.item) {
             Image(systemName: pad == nil ? "gamecontroller" : "gamecontroller.fill")
                 .font(.title3.weight(.semibold))
                 .frame(width: 28)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Space.bond) {
                 Text(headline(pad))
                     .font(.headline)
                     .contentTransition(.opacity)
@@ -469,7 +468,7 @@ private struct ControllerSection: View {
         let percent = "\(Int((level * 100).rounded()))%"
         let low = BatteryGlyph.isLow(level: level, charging: charging)
         let state = charging ? "Charging" : low ? "Low battery" : nil
-        return HStack(alignment: .firstTextBaseline, spacing: 5) {
+        return HStack(alignment: .firstTextBaseline, spacing: Space.bond) {
             Image(systemName: BatteryGlyph.name(level: level, charging: charging))
                 .foregroundStyle(low ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
                 .contentTransition(.symbolEffect(.replace))

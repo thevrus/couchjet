@@ -14,8 +14,8 @@ const { art } = Astro.props;
 
 <!-- Closing call to action: a rounded card on the container, left-aligned copy, the download button. The page renders <RefractFilter /> once for the menu's glass.
      The card clips (overflow-hidden), which is what tells the download menu to open upward and stay on the dark backdrop. -->
-<section class="wrap pb-[clamp(4rem,12vh,8rem)]" data-cta>
-  <div class="relative isolate overflow-hidden rounded-[2rem] bg-[#030509] px-[clamp(1.5rem,6vw,8rem)] py-[clamp(3.5rem,11vh,8.5rem)]">
+<section class="wrap pb-section" data-cta>
+  <div class="relative isolate overflow-hidden rounded-[2rem] bg-[#030509] px-group py-section md:px-region lg:px-16">
     {
       art ? (
         <div class="absolute inset-0 -z-10">
@@ -32,10 +32,10 @@ const { art } = Astro.props;
     <h2 class="max-w-[22ch] font-display text-h2 font-semibold tracking-heading text-balance text-white">
       Your PlayStation, anywhere. At&nbsp;60&nbsp;fps.
     </h2>
-    <p class="mt-6 max-w-[32rem] text-lead text-pretty text-white/90">
+    <p class="mt-group max-w-[32rem] text-lead text-pretty text-white/90">
       Free and open source. Ready on Mac, in preview on iPad, Android phones and Android&nbsp;TV. Smoother motion shows 30&nbsp;fps games at&nbsp;60.
     </p>
-    <DownloadMenu class="mt-9 w-fit" align="center" />
+    <DownloadMenu class="mt-block w-fit" align="center" />
   </div>
 </section>
 

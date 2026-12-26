@@ -2,22 +2,22 @@
 import { faqItems as items } from "../lib/faq";
 ---
 
-<section id="faq" class="wrap pb-[clamp(5rem,14vh,9rem)]">
+<section id="faq" class="wrap pb-section">
   <h2 class="font-display text-h2 font-bold tracking-heading text-ink">
     Frequently asked questions
   </h2>
 
-  <div class="mt-[clamp(2rem,5vh,3.5rem)]">
+  <div class="mt-region">
     {
       items.map((item) => (
         <details class="faq group border-b border-ink/10 first:border-t" data-track="faq_open" data-track-on="toggle" data-track-question={item.q}>
-          <summary class="flex cursor-pointer list-none items-center justify-between gap-6 py-7 font-display text-title font-semibold text-ink transition-colors hover:text-deep [&::-webkit-details-marker]:hidden">
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-group py-group font-display text-title font-semibold text-ink transition-colors hover:text-deep [&::-webkit-details-marker]:hidden">
             <span>{item.q}</span>
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="faq-chev shrink-0">
               <path d="M6 9.5l6 6 6-6" />
             </svg>
           </summary>
-          <p class="faq-a max-w-[38rem] pb-7 text-body text-ink/88" set:html={item.a} />
+          <p class="faq-a max-w-[38rem] pb-group text-body text-ink/88" set:html={item.a} />
         </details>
       ))
     }

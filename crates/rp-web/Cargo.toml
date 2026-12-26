@@ -1,0 +1,20 @@
+[package]
+name = "rp-web"
+description = "Web client spike: forwards the console's video to a browser over a WebRTC DataChannel"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+rp-core = { path = "../rp-core" }
+rp-media = { path = "../rp-media" }
+rp-proto = { path = "../rp-proto" }
+str0m = { version = "0.26.0", default-features = false, features = ["rust-crypto"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal"] }
+axum = { version = "0.8", features = ["ws"] }
+axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
+rcgen = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+getrandom = "0.4"

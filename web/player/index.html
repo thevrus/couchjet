@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rp-web player</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #0d0c0b;
+    overflow: hidden;
+  }
+  #screen {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  #status {
+    position: fixed;
+    left: 16px;
+    bottom: 14px;
+    right: 16px;
+    margin: 0;
+    font: 13px/1.4 system-ui, -apple-system, sans-serif;
+    color: #bdb6a9;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+    pointer-events: none;
+  }
+  #readout {
+    position: fixed;
+    top: 16px;
+    left: 16px;
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: rgba(13, 12, 11, 0.78);
+    color: #e8e2d6;
+    font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+    white-space: pre;
+    pointer-events: none;
+  }
+  #readout[hidden] { display: none; }
+</style>
+</head>
+<body>
+<canvas id="screen" width="1280" height="720"></canvas>
+<pre id="readout">starting</pre>
+<p id="status">Starting</p>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

@@ -91,6 +91,7 @@ mod hud;
 mod ledger;
 mod policy;
 mod present;
+mod realtime;
 mod still;
 #[cfg(target_os = "macos")]
 pub mod window;

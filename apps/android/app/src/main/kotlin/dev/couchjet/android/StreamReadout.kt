@@ -62,7 +62,7 @@ private val Plain = Type.callout.copy(fontFeatureSettings = "tnum")
 private val UnitInk = Plain.copy(fontWeight = FontWeight.Medium)
 
 /** The cards sit [Inset] inside the panel and round concentrically with it, as on the Mac. */
-private val Inset = 14.dp
+private val Inset = Space.Inset
 private val PanelShape = RoundedCornerShape(Corner.panel)
 private val CardShape = RoundedCornerShape(Corner.panel - Inset)
 
@@ -113,7 +113,7 @@ internal fun ReadoutPanel(
             .verticalScroll(rememberScrollState())
             .padding(Inset),
     ) {
-        Column(Modifier.padding(horizontal = Inset).padding(top = 6.dp)) {
+        Column(Modifier.padding(horizontal = Inset).padding(top = Space.Bond)) {
             Text(
                 title,
                 style = Type.title2.copy(fontWeight = FontWeight.SemiBold),
@@ -121,22 +121,23 @@ internal fun ReadoutPanel(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (failed) WarningGlyph(Tone.amber, Modifier.padding(end = 5.dp))
+            Row(Modifier.padding(top = Space.Bond), verticalAlignment = Alignment.CenterVertically) {
+                if (failed) WarningGlyph(Tone.amber, Modifier.padding(end = Space.Bond))
                 Text(status, style = Plain, color = LabelInk, maxLines = 2)
             }
         }
-        // The three figures worth reading from the couch.
+        // The three figures worth reading from the couch. Groups on the pane sit no further apart
+        // than the pane's own padding, so they read as one pane.
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = Inset, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth().padding(horizontal = Inset, vertical = Space.Inset),
+            horizontalArrangement = Arrangement.spacedBy(Space.Item),
         ) {
             readout.headlines.forEach { h ->
                 Column(
                     Modifier.weight(1f).semantics(mergeDescendants = true) { contentDescription = "${h.label} ${h.value} ${h.unit}" },
                 ) {
                     Text(h.label, style = Plain, color = LabelInk, maxLines = 1)
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.Bond)) {
                         // A wide figure (three digits and a point) steps down a size before it would clip.
                         BasicText(
                             h.value, style = Figure.copy(color = Color.White), maxLines = 1, softWrap = false,
@@ -148,14 +149,15 @@ internal fun ReadoutPanel(
                 }
             }
         }
+        // Cards may sit closer than their padding: their edges already part them.
         if (sideBySide) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.Item)) {
                 Card(Modifier.weight(1f)) { Timing(readout) }
                 Card(Modifier.weight(1f)) { Table(readout) }
             }
         } else {
             Card(Modifier.fillMaxWidth()) { Timing(readout) }
-            Card(Modifier.fillMaxWidth().padding(top = 8.dp)) { Table(readout) }
+            Card(Modifier.fillMaxWidth().padding(top = Space.Item)) { Table(readout) }
         }
     }
 }
@@ -186,31 +188,34 @@ private fun Card(modifier: Modifier, content: @Composable () -> Unit) {
  */
 @Composable
 private fun Timing(readout: Readout) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.Item)) {
         Text("Time spent on each frame", style = Plain, color = LabelInk)
         TimeBar(readout.shares)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.Item)) {
             readout.stages.forEachIndexed { i, stage ->
-                Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(7.dp).background(StageInk[i], CircleShape))
+                Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(Space.Bond)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.Bond), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(StageDot).background(StageInk[i], CircleShape))
                         Text(stage.name, style = Plain, color = LabelInk, maxLines = 1)
                     }
-                    Text(stage.text, style = Plain, color = Color.White, maxLines = 1, modifier = Modifier.padding(start = 12.dp))
+                    Text(stage.text, style = Plain, color = Color.White, maxLines = 1, modifier = Modifier.padding(start = StageDot + Space.Bond))
                 }
             }
         }
     }
 }
 
+/** The coloured dot before a stage's name: a size, not a gap. The reading under it lines up with the name. */
+private val StageDot = 7.dp
+
 /** Name on the left, reading on the right. */
 @Composable
 private fun Table(readout: Readout) {
-    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.Item)) {
         readout.rows.forEach { (name, value) ->
             Row(
                 Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(Space.Item),
             ) {
                 Text(name, style = Plain, color = LabelInk, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Text(value, style = Plain, color = Color.White, maxLines = 1)
@@ -229,6 +234,7 @@ private fun TimeBar(shares: List<Float>) {
             // One capsule, clipped: the segments inside are square-ended, as on the Mac.
             .clip(CircleShape)
             .background(Tone.glass),
+        // A hairline cut between the segments, not a gap.
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         shares.forEachIndexed { i, share ->
@@ -263,14 +269,14 @@ internal fun StreamPill(
         modifier
             .squish(source)
             .focusRing(source)
-            .defaultMinSize(minHeight = 48.dp)
+            .defaultMinSize(minHeight = 48.dp) // the touch target, not spacing
             .then(if (lit) Modifier.background(Color.White, CircleShape) else Modifier.panelGlass(CircleShape))
             .clip(CircleShape)
             .focusProperties { this.canFocus = canFocus }
             .clickable(source, indication = null, role = Role.Button, onClickLabel = label, onClick = onClick)
             .then(if (iconOnly || label != title) Modifier.semantics { contentDescription = label } else Modifier)
-            .padding(horizontal = if (iconOnly) 12.dp else 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = if (iconOnly) Space.Related else Space.Inset),
+        horizontalArrangement = Arrangement.spacedBy(Space.Bond),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         glyph?.let { Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { it(ink) } }

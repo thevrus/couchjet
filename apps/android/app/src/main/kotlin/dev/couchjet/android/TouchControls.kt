@@ -231,6 +231,8 @@ private fun Pad(
                 }
             },
     ) {
+        // Every figure in this layout is a controller's hardware geometry (where a thumb rests,
+        // control sizes, scaled by [k]), not spacing, so none of it comes from [Space].
         val w = maxWidth
         val h = maxHeight
         val k = (h / 400.dp).coerceIn(0.85f, 1.1f)

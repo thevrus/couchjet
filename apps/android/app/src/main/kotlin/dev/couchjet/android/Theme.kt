@@ -184,7 +184,7 @@ object Motion {
     fun <T> toggle(): FiniteAnimationSpec<T> = tween(150, easing = EaseOut)
     /** Short, so a page on its way out never sits as a ghost behind the one arriving. */
     fun <T> leave(): FiniteAnimationSpec<T> = tween(120, easing = EaseOut)
-    /** How far new content rises as it arrives (`AnyTransition.rise`). */
+    /** How far new content rises as it arrives (`AnyTransition.rise`): a motion distance, not spacing. */
     val rise = 14.dp
 
     /**
@@ -203,17 +203,17 @@ object Motion {
 fun risePx(): Int = if (ValueAnimator.areAnimatorsEnabled()) with(LocalDensity.current) { Motion.rise.roundToPx() } else 0
 
 object Layout {
-    /** A sheet's or a dialog's own margin, Apple's 28 on every screen. */
-    val sheet = 28.dp
+    /** A sheet's or a dialog's own margin, the same on every screen: roomy card padding. */
+    val sheet = Space.Group
 
     /**
-     * The margin every screen keeps from its edges: Apple's 40 wherever there is room for it (a
-     * tablet, a phone on its side), and 28 on a phone held upright, where 40 a side would leave
-     * the hero's buttons no room. A TV keeps the 28 too: its overscan margin is added on top.
+     * The margin every screen keeps from its edges: [Space.Block] wherever there is room for it (a
+     * tablet, a phone on its side), and [Space.Group] on a phone held upright, where more would
+     * leave the hero's buttons no room. A TV keeps the narrow one too: its overscan margin is added on top.
      */
     val gutter: Dp
         @Composable @ReadOnlyComposable get() =
-            if (LocalConfiguration.current.screenWidthDp >= 600 && !LocalContext.current.isTv) 40.dp else Compact
+            if (LocalConfiguration.current.screenWidthDp >= 600 && !LocalContext.current.isTv) Space.Block else Compact
 
     /**
      * Where content may go: the system's safe area, and on a TV the overscan margin too. Android's
@@ -227,7 +227,9 @@ object Layout {
             return remember(system, tv) { if (tv) system.union(TvOverscan) else system }
         }
 
-    private val Compact = 28.dp
+    private val Compact = Space.Group
+
+    // Android's TV layout guide (48 a side, 27 top and bottom): platform geometry, not tokens.
 
     private val TvOverscan = (48.dp - Compact).let { side -> WindowInsets(left = side, top = 27.dp, right = side, bottom = 27.dp) }
 }
@@ -403,7 +405,7 @@ private fun Modifier.ring(focused: Boolean, shape: Shape): Modifier {
     return drawWithContent {
         drawContent()
         if (shown > 0.01f) {
-            val gap = 4.dp.toPx()
+            val gap = Space.Bond.toPx()
             val outline = shape.createOutline(Size(size.width + 2 * gap, size.height + 2 * gap), layoutDirection, this)
             translate(-gap, -gap) { drawOutline(outline, Tone.primary.copy(alpha = shown), style = Stroke(2.5.dp.toPx())) }
         }
@@ -454,17 +456,18 @@ fun PrimaryButton(
             .squish(source)
             .focusRing(source)
             .height(size.height)
-            .defaultMinSize(minWidth = 132.dp)
+            .defaultMinSize(minWidth = 132.dp) // control size
             .background(if (usable) Color.White else Color.White.copy(alpha = 0.35f), CircleShape)
             .press(source, usable, onClick)
             .semantics { if (busy) stateDescription = "In progress" }
-            .padding(horizontal = 26.dp),
+            // A large capsule is roomier than a small control's [Space.Inset].
+            .padding(horizontal = Space.Group),
         contentAlignment = Alignment.Center,
     ) {
         // The label keeps its place under the spinner, so the capsule doesn't change width.
         Row(
             Modifier.graphicsLayer { alpha = if (busy) 0f else 1f },
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(Space.Bond),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             icon?.invoke()
@@ -509,7 +512,7 @@ fun GlassButton(
             .height(50.dp)
             .glass()
             .press(source, enabled, onClick)
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = Space.Group),
         contentAlignment = Alignment.Center,
     ) {
         // Regular beside the primary's semibold, as Apple's glass buttons under a prominent one.
@@ -547,9 +550,12 @@ fun QuietButton(title: String, onClick: () -> Unit, modifier: Modifier = Modifie
             .squish(source)
             .focusRing(source, RoundedCornerShape(Corner.field))
             .press(source, enabled, onClick)
-            .padding(horizontal = 12.dp, vertical = 14.dp),
+            .padding(horizontal = QuietPad, vertical = Space.Related),
     )
 }
+
+/** A [QuietButton]'s own padding: pull it back by this to line its first word up with the text. */
+internal val QuietPad = Space.Related
 
 // The form sheet's parts, as Apple's `FormSheet`: a title, instructions, one field, a status line
 // and Cancel beside the one action. Adding a console, setting one up and its passcode all use them.
@@ -573,7 +579,7 @@ fun Modifier.field(): Modifier {
  * height when there is nothing to say, so the buttons under it don't jump.
  */
 @Composable
-fun FormStatus(message: String?, modifier: Modifier = Modifier, error: Boolean = true, top: Dp = 8.dp) {
+fun FormStatus(message: String?, modifier: Modifier = Modifier, error: Boolean = true, top: Dp = Space.Item) {
     Text(
         message ?: " ", style = Type.callout, color = if (error) Tone.danger else Tone.secondary,
         modifier = modifier.padding(top = top).then(
@@ -586,8 +592,8 @@ fun FormStatus(message: String?, modifier: Modifier = Modifier, error: Boolean =
 @Composable
 fun FormActions(onCancel: () -> Unit, modifier: Modifier = Modifier, primary: @Composable () -> Unit) {
     Row(
-        modifier.fillMaxWidth().padding(top = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        modifier.fillMaxWidth().padding(top = Space.Related),
+        horizontalArrangement = Arrangement.spacedBy(Space.Item, Alignment.End),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         QuietButton("Cancel", onCancel)

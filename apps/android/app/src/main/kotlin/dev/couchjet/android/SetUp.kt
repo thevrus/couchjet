@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -238,7 +239,7 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                     "Step 1 of 2. Sign in to PlayStation Network so your PlayStation knows ${context.thisDevice} is yours. " +
                         "Your password goes to Sony, not to Couchjet. Then you’ll type a code from " +
                         (if (context.isTv) "your PlayStation’s screen" else "your TV") + ", so stay near the console.",
-                    style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 6.dp),
+                    style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = Space.Item),
                 )
                 // A remote or controller starts on Sign In, the Mac's default button.
                 val primary = remember { FocusRequester() }
@@ -247,10 +248,10 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                 QuietButton(
                     "Enter a PSN account ID",
                     { manualMode = true },
-                    modifier = Modifier.padding(top = 14.dp).offset(x = (-12).dp),
+                    modifier = Modifier.padding(top = Space.Related).offset(x = -QuietPad),
                     prominent = true,
                 )
-                FormStatus(null, top = 0.dp)
+                FormStatus(null, top = Space.None)
                 FormActions(onCancel = close) {
                     PrimaryButton("Sign In", { signingIn = true }, modifier = Modifier.focusRequester(primary), size = ControlSize.Large)
                 }
@@ -283,7 +284,7 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                 Text(
                     "${console.name} is linked to your PlayStation Network account, so ${context.thisDevice} can set it up " +
                         "without a code from your TV. Keep it on or in rest mode. It can take up to two minutes.",
-                    style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 6.dp),
+                    style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = Space.Item),
                 )
                 val primary = remember { FocusRequester() }
                 val keys = LocalInputModeManager.current.inputMode == InputMode.Keyboard
@@ -294,11 +295,11 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                         usesCode = true
                         error = null
                     },
-                    modifier = Modifier.padding(top = 14.dp).offset(x = (-12).dp),
+                    modifier = Modifier.padding(top = Space.Related).offset(x = -QuietPad),
                     prominent = true,
                     enabled = !busy,
                 )
-                FormStatus(error ?: if (busy) "Setting up through your account…" else null, error = error != null, top = 0.dp)
+                FormStatus(error ?: if (busy) "Setting up through your account…" else null, error = error != null, top = Space.None)
                 FormActions(onCancel = { if (!busy) close() }) {
                     PrimaryButton(
                         "Pair with your PlayStation account", { submit() },
@@ -337,11 +338,12 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                         (if (console.state == ConsoleState.Resting) "Turn on ${console.name} first. " else "") +
                         if (console.isPs5) "On your PlayStation 5, go to Settings ›\u00A0System ›\u00A0Remote Play ›\u00A0Pair Device (Link Device on older system software). Type the 8-digit code you see on your TV."
                         else "On your PlayStation 4, go to Settings ›\u00A0Remote Play Connection Settings ›\u00A0Add Device. Type the 8-digit code you see on your TV.",
-                    style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 6.dp),
+                    style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = Space.Item),
                 )
                 LaunchedEffect(codeState) { snapshotFlow { codeState.text.toString() }.collect { if (it.isNotEmpty()) error = null } }
                 if (manualMode) AccountIdField(manualState, busy)
-                CodeField(codeState, busy = busy, takeFocus = !manualMode, onDone = { submit() })
+                // Under the account ID, a second field of the same form: closer than the gap below the words.
+                CodeField(codeState, busy = busy, takeFocus = !manualMode, top = if (manualMode) Space.Related else Space.Group, onDone = { submit() })
                 // Under the field it belongs to, pulled left so its first word lines up with the text above.
                 // Disabled while pairing, it keeps the remote's focus if it had it.
                 QuietButton(
@@ -359,7 +361,7 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                             error = null
                         }
                     },
-                    modifier = Modifier.offset(x = (-12).dp),
+                    modifier = Modifier.offset(x = -QuietPad),
                     prominent = true,
                     enabled = !busy,
                 )
@@ -367,7 +369,7 @@ fun SetUpSheet(console: Console, onPaired: () -> Unit, close: () -> Unit) {
                 FormStatus(
                     error ?: if (idError) "That isn’t a PSN account ID. Use the Base64 value or the numeric user ID." else null,
                     error = error != null || idError,
-                    top = 0.dp,
+                    top = Space.None,
                 )
                 FormActions(onCancel = { if (!busy) close() }) {
                     // A spinner in place of the label while it works, as on the Mac.
@@ -414,10 +416,10 @@ private fun AccountIdField(state: TextFieldState, busy: Boolean) {
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Next),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 20.dp)
+            .padding(top = Space.Group)
             .focusRequester(focus)
             .field()
-            .padding(vertical = 12.dp)
+            .padding(vertical = Space.Related)
             .semantics { contentDescription = "PSN account ID" },
         decorator = { inner ->
             Box(contentAlignment = Alignment.Center) {
@@ -434,7 +436,7 @@ private fun AccountIdField(state: TextFieldState, busy: Boolean) {
  * [takeFocus] is false when the account-ID field above should start with the remote.
  */
 @Composable
-private fun CodeField(state: TextFieldState, busy: Boolean, takeFocus: Boolean = true, onDone: () -> Unit) {
+private fun CodeField(state: TextFieldState, busy: Boolean, takeFocus: Boolean = true, top: Dp = Space.Group, onDone: () -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { if (takeFocus) runCatching { focus.requestFocus() } }
     val style = Type.code.copy(color = if (busy) Tone.secondary else Tone.primary, textAlign = TextAlign.Center)
@@ -450,10 +452,10 @@ private fun CodeField(state: TextFieldState, busy: Boolean, takeFocus: Boolean =
         onKeyboardAction = { onDone() },
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 20.dp)
+            .padding(top = top)
             .then(if (takeFocus) Modifier.focusRequester(focus) else Modifier)
             .field()
-            .padding(vertical = 12.dp)
+            .padding(vertical = Space.Related)
             .semantics { contentDescription = "8-digit code" },
         decorator = { inner ->
             Box(contentAlignment = Alignment.Center) {
@@ -536,7 +538,7 @@ fun SignInDialog(onSignedIn: () -> Unit, close: () -> Unit) {
     val roomy = LocalConfiguration.current.let { it.screenWidthDp >= 600 && it.screenHeightDp >= 600 }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
-            if (roomy) Modifier.fillMaxSize().windowInsetsPadding(Layout.safe).padding(24.dp) else Modifier.fillMaxSize(),
+            if (roomy) Modifier.fillMaxSize().windowInsetsPadding(Layout.safe).padding(Space.Group) else Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
         ) {
         Column(
@@ -544,8 +546,8 @@ fun SignInDialog(onSignedIn: () -> Unit, close: () -> Unit) {
             else Modifier.fillMaxSize().background(Tone.raised).windowInsetsPadding(Layout.safe),
         ) {
             Row(
-                // Cancel carries 12 of its own, so the row's 20 a side holds on both edges.
-                Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
+                // Cancel carries its own padding, so the sheet's margin holds on both edges.
+                Modifier.fillMaxWidth().padding(start = Layout.sheet, end = Layout.sheet - QuietPad),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Sign in to PlayStation Network", style = Type.headline, modifier = Modifier.weight(1f))
@@ -621,7 +623,7 @@ fun SignInDialog(onSignedIn: () -> Unit, close: () -> Unit) {
                     SignInView.Loading -> Spinner(size = 22.dp)
                     SignInView.Finishing -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Spinner(size = 22.dp)
-                        Text("Finishing sign-in…", style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 12.dp))
+                        Text("Finishing sign-in…", style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = Space.Related))
                     }
                     SignInView.NotKept -> Answer(
                         title = "Couldn’t keep the sign-in",
@@ -652,9 +654,9 @@ private fun Answer(title: String?, message: String, button: String, onClick: () 
         title?.let { Text(it, style = Type.title3, color = Tone.primary, textAlign = TextAlign.Center) }
         Text(
             message, style = Type.body, color = if (title == null) Tone.primary else Tone.secondary, textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = if (title == null) 0.dp else 14.dp),
+            modifier = Modifier.padding(top = if (title == null) Space.None else Space.Item),
         )
-        PrimaryButton(button, onClick, modifier = Modifier.padding(top = 14.dp).focusRequester(focus), size = ControlSize.Large)
+        PrimaryButton(button, onClick, modifier = Modifier.padding(top = Space.Related).focusRequester(focus), size = ControlSize.Large)
     }
 }
 

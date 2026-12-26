@@ -150,16 +150,16 @@ struct MessageScreen: View {
     }
 
     private var content: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: Space.none) {
             Text(title)
                 .screenTitle()
                 .multilineTextAlignment(.center)
             if let progress {
-                HStack(spacing: 8) {
+                HStack(spacing: Space.bond) {
                     ProgressView().controlSize(.small)
                     Text(progress).foregroundStyle(.secondary)
                 }
-                .padding(.top, 8)
+                .padding(.top, Space.item)
                 .accessibilityElement(children: .combine)
             }
             if let message {
@@ -168,13 +168,13 @@ struct MessageScreen: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 380)
-                    .padding(.top, 8)
+                    .padding(.top, Space.item)
             }
             if !steps.isEmpty {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: Space.related) {
                     ForEach(steps) { step in
                         // On the text's first baseline, so a symbol sits the same beside one line or two.
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        HStack(alignment: .firstTextBaseline, spacing: Space.bond) {
                             Image(systemName: step.symbol)
                                 .fontWeight(.semibold)
                                 .foregroundStyle(.secondary)
@@ -186,10 +186,10 @@ struct MessageScreen: View {
                     }
                 }
                 .frame(maxWidth: 380, alignment: .leading)
-                .padding(.top, 24)
+                .padding(.top, Space.group)
             }
             if let note {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.bond) {
                     Image(systemName: "network.badge.shield.half.filled")
                         .fontWeight(.semibold)
                         .frame(width: 24)
@@ -200,12 +200,12 @@ struct MessageScreen: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: 380, alignment: .leading)
-                .padding(.top, 24)
+                .padding(.top, Space.group)
             }
             if let primary {
                 // One column of equal-width buttons: the primary on top in the accent, the
                 // others the same shape in plain glass, so they read as one set with an order.
-                VStack(spacing: 12) {
+                VStack(spacing: Space.related) {
                     // Semibold everywhere: a default-action shortcut bolds the label on iPad, and the
                     // primary shouldn't change weight from one screen to the next.
                     Button(action: primary.run) { label(primary.title).fontWeight(.semibold) }
@@ -228,10 +228,10 @@ struct MessageScreen: View {
                 }
                 .frame(width: 280)
                 .controlSize(.large)
-                .padding(.top, 32)
+                .padding(.top, Space.block)
             }
         }
-        .padding(Layout.gutter)
+        .gutter()
     }
 
     private func label(_ title: String) -> some View {

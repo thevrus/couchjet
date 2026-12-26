@@ -550,6 +550,73 @@ final class Library {
         if !requestPlay(target.id) { notice = "Turn on Remote Play on \(target.name) first." }
     }
 
+    /// Any `couchjet://` link: `play` starts a game, the rest act on the open one.
+    func open(link url: URL) async {
+        if let action = Self.linkedAction(url) {
+            let outcome = perform(action)
+            if outcome != .done { notice = outcome.message }
+        } else {
+            await play(fromLink: url)
+        }
+    }
+
+    /// What a link like `couchjet://mic` asks of the open game; nil for `play` and anything else.
+    /// A link can come from any web page or app, so it never ends a game or turns a console off:
+    /// those are Shortcuts only, where the person set them up.
+    static func linkedAction(_ url: URL) -> StreamAction? {
+        guard url.scheme == "couchjet", let host = url.host?.lowercased(),
+              let action = StreamAction(rawValue: host), action.isSafeFromLinks
+        else { return nil }
+        return action
+    }
+
+    /// The open game an action acts on: the one the Game menu acts on, or else any that is live.
+    private var liveControls: StreamControls? {
+        if let c = streamControls, c.isLive { return c }
+        return streamControlsByWindow.values.first(where: \.isLive)
+    }
+
+    /// Does `action` to the open game, as its Game menu item does. `.microphone` and `.sound`
+    /// toggle; `setMicMuted` and `setSoundMuted` set them.
+    @discardableResult
+    func perform(_ action: StreamAction) -> StreamOutcome {
+        guard let c = liveControls else { return .nothingPlaying }
+        switch action {
+        case .stop:
+            guard c.canEnd else { return .notNow }
+            c.end()
+        case .turnOff:
+            guard c.canTurnOff else { return .notNow }
+            c.endAndRest()
+        case .pictureInPicture:
+            guard c.canPictureInPicture || c.inPictureInPicture else { return .notNow }
+            c.togglePictureInPicture()
+        case .microphone:
+            guard c.micMuted != nil else { return .noMicrophone }
+            c.toggleMic()
+        case .sound:
+            c.toggleSound()
+        }
+        return .done
+    }
+
+    /// Mutes or unmutes voice chat; already that way is done too.
+    @discardableResult
+    func setMicMuted(_ muted: Bool) -> StreamOutcome {
+        guard let c = liveControls else { return .nothingPlaying }
+        guard let now = c.micMuted else { return .noMicrophone }
+        if now != muted { c.toggleMic() }
+        return .done
+    }
+
+    /// Mutes or unmutes the game's sound; already that way is done too.
+    @discardableResult
+    func setSoundMuted(_ muted: Bool) -> StreamOutcome {
+        guard let c = liveControls else { return .nothingPlaying }
+        if c.soundMuted != muted { c.toggleSound() }
+        return .done
+    }
+
     // MARK: Controller navigation
 
     /// The library window is key. Set by the window; L1 and R1 step through consoles only then.
@@ -864,6 +931,38 @@ final class StreamSession {
             guard !Task.isCancelled, phase == .reconnecting else { return }
             phase = .failed(title: "Connection lost", message: EngineError.connectionLost(name).localizedDescription)
             consumer?.cancel()
+        }
+    }
+}
+
+/// What a link or a Shortcut can do to the open game, each the same as its Game menu item.
+/// The raw value is the link's host for the ones a link may ask for: `couchjet://pip`,
+/// `couchjet://mic`, `couchjet://sound`.
+enum StreamAction: String, CaseIterable, Sendable {
+    case stop
+    case turnOff = "turn-off"
+    case pictureInPicture = "pip"
+    case microphone = "mic"
+    case sound
+
+    /// Changes nothing at the console, so a link from anywhere may ask for it.
+    var isSafeFromLinks: Bool { self != .stop && self != .turnOff }
+}
+
+/// How a link or a Shortcut's action went.
+enum StreamOutcome: Equatable, Sendable {
+    case done
+    case nothingPlaying
+    /// A game is open but can't do it yet: connecting, turning off, or not on this device.
+    case notNow
+    case noMicrophone
+
+    var message: String {
+        switch self {
+        case .done: ""
+        case .nothingPlaying: "Nothing is playing."
+        case .notNow: "Couldn’t do that right now."
+        case .noMicrophone: "This game isn’t using your microphone."
         }
     }
 }

@@ -824,7 +824,7 @@ struct TouchDrawing: View {
             // Outside the container: knob and base stay two pieces of glass, not one blob.
             StickView(pad: pad, right: false, layout: layout, label: glyphs.stickClick(right: false))
             StickView(pad: pad, right: true, layout: layout, label: glyphs.stickClick(right: true))
-            GlassEffectContainer(spacing: 8 * layout.k) {
+            GlassEffectContainer(spacing: Space.item * layout.k) {
                 ZStack(alignment: .topLeading) {
                     if layout.handheld {
                         // The thin ridge that rings the face buttons, under them.

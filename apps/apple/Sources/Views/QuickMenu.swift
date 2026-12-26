@@ -63,9 +63,9 @@ struct QuickMenu: View {
                 .ignoresSafeArea()
                 .accessibilityHidden(true)
 
-            VStack(spacing: 16) {
+            VStack(spacing: Space.inset) {
                 // A short window sheds the table, then the timing bar; the headline figures stay.
-                HStack(alignment: .top, spacing: 16) {
+                HStack(alignment: .top, spacing: Space.inset) {
                     ViewThatFits(in: .vertical) {
                         readout(.full)
                         readout(.timing)
@@ -95,7 +95,7 @@ struct QuickMenu: View {
                 .contentShape(.rect)
                 .onTapGesture {}
             }
-            .padding(Layout.gutter)
+            .gutter()
         }
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
@@ -132,8 +132,8 @@ struct QuickMenu: View {
     /// Back to the game, what gets flipped mid-game, then one menu each for the picture, the
     /// pad's buttons and leaving. Settings that restart the stream sit a click deeper on purpose.
     private var controls: some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 24) {
+        GlassEffectContainer(spacing: Space.item) {
+            HStack(spacing: Space.group) {
                 Button(action: resume) {
                     // White with black ink, like Play on the console's page.
                     pill("Resume", symbol: "play.fill", ink: .black)
@@ -142,7 +142,7 @@ struct QuickMenu: View {
                 .glassEffect(.regular.tint(.white).interactive(), in: .capsule)
                 .keyboardShortcut(.cancelAction)
                 .help(openKeys)
-                HStack(spacing: 8) {
+                HStack(spacing: Space.item) {
                     if let micMuted {
                         Button(action: toggleMic) {
                             pill(micMuted ? "Mic Off" : "Mic On",
@@ -244,7 +244,7 @@ struct QuickMenu: View {
         }
             // Dims with its neighbours when the window isn't active.
             .foregroundStyle(ink.map(AnyShapeStyle.init) ?? AnyShapeStyle(appearsActive ? .primary : .tertiary))
-            .padding(.horizontal, 18)
+            .padding(.horizontal, Space.inset)
             #if os(iOS)
             .frame(minHeight: 44)
             #else
@@ -294,34 +294,36 @@ private struct StreamReadout: View {
     /// The cards sit `inset` inside the panel and round concentrically with it; all text,
     /// carded or not, starts on the same line.
     private static let radius: CGFloat = 28
-    private static let inset: CGFloat = 14
+    private static let inset = Space.inset
+    /// The legend's color dot.
+    private static let dot: CGFloat = 7
     private static let cardShape = RoundedRectangle(cornerRadius: radius - inset, style: .continuous)
     private static let panelShape = RoundedRectangle(cornerRadius: radius, style: .continuous)
 
     private var measured: Bool { stats.fps > 0 && stats.rttMs.isFinite }
 
     var body: some View {
-        let content = VStack(alignment: .leading, spacing: 0) {
+        let content = VStack(alignment: .leading, spacing: Space.none) {
             header
                 .padding(.horizontal, Self.inset)
-                .padding(.top, 6)
+                .padding(.top, Space.bond)
 
             // The three figures worth reading from the couch.
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .top, spacing: Space.item) {
                 headline("Frame rate", "\(stats.fps)", "fps")
                 // The engine reports an unknown round trip as 0.
                 headline("Delay", stats.rttMs > 0 ? number(stats.rttMs, 0) : "–", "ms")
                 headline("Data", number(stats.mbps, 1), "Mbps")
             }
             .padding(.horizontal, Self.inset)
-            .padding(.vertical, 16)
+            .padding(.vertical, Space.inset)
 
             if detail != .headline {
                 card { timing }
             }
             if detail == .full {
                 card { table }
-                    .padding(.top, 8)
+                    .padding(.top, Space.item)
             }
         }
         .monospacedDigit()
@@ -343,11 +345,11 @@ private struct StreamReadout: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: Space.bond) {
             Text(consoleName)
                 .font(.title2.weight(.semibold))
                 .lineLimit(1)
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.bond) {
                 if failed {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.yellow)
@@ -371,9 +373,10 @@ private struct StreamReadout: View {
             ("Display", stats.displayMs, .white.opacity(contrast == .increased ? 0.6 : 0.32)),
         ]
         let total = stages.reduce(0) { $0 + $1.ms }
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: Space.item) {
             Text("Time spent on each frame").foregroundStyle(labelInk)
             GeometryReader { geo in
+                // A hairline between the segments, not a gap between elements.
                 let gap: CGFloat = 2
                 let room = geo.size.width - gap * CGFloat(stages.count - 1)
                 HStack(spacing: gap) {
@@ -389,14 +392,15 @@ private struct StreamReadout: View {
             }
             .frame(height: 6)
             .accessibilityHidden(true)
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .top, spacing: Space.item) {
                 ForEach(stages, id: \.name) { stage in
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 5) {
-                            Circle().fill(stage.ink).frame(width: 7, height: 7)
+                    VStack(alignment: .leading, spacing: Space.bond) {
+                        HStack(spacing: Space.bond) {
+                            Circle().fill(stage.ink).frame(width: Self.dot, height: Self.dot)
                             Text(stage.name).foregroundStyle(labelInk)
                         }
-                        Text(milliseconds(stage.ms)).padding(.leading, 12)
+                        // Under the name, past the dot.
+                        Text(milliseconds(stage.ms)).padding(.leading, Self.dot + Space.bond)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .combine)
@@ -406,7 +410,7 @@ private struct StreamReadout: View {
     }
 
     private var table: some View {
-        VStack(spacing: 9) {
+        VStack(spacing: Space.item) {
             row("Picture", picture ?? "–")
             row("Sent by console", measured ? "\(stats.fpsNet) fps" : "–")
             if measured, stats.fpsGenerated > 0 {
@@ -419,7 +423,7 @@ private struct StreamReadout: View {
             row("Dropped at display", measured ? stats.framesDroppedDisplay.formatted() : "–")
             if let pad, let level = pad.battery {
                 LabeledRow("Controller") {
-                    HStack(spacing: 6) {
+                    HStack(spacing: Space.bond) {
                         Image(systemName: BatteryGlyph.name(level: level, charging: pad.charging))
                             .foregroundStyle(BatteryGlyph.isLow(level: level, charging: pad.charging) ? .red : .white)
                             .accessibilityHidden(true)
@@ -454,11 +458,11 @@ private struct StreamReadout: View {
     }
 
     private func headline(_ label: String, _ value: String, _ unit: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: Space.none) {
             Text(label)
                 .font(.callout)
                 .foregroundStyle(labelInk)
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.bond) {
                 Text(measured ? value : "–")
                     .font(.system(size: headlineSize, weight: .semibold, design: .rounded))
                 Text(unit)
@@ -496,7 +500,7 @@ private struct StreamReadout: View {
         }
 
         var body: some View {
-            HStack(spacing: 12) {
+            HStack(spacing: Space.item) {
                 Text(label).foregroundStyle(contrast == .increased ? Color.white : Color.white.opacity(0.72))
                 value
                     .lineLimit(1)
@@ -560,18 +564,18 @@ private struct KeyGuide: View {
     }
 
     var body: some View {
-        let content = VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
+        let content = VStack(alignment: .leading, spacing: Space.related) {
+            VStack(alignment: .leading, spacing: Space.bond) {
                 Text("Keys")
                     .font(.title2.weight(.semibold))
                 Text("Change them in Settings › Buttons")
                     .font(.subheadline)
                     .foregroundStyle(labelInk)
             }
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 5) {
+            Grid(alignment: .leading, horizontalSpacing: Space.related, verticalSpacing: Space.bond) {
                 ForEach(Self.rows(for: map), id: \.self) { row in
                     GridRow {
-                        HStack(spacing: 6) {
+                        HStack(spacing: Space.bond) {
                             Image(systemName: row.symbol ?? "circle")
                                 .font(.caption.weight(.bold))
                                 .frame(width: 14)
@@ -593,9 +597,10 @@ private struct KeyGuide: View {
         }
         .foregroundStyle(.white)
         .lineLimit(1)
-        .padding(.horizontal, 28)
-        .padding(.top, 20)
-        .padding(.bottom, 28)
+        .padding(.horizontal, Space.group)
+        // The heading's top lines up with the figures panel's (its padding plus the header's bond).
+        .padding(.top, Space.inset + Space.bond)
+        .padding(.bottom, Space.group)
         .fixedSize()
         // Same glass as the stream figures beside it.
         Group {

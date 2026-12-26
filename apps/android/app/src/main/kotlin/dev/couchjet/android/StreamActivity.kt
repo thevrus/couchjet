@@ -1084,8 +1084,8 @@ class StreamActivity : ComponentActivity() {
             ) {
                 // The same capsules as the menu's own row.
                 Row(
-                    Modifier.windowInsetsPadding(Layout.safe).padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Modifier.windowInsetsPadding(Layout.safe).padding(Space.Inset),
+                    horizontalArrangement = Arrangement.spacedBy(Space.Item),
                 ) {
                     StreamPill("Menu", onClick = { shown = false; onStats() }, label = "Quick menu")
                     StreamPill("End", onClick = onEnd, label = "End stream")
@@ -1181,6 +1181,7 @@ class StreamActivity : ComponentActivity() {
                 Column(
                     Modifier.graphicsLayer {
                         alpha = 1f - lift.value
+                        // A motion distance, not spacing.
                         translationY = 10.dp.toPx() * lift.value
                     },
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1192,7 +1193,7 @@ class StreamActivity : ComponentActivity() {
                         else -> "Connecting…"
                     }
                     // One step fades into the next.
-                    Crossfade(step, Modifier.padding(top = 6.dp), animationSpec = if (still) snap() else Motion.swap(), label = "step") {
+                    Crossfade(step, Modifier.padding(top = Space.Bond), animationSpec = if (still) snap() else Motion.swap(), label = "step") {
                         // Two lines at most, shrinking so a large font scale stays clear of the ring.
                         BasicText(
                             it, style = Type.title3.copy(fontWeight = FontWeight.Normal, color = Tone.secondary, textAlign = TextAlign.Center),
@@ -1205,7 +1206,7 @@ class StreamActivity : ComponentActivity() {
                         stopStream()
                         finish()
                     // A little closer on the smallest ring, so the capsule stays clear of the streams.
-                    }, modifier = Modifier.padding(top = if (across < 400.dp) 20.dp else 28.dp))
+                    }, modifier = Modifier.padding(top = if (across < 400.dp) Space.Inset else Space.Group))
                 }
             }
         }
@@ -1215,11 +1216,11 @@ class StreamActivity : ComponentActivity() {
     private fun Reconnecting() {
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
             Column(
-                Modifier.glass(RoundedCornerShape(Corner.panel)).padding(horizontal = Layout.sheet, vertical = 20.dp),
+                Modifier.glass(RoundedCornerShape(Corner.panel)).padding(Layout.sheet),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Spinner(color = Tone.primary)
-                Text("Reconnecting…", style = Type.status, color = Tone.primary, modifier = Modifier.padding(top = 14.dp))
+                Text("Reconnecting…", style = Type.status, color = Tone.primary, modifier = Modifier.padding(top = Space.Related))
             }
         }
     }
@@ -1253,7 +1254,7 @@ class StreamActivity : ComponentActivity() {
                 Text("Enter Passcode", style = Type.title2, color = Tone.primary)
                 Text(
                     "Type the 4-digit passcode you use to log in on $consoleName.",
-                    style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 6.dp),
+                    style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = Space.Item),
                 )
                 BasicSecureTextField(
                     state = typed,
@@ -1269,11 +1270,11 @@ class StreamActivity : ComponentActivity() {
                     onKeyboardAction = { send() },
                     cursorBrush = SolidColor(Tone.primary),
                     modifier = Modifier
-                        .padding(top = 20.dp)
+                        .padding(top = Space.Group)
                         .fillMaxWidth()
                         .focusRequester(focus)
                         .field()
-                        .padding(vertical = 12.dp)
+                        .padding(vertical = Space.Related)
                         .semantics { contentDescription = "Passcode" },
                 )
                 FormStatus(if (wrong) "That passcode didn’t work." else null)

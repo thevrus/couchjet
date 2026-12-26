@@ -393,7 +393,7 @@ private struct PadFocusScope: ViewModifier {
                 .overlay(alignment: .bottom) {
                     if scope.level == .window { PadHints(scope: scope, canGoBack: back != nil, switches: switches) }
                 }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
+                .safeAreaInset(edge: .bottom, spacing: Space.none) {
                     if scope.level == .sheet { PadHints(scope: scope, canGoBack: back != nil, switches: switches) }
                 }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { scope.bounds = $0 }
@@ -573,7 +573,7 @@ private struct PadHints: View {
             if shows || holdsRoom {
                 let glyphs = focus.glyphs
                 let adjusts = scope.focus.flatMap { scope.targets[$0] }?.adjusts == true
-                HStack(spacing: 18) {
+                HStack(spacing: Space.related) {
                     hint("Select", glyphs.select)
                     if adjusts { hint("Change", "dpad.fill") }
                     if canGoBack { hint("Back", glyphs.back) }
@@ -593,7 +593,8 @@ private struct PadHints: View {
 
     /// The glyph a size up from its word, the button in a lighter tone than its mark.
     private func hint(_ title: String, _ symbols: String...) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: Space.bond) {
+            // Optical: a pair of glyphs (L1 R1) reads as one mark; 2 pt only keeps them from touching.
             HStack(spacing: 2) {
                 ForEach(symbols, id: \.self) { Image(systemName: $0) }
             }
@@ -612,14 +613,14 @@ private struct HintsBackground: ViewModifier {
         switch level {
         case .window:
             content
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+                .padding(.horizontal, Space.inset)
+                .padding(.vertical, Space.item)
                 .glassEffect(.regular, in: .capsule)
-                .padding(.bottom, 16)
+                .padding(.bottom, Space.inset)
         case .sheet:
             content
                 .foregroundStyle(.secondary)
-                .padding(.bottom, 20)
+                .padding(.bottom, Space.group)
         }
     }
 }

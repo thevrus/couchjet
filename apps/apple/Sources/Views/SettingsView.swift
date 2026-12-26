@@ -407,9 +407,9 @@ private struct AccountRow: View {
     let onlineID: String?
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Space.bond) {
             AccountBadge(size: 34)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: Space.bond) {
                 Text(isSignedIn ? onlineID ?? "PlayStation Network" : "Sign In")
                     .font(.headline)
                     .lineLimit(1)
@@ -418,7 +418,7 @@ private struct AccountRow: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, Space.bond)
         .accessibilityElement(children: .combine)
     }
 }
@@ -453,7 +453,7 @@ private struct AccountPage: View {
     var body: some View {
         Form {
             Section {
-                VStack(spacing: 8) {
+                VStack(spacing: Space.item) {
                     AccountBadge(size: 64)
                     Text(isSignedIn ? onlineID ?? "PlayStation Network" : "PlayStation Network")
                         .font(.title2.bold())
@@ -470,7 +470,7 @@ private struct AccountPage: View {
                             .buttonStyle(.glassProminent)
                             .controlSize(.large)
                             .padTarget("signIn", isDefault: ringStartsHere, action: signIn)
-                            .padding(.top, 6)
+                            .padding(.top, Space.bond)
                     } else if onlineID == nil {
                         // A sign-in from before the name was kept. Nothing else can fetch it:
                         // the sign-in keeps no token to ask Sony with.
@@ -480,18 +480,18 @@ private struct AccountPage: View {
                         Button("Sign In Again…", action: signIn)
                             .buttonStyle(.glass)
                             .padTarget("signIn", isDefault: ringStartsHere, action: signIn)
-                            .padding(.top, 2)
+                            .padding(.top, Space.bond)
                     }
                     if isSignedIn {
                         // Consoles already set up keep working; only play over the internet stops.
                         Button("Sign Out", role: .destructive, action: Pairing.signOut)
                             .buttonStyle(.glass)
                             .padTarget("signOut", action: Pairing.signOut)
-                            .padding(.top, 6)
+                            .padding(.top, Space.bond)
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+                .padding(.vertical, Space.related)
             }
             Section {
                 if paired.isEmpty {
@@ -583,13 +583,13 @@ private struct ConsoleLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Space.bond) {
                 Text(console.name)
                 Text(library.statusLine(console))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: Space.item)
             Button(library.liveStream(console.id) == nil ? "Play" : "Show Game", action: play)
                 .padTarget("play-\(console.id)", shape: .button, action: play)
         }
@@ -810,7 +810,7 @@ private struct ControllerPage: View {
                         }
                     } else {
                         // Said rather than hidden, so nobody looks for a switch that isn't there.
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: Space.bond) {
                             Text("Triggers that push back")
                             Text("This controller can’t do it: L2 and R2 won’t get stiffer or click in games. It needs a PS5 controller.")
                                 .font(.subheadline)
@@ -1074,7 +1074,7 @@ private struct HelpPage: View {
         Form {
             Section {
                 HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: Space.bond) {
                         Text("Report a problem")
                         Text(copied
                             ? "Copied. Paste it into your report."
@@ -1083,7 +1083,7 @@ private struct HelpPage: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    Spacer(minLength: 8)
+                    Spacer(minLength: Space.item)
                     Button("Copy Report", action: copy)
                         .padTarget("copyReport", shape: .button, action: copy)
                 }
@@ -1110,7 +1110,7 @@ private struct SpeedCheck: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Space.bond) {
                 Text(checking ? "Checking…" : "Check this \(ThisDevice.name)’s connection")
                 if let text = result ?? (checking ? nil : "Tells you if your Wi-Fi is fast enough to play.") {
                     Text(text)
@@ -1119,7 +1119,7 @@ private struct SpeedCheck: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: Space.item)
             Button("Check", action: check)
                 .padTarget("speedCheck", shape: .button, action: check)
                 .disabled(checking)
@@ -1202,7 +1202,7 @@ private struct DriftCheck: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Space.bond) {
                 Text(controllers.isCheckingDrift ? "Let go of both sticks…" : "Check if a stick moves by itself")
                 if let note = note ?? (controllers.isCheckingDrift ? nil : "Finds a stick that drifts and makes games ignore it.") {
                     Text(note)
@@ -1211,7 +1211,7 @@ private struct DriftCheck: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: Space.item)
             if !fixed.isEmpty, !controllers.isCheckingDrift {
                 Button("Turn Off Fix") { controllers.resetDeadzone() }
                     .padTarget("driftFixOff", shape: .button) { controllers.resetDeadzone() }
@@ -1259,7 +1259,7 @@ private struct TriggerCheck: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Space.bond) {
                 Text(controllers.isCheckingTriggers ? "Press both triggers now" : "Feel the triggers")
                 do {
                     let note = note ?? "Tightens both triggers for a few seconds, so you know they work."
@@ -1269,7 +1269,7 @@ private struct TriggerCheck: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: Space.item)
             Button("Try") { controllers.checkTriggers() }
                 .padTarget("triggerCheck", shape: .button) { controllers.checkTriggers() }
                 .disabled(controllers.isCheckingTriggers || controllers.isStreaming)
@@ -1289,20 +1289,20 @@ private struct ControllerStatus: View {
     let pad: Controllers.Pad?
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Space.bond) {
             Image(systemName: pad == nil ? "gamecontroller" : "gamecontroller.fill")
                 .font(.title2)
                 .foregroundStyle(pad == nil ? .secondary : .primary)
                 .frame(width: 32)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Space.bond) {
                 Text(pad?.name ?? "No controller connected")
                 Text(detail)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: Space.item)
             if pad == nil {
                 #if os(macOS)
                 Button("Bluetooth Settings…") { Controllers.openBluetoothSettings() }
@@ -1313,7 +1313,7 @@ private struct ControllerStatus: View {
                 BatteryGauge(level: level, charging: pad?.charging ?? false)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, Space.bond)
         .accessibilityElement(children: .combine)
     }
 
@@ -1331,7 +1331,7 @@ private struct BatteryGauge: View {
     let charging: Bool
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: Space.bond) {
             Text(Double(level), format: .percent.precision(.fractionLength(0)))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)

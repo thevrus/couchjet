@@ -61,7 +61,7 @@ use objc2_video_toolbox::{
 
 use super::hud::Hud;
 use super::still::Locked;
-use super::{Counters, Frame, FrameTimes, Shared, interactive_qos, lock, present};
+use super::{Counters, Frame, FrameTimes, Shared, interactive_qos, lock, present, realtime};
 use crate::dedup::{Detector, Seen};
 use crate::pace::{self, Arrival, DueFrame, DueVerdict, Gone, Pacer, Turn};
 
@@ -82,6 +82,14 @@ const OUTPUTS: usize = 6;
 
 /// How often the idle thread checks whether the sink is gone.
 const POLL: Duration = Duration::from_millis(100);
+
+/// What the second thread asks of the scheduler: woken for a slot, at the closest every refresh
+/// of a 120 Hz display, it usually encodes one draw (a new picture size also rebuilds the
+/// scaler), and should be through before a generated frame counts as late
+/// ([`pace::GENERATED_LATE`]). The system takes no less work than half the limit.
+const SHOW_PERIOD: Duration = Duration::from_micros(8_333);
+const SHOW_WORK: Duration = Duration::from_millis(2);
+const SHOW_WITHIN: Duration = Duration::from_millis(4);
 
 /// Real frames between two lines of the progress report on stderr.
 const REPORT_EVERY: u32 = 300;
@@ -325,6 +333,8 @@ impl FrameGen {
     /// time, so the frame-generation thread never waits on the clock.
     fn show(&self, shared: &Weak<Shared>) {
         interactive_qos();
+        // The class alone wakes it milliseconds after the time asked for. Refused, it still works.
+        realtime::set_current(SHOW_PERIOD, SHOW_WORK, SHOW_WITHIN);
         let mut due = lock(&self.due);
         loop {
             let Some(strong) = shared.upgrade() else {

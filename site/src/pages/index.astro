@@ -96,16 +96,16 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
   <Hero />
 
   <main>
-    <section id="play" class="band relative pb-0">
+    <section id="play" class="relative pt-section">
       <div class="wrap">
         <h2 class="max-w-[52rem] font-display text-h2 font-bold tracking-heading text-ink">
           30 on the console.<br /><span class="text-sunset"><span class="sr-only">60</span><span data-count="60" class="tabular-nums" aria-hidden="true">60</span> on your Mac.</span>
         </h2>
-        <p class="mt-6 max-w-[40rem] text-lead text-pretty text-ink/88">
+        <p class="mt-group max-w-[40rem] text-lead text-pretty text-ink/88">
           Someone else has the TV, or the console is in another room? Keep playing on your Mac. GTA&nbsp;6 runs at 30&nbsp;fps on the console. Smoother motion shows it at 60. It adds a little delay, so turn it off for competitive games. <a href="/guides/ps5-remote-play-on-mac" class="text-deep underline decoration-from-font underline-offset-[0.18em]">Set up Remote Play on your Mac</a>.
         </p>
       </div>
-      <div class="wrap mt-[clamp(2rem,4vw,3.5rem)]">
+      <div class="wrap mt-region">
         <div class="ipad">
           <div class="ipad-body">
             <!-- Apple Pencil Pro held by the magnets on the camera edge, drawn to scale (166 x 8.9 mm against a 281.6 mm iPad). -->
@@ -179,24 +179,24 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
       </div>
     </section>
 
-    <section id="features" class="band mt-[clamp(4rem,10vh,7rem)] bg-black" style="--color-ink: #fff">
+    <section id="features" class="mt-section py-section bg-black" style="--color-ink: #fff">
       <div class="wrap">
         <div>
           <h2 class="max-w-[40rem] font-display text-h2 font-bold tracking-heading text-ink">
             Everything the console does. Nothing in the way.
           </h2>
-          <p class="mt-6 max-w-[40rem] text-lead text-ink/88">
+          <p class="mt-group max-w-[40rem] text-lead text-ink/88">
             Couchjet streams your own PS5 over home Wi-Fi, with Smoother motion, DualSense and Xbox controllers, and a check before each game that tells you what to fix.
           </p>
         </div>
 
-        <div class="mt-[clamp(3rem,8vh,6rem)] grid grid-cols-1 gap-y-6 sm:grid-cols-2 lg:grid-cols-3">
+        <div class="mt-region grid grid-cols-1 gap-x-block gap-y-block sm:grid-cols-2 lg:grid-cols-3">
           {
             small.map((f) => (
-              <article class="feat py-6 pr-8" data-anim={f.anim}>
+              <article class="feat" data-anim={f.anim}>
                 <f.icon size={32} stroke-width={1.75} class="text-ink" aria-hidden="true" />
-                <h3 class="mt-5 font-display text-title font-semibold text-ink">{f.title}</h3>
-                <p class="mt-2 max-w-[22rem] text-ui text-pretty text-ink/88">{f.body}</p>
+                <h3 class="mt-related font-display text-title font-semibold text-ink">{f.title}</h3>
+                <p class="mt-item max-w-[22rem] text-ui text-pretty text-ink/88">{f.body}</p>
               </article>
             ))
           }
@@ -204,16 +204,16 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
       </div>
     </section>
 
-    <section id="compare" class="band">
+    <section id="compare" class="py-section">
       <div class="wrap">
         <h2 class="max-w-[52rem] font-display text-h2 font-bold tracking-heading text-ink">
           Couchjet vs. PlayStation Remote Play
         </h2>
-        <p class="mt-6 max-w-[40rem] text-lead text-ink/88">
+        <p class="mt-group max-w-[40rem] text-lead text-ink/88">
           Everything Sony&rsquo;s PS Remote Play app does for your own console, plus what it doesn&rsquo;t: Smoother motion, Picture in Picture, keyboard and mouse, Xbox controllers and button remapping. All free.
         </p>
 
-        <table class="compare mt-[clamp(2rem,5vh,3.5rem)] w-full table-fixed border-collapse text-left">
+        <table class="compare mt-region w-full table-fixed border-collapse text-left">
           <colgroup>
             <col />
             <col class="w-[4.5rem] sm:w-[10rem]" />
@@ -222,28 +222,28 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
           <thead>
             <tr>
               <th scope="col" class="compare-head"><span class="sr-only">Feature</span></th>
-              <th scope="col" class="compare-head px-1 pt-5 pb-4 text-center align-middle text-ink/88 sm:align-bottom">
-                <svg class="mx-auto sm:mb-2" viewBox="0 0 24 24" width="26" height="26" fill="currentColor" aria-hidden="true"><path d="M8.984 2.596v17.547l3.915 1.261V6.688c0-.69.304-1.151.794-.991.636.18.76.814.76 1.505v5.875c2.441 1.193 4.362-.002 4.362-3.152 0-3.237-1.126-4.675-4.438-5.827-1.307-.448-3.728-1.186-5.39-1.502zm4.656 16.241l6.296-2.275c.715-.258.826-.625.246-.818-.586-.192-1.637-.139-2.357.123l-4.205 1.5V14.98l.24-.085s1.201-.42 2.913-.615c1.696-.18 3.785.03 5.437.661 1.848.601 2.04 1.472 1.576 2.072-.465.6-1.622 1.036-1.622 1.036l-8.544 3.107V18.86zM1.807 18.6c-1.9-.545-2.214-1.668-1.352-2.32.801-.586 2.16-1.052 2.16-1.052l5.615-2.013v2.313L4.205 17c-.705.271-.825.632-.239.826.586.195 1.637.15 2.343-.12L8.247 17v2.074c-.12.03-.256.044-.39.073-1.939.331-3.996.196-6.038-.479z"/></svg>
+              <th scope="col" class="compare-head px-bond py-inset text-center align-middle text-ink/88 sm:align-bottom">
+                <svg class="mx-auto sm:mb-item" viewBox="0 0 24 24" width="26" height="26" fill="currentColor" aria-hidden="true"><path d="M8.984 2.596v17.547l3.915 1.261V6.688c0-.69.304-1.151.794-.991.636.18.76.814.76 1.505v5.875c2.441 1.193 4.362-.002 4.362-3.152 0-3.237-1.126-4.675-4.438-5.827-1.307-.448-3.728-1.186-5.39-1.502zm4.656 16.241l6.296-2.275c.715-.258.826-.625.246-.818-.586-.192-1.637-.139-2.357.123l-4.205 1.5V14.98l.24-.085s1.201-.42 2.913-.615c1.696-.18 3.785.03 5.437.661 1.848.601 2.04 1.472 1.576 2.072-.465.6-1.622 1.036-1.622 1.036l-8.544 3.107V18.86zM1.807 18.6c-1.9-.545-2.214-1.668-1.352-2.32.801-.586 2.16-1.052 2.16-1.052l5.615-2.013v2.313L4.205 17c-.705.271-.825.632-.239.826.586.195 1.637.15 2.343-.12L8.247 17v2.074c-.12.03-.256.044-.39.073-1.939.331-3.996.196-6.038-.479z"/></svg>
                 <span class="block text-caption leading-tight font-semibold max-sm:sr-only sm:text-body">PS Remote Play</span>
               </th>
-              <th scope="col" class="compare-head win-head rounded-t-2xl px-1 pt-5 pb-4 text-center align-middle text-orange sm:align-bottom">
+              <th scope="col" class="compare-head win-head rounded-t-2xl px-bond py-inset text-center align-middle text-orange sm:align-bottom">
                 <span class="block font-logo text-[1.25rem] font-normal leading-none tracking-logo uppercase sm:text-[2.25rem]">Couchjet</span>
               </th>
               </tr>
           </thead>
           <tbody>
-            <tr><th scope="rowgroup" class="pt-10 pb-4 text-left font-display text-h3 font-semibold tracking-title text-ink">In both</th><td class="sony"></td><td class="win"></td></tr>
+            <tr><th scope="rowgroup" class="pt-block pb-related text-left font-display text-h3 font-semibold tracking-title text-ink">In both</th><td class="sony"></td><td class="win"></td></tr>
             {both.map((f) => (
               <tr class="border-t border-ink/12">
-                <th scope="row" class="py-5 pr-4 text-ui font-normal text-ink sm:text-body">{f}</th>
+                <th scope="row" class="py-inset pr-inset text-ui font-normal text-ink sm:text-body">{f}</th>
                 <td class="text-center"><svg class="mx-auto text-ink/88" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Yes"><path d="M5 12.8l4.4 4.4L19 7.4"/></svg></td>
                 <td class="win text-center"><svg class="mx-auto text-orange" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Yes"><path d="M5 12.8l4.4 4.4L19 7.4"/></svg></td>
               </tr>
             ))}
-            <tr><th scope="rowgroup" class="pt-[4.5rem] pb-4 text-left font-display text-h3 font-semibold tracking-title text-ink">Only in Couchjet</th><td class="sony"></td><td class="win"></td></tr>
+            <tr><th scope="rowgroup" class="pt-region pb-related text-left font-display text-h3 font-semibold tracking-title text-ink">Only in Couchjet</th><td class="sony"></td><td class="win"></td></tr>
             {only.map((f) => (
               <tr class="border-t border-ink/12">
-                <th scope="row" class="py-5 pr-4 text-ui font-normal text-ink sm:text-body">{f}</th>
+                <th scope="row" class="py-inset pr-inset text-ui font-normal text-ink sm:text-body">{f}</th>
                 <td class="text-center"><span class="text-[1.25rem] leading-none text-ink/55" role="img" aria-label="Not listed">&ndash;</span></td>
                 <td class="win text-center"><svg class="mx-auto text-orange" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Yes"><path d="M5 12.8l4.4 4.4L19 7.4"/></svg></td>
               </tr>
@@ -251,7 +251,7 @@ const pencilCone = Array.from({ length: 28 }, (_, i) => {
           </tbody>
         </table>
 
-        <p class="mt-10 max-w-[30rem] text-caption text-ink/88">
+        <p class="mt-block max-w-[30rem] text-caption text-ink/88">
           The Sony column follows what PlayStation&rsquo;s Remote Play pages for PC and Mac list, read on 30&nbsp;November 2026. A dash means the pages don&rsquo;t list it. Picture in Picture and keyboard and mouse on Mac have passed automated checks but not yet hands-on play. Couchjet is not affiliated with Sony Interactive Entertainment. <a href="/guides/ps5-remote-play-apps-compared" class="text-deep underline decoration-from-font underline-offset-[0.18em]">See how five Remote Play apps compare</a>.
         </p>
       </div>

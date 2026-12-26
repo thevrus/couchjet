@@ -42,7 +42,7 @@ struct PairingSheet: View {
                     canSubmit: code.count == 8 && localAccountID != nil,
                     submit: { Task { await pair() } }
                 ) {
-                    VStack(spacing: 10) {
+                    VStack(spacing: Space.related) {
                         TextField("Account ID", text: $manualId)
                             .textFieldStyle(.plain)
                             .font(.body.monospaced())
@@ -111,7 +111,7 @@ struct PairingSheet: View {
                     primaryTitle: "Set Up", isBusy: isPairing, canSubmit: code.count == 8,
                     submit: { Task { await pair() } }
                 ) {
-                    VStack(spacing: 10) {
+                    VStack(spacing: Space.related) {
                         CodeField(code: $code, isDisabled: isPairing)
                             .focused($focused)
                             .onChange(of: code) { error = nil }
@@ -225,7 +225,7 @@ private struct CodeField: View {
         .font(.system(size: size, weight: .semibold, design: .monospaced))
         .tracking(4)
         .multilineTextAlignment(.center)
-        .padding(.vertical, 12)
+        .padding(.vertical, Space.related)
         .background(.quinary, in: .rect(cornerRadius: 12))
         #if os(iOS)
         .keyboardType(.numberPad)
@@ -298,7 +298,7 @@ private struct PasscodeField: View {
         .font(.system(size: size, weight: .semibold, design: .monospaced))
         .tracking(8)
         .multilineTextAlignment(.center)
-        .padding(.vertical, 12)
+        .padding(.vertical, Space.related)
         .background(.quinary, in: .rect(cornerRadius: 12))
         #if os(iOS)
         .keyboardType(.numberPad)
@@ -333,7 +333,7 @@ struct AddConsoleSheet: View {
             .textFieldStyle(.plain)
             .font(.system(size: addressSize, weight: .semibold, design: .monospaced))
             .multilineTextAlignment(.center)
-            .padding(.vertical, 12)
+            .padding(.vertical, Space.related)
             .background(.quinary, in: .rect(cornerRadius: 12))
             #if os(iOS)
             .keyboardType(.decimalPad)
@@ -410,24 +410,24 @@ struct FeedbackSheet: View {
             primaryTitle: "Send", isBusy: phase == .sending, canSubmit: hasText && phase == .editing,
             submit: send
         ) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: Space.related) {
                 TextEditor(text: $message)
                     .font(.body)
                     .scrollContentBackground(.hidden)
                     .focused($focused)
-                    .padding(8)
+                    .padding(Space.item)
                     .frame(height: 160)
                     .background(.background, in: .rect(cornerRadius: 8))
                     .overlay(alignment: .topLeading) {
                         if message.isEmpty {
                             Text("Describe your feedback…")
                                 .foregroundStyle(.tertiary)
-                                .padding(.horizontal, 13)
-                                // iOS's TextEditor adds its own 8 pt above the first line.
+                                .padding(.horizontal, Space.item + 5)
+                                // Lines up with the editor's text: its padding plus the text view's own inset (5 pt line-fragment padding on the side; iOS's TextEditor adds 8 pt above the first line).
                                 #if os(iOS)
-                                .padding(.vertical, 16)
+                                .padding(.vertical, Space.item + 8)
                                 #else
-                                .padding(.vertical, 8)
+                                .padding(.vertical, Space.item)
                                 #endif
                                 .allowsHitTesting(false)
                         }
@@ -436,7 +436,7 @@ struct FeedbackSheet: View {
                     .disabled(phase != .editing)
                     .onChange(of: message) { error = nil }
                 Toggle(isOn: $includesReport) {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: Space.bond) {
                         Text("Include a diagnostics report")
                         Text("App and system versions, your settings and the last minute of your last game. Your console’s name, addresses and keys are left out.")
                             .font(.callout)
@@ -496,21 +496,21 @@ private struct FormSheet<Field: View>: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: Space.none) {
             Text(title)
                 .font(.title2.weight(.bold))
             Text(instructions)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 6)
+                .padding(.top, Space.item)
 
             field
-                .padding(.top, 20)
+                .padding(.top, Space.group)
 
             Text(message ?? " ")
                 .font(.callout)
                 .foregroundStyle(isError ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-                .padding(.top, 8)
+                .padding(.top, Space.item)
                 .accessibilityHidden(message == nil)
 
             HStack {
@@ -534,9 +534,9 @@ private struct FormSheet<Field: View>: View {
                 .disabled(!canSubmit || isBusy)
             }
             .controlSize(.large)
-            .padding(.top, 14)
+            .padding(.top, Space.inset)
         }
-        .padding(28)
+        .padding(Space.group)
         #if os(macOS)
         .frame(width: 440)
         #else

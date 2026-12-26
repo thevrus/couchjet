@@ -333,7 +333,7 @@ struct StreamView: View {
                     toggleSound: { soundMuted.toggle() }, pressPS: { controllers.tap(Controllers.psBit) },
                     openMenu: toggleQuickMenu, pictureInPicture: pipAction, end: { dismiss() },
                     endAndRest: endAndRest)
-                    .padding(.top, 14)
+                    .padding(.top, Space.related)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
         }
@@ -1106,7 +1106,7 @@ private struct ConnectingView: View {
                 .allowsHitTesting(false)
 
             // Inside the ring and no wider than its clear middle, so no name runs over the streams.
-            VStack(spacing: 0) {
+            VStack(spacing: Space.none) {
                 Text(console.name)
                     .screenTitle()
                     .multilineTextAlignment(.center)
@@ -1124,13 +1124,13 @@ private struct ConnectingView: View {
                         .contentTransition(.opacity)
                         .animation(.smooth(duration: 0.3), value: step)
                         .accessibilityAddTraits(.updatesFrequently)
-                        .padding(.top, 6)
+                        .padding(.top, Space.item)
                     Button("Cancel", action: cancel)
                         .buttonStyle(.glass)
                         .controlSize(.large)
                         .keyboardShortcut(.cancelAction)
                         .disabled(arriving)
-                        .padding(.top, 28)
+                        .padding(.top, Space.block)
                 }
                 .opacity(lift ? 0 : 1)
                 .offset(y: lift ? 10 : 0)
@@ -1385,7 +1385,7 @@ private struct PiPControls: View {
                                 small: true, action: expand)
             }
         }
-        .padding(10)
+        .padding(Space.item)
         // Keeps the buttons readable over a bright game.
         .background(alignment: .top) {
             LinearGradient(colors: [.black.opacity(0.35), .clear], startPoint: .top, endPoint: .bottom)
@@ -1400,13 +1400,12 @@ private struct Reconnecting: View {
     var body: some View {
         ZStack {
             Color.black.opacity(0.55)
-            VStack(spacing: 14) {
+            VStack(spacing: Space.related) {
                 ProgressView().controlSize(.small)
                 Text("Reconnecting…")
                     .font(.title3.weight(.medium))
             }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 20)
+            .padding(Space.group)
             .glassEffect(.regular, in: .rect(cornerRadius: 28))
         }
         .ignoresSafeArea()
@@ -1582,10 +1581,10 @@ private struct HUD: View {
     }
 
     var body: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
+        GlassEffectContainer(spacing: Space.item) {
+            HStack(spacing: Space.item) {
                 Button { showDetails.toggle() } label: {
-                    HStack(spacing: 10) {
+                    HStack(spacing: Space.item) {
                         Label(statusText, systemImage: statusIcon)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -1602,7 +1601,7 @@ private struct HUD: View {
                         }
                     }
                     .font(.body.weight(.semibold))
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, Space.inset)
                     #if os(iOS)
                     .frame(minHeight: 44)
                     #else
@@ -1627,7 +1626,7 @@ private struct HUD: View {
                             .foregroundStyle(BatteryGlyph.isLow(level: level, charging: pad.charging) ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
                     }
                     .font(.body.weight(.semibold))
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, Space.inset)
                     #if os(iOS)
                     .frame(minHeight: 44)
                     #else
@@ -1851,11 +1850,11 @@ private struct SwitchingPicture: View {
             // Frosts the frozen frame; the dim keeps the words readable on bright scenes.
             Rectangle().fill(.ultraThinMaterial).opacity(0.6).ignoresSafeArea()
             Rectangle().fill(.black.opacity(0.3)).ignoresSafeArea()
-            VStack(spacing: 10) {
+            VStack(spacing: Space.item) {
                 ProgressView().controlSize(.large)
                 Text("Switching to \(to)…")
                     .font(.title3.weight(.semibold))
-                    .padding(.top, 6)
+                    .padding(.top, Space.item)
                 Text("Back in a few seconds. Your game keeps running.")
                     .foregroundStyle(.secondary)
             }

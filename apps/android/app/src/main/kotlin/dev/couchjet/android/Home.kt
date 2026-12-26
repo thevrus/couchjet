@@ -188,8 +188,8 @@ fun Home(library: Library, pad: HomePad, settingsShown: Boolean, onSettings: () 
     GlassCircle(
         onClick = onSettings,
         label = "Settings",
-        size = 44.dp,
-        modifier = Modifier.align(Alignment.TopEnd).windowInsetsPadding(Layout.safe).padding(top = 8.dp, end = Layout.gutter - 8.dp),
+        size = SettingsCircle,
+        modifier = Modifier.align(Alignment.TopEnd).windowInsetsPadding(Layout.safe).padding(top = Space.Item, end = Layout.gutter - Space.Item),
     ) { GearGlyph() }
     }
     }
@@ -209,7 +209,8 @@ private fun ConsolePage(library: Library, console: Console, onAdd: () -> Unit, o
         val switcher = library.consoles.size > 1
         // Side by side when they fit, stacked when the screen is narrow.
         val beside = maxWidth >= 600.dp
-        // The hero fills the first screen above the two rows, which sit whole on the fold.
+        // The hero fills the first screen above the two rows, which sit whole on the fold. The
+        // figures are a height budget for the rows and the switcher (and a floor), not spacing.
         val hero = (maxHeight - (if (beside) 120.dp else 200.dp) - if (switcher) 52.dp else 0.dp).coerceAtLeast(300.dp)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             if (switcher) ConsoleSwitcher(library)
@@ -231,14 +232,15 @@ private fun ConsolePage(library: Library, console: Console, onAdd: () -> Unit, o
             }
             // Nothing to say about the connection or the controller until the console is set up.
             if (console.isPaired || console.playsOverInternet) {
-                val rows = Modifier.padding(horizontal = Layout.gutter).padding(top = 8.dp, bottom = Layout.gutter)
+                // The hero's own bottom padding is the gap above these.
+                val rows = Modifier.padding(horizontal = Layout.gutter).padding(bottom = Layout.gutter)
                 if (beside) {
-                    Row(rows, horizontalArrangement = Arrangement.spacedBy(48.dp)) {
+                    Row(rows, horizontalArrangement = Arrangement.spacedBy(Space.Block)) {
                         Box(Modifier.weight(1f, fill = false)) { ConnectionRow(console) }
                         Box(Modifier.weight(1f, fill = false)) { ControllerRow() }
                     }
                 } else {
-                    Column(rows, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Column(rows, verticalArrangement = Arrangement.spacedBy(Space.Group)) {
                         ConnectionRow(console)
                         ControllerRow()
                     }
@@ -249,11 +251,17 @@ private fun ConsolePage(library: Library, console: Console, onAdd: () -> Unit, o
     }
 }
 
+/** The Settings circle at the top right. */
+private val SettingsCircle = 44.dp
+
 /** Every console's name; the one showing is bright, the rest quiet. */
 @Composable
 private fun ConsoleSwitcher(library: Library) {
     Row(
-        Modifier.fillMaxWidth().padding(end = 60.dp).horizontalScroll(rememberScrollState()).padding(horizontal = Layout.gutter - 12.dp, vertical = 8.dp),
+        // Clear of the Settings circle at the end; each name's own padding is pulled back so the
+        // first one lines up with the gutter.
+        Modifier.fillMaxWidth().padding(end = SettingsCircle + Space.Inset).horizontalScroll(rememberScrollState())
+            .padding(horizontal = Layout.gutter - Space.Related, vertical = Space.Item),
     ) {
         for (c in library.consoles) {
             val on = c.id == library.selected
@@ -267,7 +275,7 @@ private fun ConsoleSwitcher(library: Library) {
                     .squish(source)
                     .focusRing(source, RoundedCornerShape(Corner.field))
                     .clickable(source, indication = null, role = Role.Tab) { library.select(c.id) }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = Space.Related, vertical = Space.Related),
             )
         }
     }
@@ -280,7 +288,7 @@ private fun Hero(library: Library, console: Console, live: LiveSession?, onAdd: 
     var menu by remember { mutableStateOf(false) }
     // "Played 2 hours ago" goes stale on a screen left open, so it is read again each minute.
     val minute by produceState(0) { while (true) { delay(60_000); value++ } }
-    Column(Modifier.fillMaxWidth().padding(horizontal = Layout.gutter).padding(bottom = 28.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = Layout.gutter).padding(bottom = Space.Region)) {
         BasicText(
             console.name,
             style = Type.hero.copy(color = Tone.primary),
@@ -290,11 +298,11 @@ private fun Hero(library: Library, console: Console, live: LiveSession?, onAdd: 
         Text(
             remember(console, library.hasScanned, minute, live) { statusLine(library, console, live) },
             style = Type.status, color = Tone.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 2.dp),
+            modifier = Modifier.padding(top = Space.Bond),
         )
         Row(
-            Modifier.padding(top = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.padding(top = Space.Group),
+            horizontalArrangement = Arrangement.spacedBy(Space.Item),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (console.remotePlayIsOff) {
@@ -324,7 +332,7 @@ private fun Hero(library: Library, console: Console, live: LiveSession?, onAdd: 
                 ) {
                     // The Mac's order: what is done to this console, taking it off the list set
                     // apart, then the list's own action. Search and Settings have no menu bar here.
-                    val rule = @Composable { HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Tone.line) }
+                    val rule = @Composable { HorizontalDivider(Modifier.padding(vertical = Space.Bond), color = Tone.line) }
                     // Setup happens on the console's own network; one known only from the account isn't on it.
                     if (console.isPaired && !console.isInternetOnly) {
                         DropdownMenuItem(text = { Text("Set Up Again…") }, onClick = {
@@ -377,14 +385,14 @@ private fun Hero(library: Library, console: Console, live: LiveSession?, onAdd: 
             Text(
                 it,
                 style = Type.callout, color = Tone.secondary,
-                modifier = Modifier.padding(top = 12.dp).widthIn(max = 420.dp),
+                modifier = Modifier.padding(top = Space.Related).widthIn(max = 420.dp),
             )
             // The hint says to search again, and the menu is a long way to go for it.
             if (console.remotePlayIsOff) {
                 QuietButton(
                     "Search Again", { if (!library.isScanning) scope.launch { library.scan(askAccount = true) } },
                     // Stays enabled so the remote keeps its focus here while a search runs.
-                    modifier = Modifier.offset(x = (-12).dp), prominent = true,
+                    modifier = Modifier.offset(x = -QuietPad), prominent = true,
                 )
             }
         }
@@ -397,11 +405,11 @@ private fun Hero(library: Library, console: Console, live: LiveSession?, onAdd: 
  */
 @Composable
 private fun SignInOffer(onSignIn: () -> Unit, onDismiss: () -> Unit) {
-    Column(Modifier.padding(top = 12.dp).widthIn(max = 420.dp)) {
+    Column(Modifier.padding(top = Space.Related).widthIn(max = 420.dp)) {
         Text(SIGN_IN_OFFER, style = Type.callout, color = Tone.secondary)
         // The quiet buttons carry their own padding (which is also the gap above them); pulled
         // left so the first word lines up with the text.
-        Row(Modifier.offset(x = (-12).dp)) {
+        Row(Modifier.offset(x = -QuietPad)) {
             QuietButton("Sign In…", onSignIn, prominent = true)
             QuietButton("Not Now", onDismiss)
         }
@@ -495,11 +503,11 @@ private fun playOverInternet(context: Context, c: Console) {
 @Composable
 private fun InfoRow(icon: @Composable () -> Unit, headline: String, dim: Boolean, detail: @Composable () -> Unit) {
     // One element for a screen reader, as on Apple: the headline, then what it means.
-    Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(Space.Item)) {
         // As tall as the headline's line (at the system's font size), so the icon sits on it
         // with one line under it or two.
         Box(Modifier.size(28.dp, lineHeight(Type.headline)), contentAlignment = Alignment.Center) { icon() }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(Space.Bond)) {
             Text(headline, style = Type.headline, color = if (dim) Tone.secondary else Tone.primary)
             detail()
         }
@@ -623,7 +631,7 @@ private fun Battery(level: Float, charging: Boolean) {
     val state = if (charging) "Charging" else if (low) "Low battery" else null
     Row(
         Modifier.clearAndSetSemantics { contentDescription = state?.let { "$it, $percent%" } ?: "Battery $percent%" },
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(Space.Bond),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BatteryGlyph(level, charging, if (low) Tone.danger else Tone.secondary)
@@ -778,8 +786,8 @@ fun MessageScreen(
             Text(title, style = Type.screen, color = Tone.primary, textAlign = TextAlign.Center)
             progress?.let {
                 Row(
-                    Modifier.padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Modifier.padding(top = Space.Item),
+                    horizontalArrangement = Arrangement.spacedBy(Space.Bond),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Spinner()
@@ -789,16 +797,16 @@ fun MessageScreen(
             message?.let {
                 Text(
                     it, style = Type.body, color = Tone.secondary, textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 8.dp).widthIn(max = 380.dp),
+                    modifier = Modifier.padding(top = Space.Item).widthIn(max = 380.dp),
                 )
             }
             if (steps.isNotEmpty()) {
                 Column(
-                    Modifier.padding(top = 24.dp).widthIn(max = 380.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    Modifier.padding(top = Space.Group).widthIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(Space.Related),
                 ) {
                     for (step in steps) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(Space.Item)) {
                             // As tall as the text's first line, so the glyph sits on it beside one line or two.
                             Box(Modifier.size(24.dp, lineHeight(Type.body)), contentAlignment = Alignment.Center) { step.glyph() }
                             Text(step.text, style = Type.body, color = Tone.primary)
@@ -809,8 +817,8 @@ fun MessageScreen(
             primary?.let { (title, run) ->
                 Column(
                     // Apple's 280, wider only when a label at a large font size needs it.
-                    Modifier.padding(top = 32.dp).widthIn(min = 280.dp).width(IntrinsicSize.Max),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    Modifier.padding(top = Space.Block).widthIn(min = 280.dp).width(IntrinsicSize.Max),
+                    verticalArrangement = Arrangement.spacedBy(Space.Related),
                 ) {
                     // Equal width and height: the primary on top in white, the others the same
                     // shape in plain glass, so they read as one set with an order.
@@ -858,7 +866,7 @@ private fun AddConsoleSheet(library: Library, close: () -> Unit) {
             Text("Add PlayStation", style = Type.title2)
             Text(
                 "Type its IP address. On the PlayStation, it’s under Settings ›\u00A0Network ›\u00A0Connection Status.",
-                style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = 6.dp),
+                style = Type.body, color = Tone.secondary, modifier = Modifier.padding(top = Space.Item),
             )
             BasicTextField(
                 state = typed,
@@ -876,9 +884,9 @@ private fun AddConsoleSheet(library: Library, close: () -> Unit) {
                 onKeyboardAction = { submit() },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 20.dp)
+                    .padding(top = Space.Group)
                     .field()
-                    .padding(vertical = 12.dp)
+                    .padding(vertical = Space.Related)
                     .semantics { contentDescription = "IP address" },
                 decorator = { inner ->
                     Box(contentAlignment = Alignment.Center) {

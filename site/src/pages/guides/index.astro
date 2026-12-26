@@ -19,16 +19,16 @@ const description =
   breadcrumbs={[{ name: "Couchjet", path: "/" }, { name: "Guides" }]}
 >
   <p class="text-lead text-ink/88">Setting up and tuning PS5 Remote Play, with the checks we ran and the ones we haven&rsquo;t.</p>
-  <ul class="mt-10 border-t border-ink/10">
+  <ul class="mt-block border-t border-ink/10">
     {
       guides.map((g) => (
         <li class="border-b border-ink/10">
-          <a href={guidePath(g.id)} class="group block py-6 !no-underline">
+          <a href={guidePath(g.id)} class="group block py-group !no-underline">
             <span class="block font-display text-title font-semibold text-ink transition-colors group-hover:text-deep">
               {g.data.h1}
-              {g.data.draft && <span class="ml-2 text-ui font-normal text-ink/88">(draft)</span>}
+              {g.data.draft && <span class="ml-item text-ui font-normal text-ink/88">(draft)</span>}
             </span>
-            <span class="mt-1.5 block max-w-[36rem] text-ui text-ink/88">{g.data.description}</span>
+            <span class="mt-bond block max-w-[36rem] text-ui text-ink/88">{g.data.description}</span>
           </a>
         </li>
       ))

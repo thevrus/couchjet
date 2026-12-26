@@ -75,11 +75,43 @@ fn mul_add_region(dst: &mut [u8], src: &[u8], c: u8) {
     match c {
         0 => {}
         1 => dst.iter_mut().zip(src).for_each(|(d, s)| *d ^= s),
-        _ => {
-            let row = &MUL[c as usize];
-            dst.iter_mut().zip(src).for_each(|(d, s)| *d ^= row[*s as usize]);
+        _ => mul_add_region_c(dst, src, c),
+    }
+}
+
+/// `dst ^= c * src` one byte at a time through the full table.
+fn mul_add_region_scalar(dst: &mut [u8], src: &[u8], c: u8) {
+    let row = &MUL[c as usize];
+    dst.iter_mut().zip(src).for_each(|(d, s)| *d ^= row[*s as usize]);
+}
+
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+use mul_add_region_scalar as mul_add_region_c;
+
+/// `dst ^= c * src`, 16 bytes at a time. Multiplication distributes over XOR, so
+/// `c * s = c * (s & 15) ^ c * (s & 0xf0)`: two 16-entry tables cover every `s`, and one
+/// `TBL` instruction looks up 16 nibbles at once.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+fn mul_add_region_c(dst: &mut [u8], src: &[u8], c: u8) {
+    use std::arch::aarch64::{vandq_u8, vdupq_n_u8, veorq_u8, vld1q_u8, vqtbl1q_u8, vshrq_n_u8, vst1q_u8};
+    let row = &MUL[c as usize];
+    let lo: [u8; 16] = std::array::from_fn(|i| row[i]);
+    let hi: [u8; 16] = std::array::from_fn(|i| row[i << 4]);
+    let n = dst.len().min(src.len());
+    let (dst, src) = (&mut dst[..n], &src[..n]);
+    let (d16, d_tail) = dst.as_chunks_mut::<16>();
+    let (s16, s_tail) = src.as_chunks::<16>();
+    // SAFETY: the cfg guarantees NEON, and every load and store goes through a
+    // 16-byte array reference.
+    unsafe {
+        let (tl, th, mask) = (vld1q_u8(lo.as_ptr()), vld1q_u8(hi.as_ptr()), vdupq_n_u8(0x0f));
+        for (d, s) in d16.iter_mut().zip(s16) {
+            let s = vld1q_u8(s.as_ptr());
+            let p = veorq_u8(vqtbl1q_u8(tl, vandq_u8(s, mask)), vqtbl1q_u8(th, vshrq_n_u8::<4>(s)));
+            vst1q_u8(d.as_mut_ptr(), veorq_u8(vld1q_u8(d.as_ptr()), p));
         }
     }
+    mul_add_region_scalar(d_tail, s_tail, c);
 }
 
 /// `(src, dst)` views of two distinct units in the frame buffer.
@@ -303,6 +335,28 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn mul_add_region_matches_scalar() {
+        let src: Vec<u8> = (0..1437u32).map(|i| (i * 37 + 11) as u8).collect();
+        for c in 0..=255u8 {
+            for len in [0, 1, 15, 16, 17, 255, 1400, 1437] {
+                let mut want: Vec<u8> = (0..len as u32).map(|i| (i * 13) as u8).collect();
+                let mut got = want.clone();
+                mul_add_region_scalar(&mut want, &src[..len], c);
+                mul_add_region(&mut got, &src[..len], c);
+                assert_eq!(got, want, "c={c} len={len}");
+            }
+            // Unequal lengths touch only the shorter prefix.
+            for (dl, sl) in [(40, 33), (33, 40)] {
+                let mut want = vec![0xa5u8; dl];
+                let mut got = want.clone();
+                mul_add_region_scalar(&mut want, &src[..sl], c);
+                mul_add_region(&mut got, &src[..sl], c);
+                assert_eq!(got, want, "c={c} dst={dl} src={sl}");
+            }
+        }
     }
 
     #[test]

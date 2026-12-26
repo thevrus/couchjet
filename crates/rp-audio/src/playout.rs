@@ -7,7 +7,8 @@
 //! - a newer frame is already buffered: the frame is lost for good (its FEC copy would have
 //!   come with that newer packet), so Opus conceals it (PLC);
 //! - nothing newer: the buffer ran dry. The rest of the device buffer is silent, the target
-//!   grows by one frame, and prefill starts again.
+//!   grows by one frame, and prefill starts again. Both edges of the silence are short ramps
+//!   ([`Edges`]), so running dry is a gap but not a click.
 //!
 //! Lowering the target doesn't shorten the queue by itself, so a stall would leave its burst
 //! queued for good. The callback tracks the least audio left after any callback over a window;
@@ -55,6 +56,69 @@ fn seq_lt(a: u16, b: u16) -> bool {
     (a.wrapping_sub(b) as i16) < 0
 }
 
+/// Length of the ramps into and out of silence, in frames: 2.7 ms at 48 kHz.
+const RAMP: usize = 128;
+
+/// Ramps where the stream breaks off into silence and where it comes back. Going out, the last
+/// sample played is held and faded, since nothing after it is known; the ramps add no delay. If
+/// the stream is back before the ramp out has ended, the two overlap.
+struct Edges {
+    channels: usize,
+    /// The last frame put out, and the one the ramp out started from.
+    last: [f32; 2],
+    from: [f32; 2],
+    /// Frames each ramp still has to go.
+    fading_out: usize,
+    fading_in: usize,
+    /// The last thing put out was the stream, not silence.
+    sounding: bool,
+}
+
+impl Edges {
+    fn new(channels: usize) -> Self {
+        Edges { channels, last: [0.0; 2], from: [0.0; 2], fading_out: 0, fading_in: RAMP, sounding: false }
+    }
+
+    /// `out` holds the stream's next samples.
+    fn stream(&mut self, out: &mut [f32]) {
+        self.sounding = true;
+        for frame in out.chunks_mut(self.channels) {
+            if self.fading_in == 0 && self.fading_out == 0 {
+                break;
+            }
+            let gain = 1.0 - self.fading_in as f32 / RAMP as f32;
+            self.fading_in = self.fading_in.saturating_sub(1);
+            let held = self.held();
+            for (x, from) in frame.iter_mut().zip(self.from) {
+                *x = *x * gain + from * held;
+            }
+        }
+        if let Some(frame) = out.rchunks(self.channels).next() {
+            self.last[..frame.len()].copy_from_slice(frame);
+        }
+    }
+
+    /// There is nothing to play into `out`.
+    fn silence(&mut self, out: &mut [f32]) {
+        if std::mem::take(&mut self.sounding) {
+            self.from = self.last;
+            (self.fading_out, self.fading_in) = (RAMP, RAMP);
+        }
+        for frame in out.chunks_mut(self.channels) {
+            let held = self.held();
+            for (x, from) in frame.iter_mut().zip(self.from) {
+                *x = from * held;
+            }
+        }
+    }
+
+    /// The ramp out's gain for the next frame; 0 once it has ended.
+    fn held(&mut self) -> f32 {
+        self.fading_out = self.fading_out.saturating_sub(1);
+        self.fading_out as f32 / RAMP as f32
+    }
+}
+
 pub(crate) struct Playout {
     rx: Consumer<Packet>,
     dec: opus::Decoder,
@@ -71,6 +135,7 @@ pub(crate) struct Playout {
     pcm_pos: usize,
     pcm_len: usize,
     prefilling: bool,
+    edges: Edges,
     /// A frame has played, so the cursor only moves forward.
     started: bool,
     /// Late packets in a row; a window's worth means the index jumped.
@@ -141,6 +206,7 @@ impl Playout {
             pcm_pos: 0,
             pcm_len: 0,
             prefilling: true,
+            edges: Edges::new(f.channels as usize),
             started: false,
             late_run: 0,
             need: 0,
@@ -407,6 +473,7 @@ impl Playout {
             if self.pcm_pos < self.pcm_len {
                 let n = (self.pcm_len - self.pcm_pos).min(out.len() - w);
                 out[w..w + n].copy_from_slice(&self.pcm[self.pcm_pos..self.pcm_pos + n]);
+                self.edges.stream(&mut out[w..w + n]);
                 self.pcm_pos += n;
                 w += n;
                 continue;
@@ -415,7 +482,7 @@ impl Playout {
                 if self.span() >= self.target.max(need) {
                     self.prefilling = false;
                 } else {
-                    out[w..].fill(0.0);
+                    self.edges.silence(&mut out[w..]);
                     break;
                 }
             }
@@ -427,7 +494,7 @@ impl Playout {
                 // Prefill and `watch_low` pause the controller; don't leave it pushing on the
                 // queue it saw before running dry.
                 self.drift.hold();
-                out[w..].fill(0.0);
+                self.edges.silence(&mut out[w..]);
                 break;
             }
         }
@@ -951,6 +1018,39 @@ pub(crate) mod tests {
         println!("max step: clean {clean:.4}, with trims {trimmed:.4}");
         assert!(trimmed < clean * 1.5, "click: step {trimmed:.4} vs {clean:.4} in clean playback");
         assert_eq!(r.allocs, 0, "the trim path allocates");
+    }
+
+    #[test]
+    fn underrun_has_no_click() {
+        for hold in [25.0, 35.0, 55.0] {
+            let r = simulate(6.0, 0.0, hold);
+            assert_eq!(r.stats.underruns, 1, "hold {hold}: {}", r.stats);
+            let (clean, gap) = (r.max_step(1.0, 5.0), r.max_step(5.0, 5.2));
+            println!("hold {hold} ms: max step clean {clean:.4}, around the gap {gap:.4}");
+            assert!(gap < clean * 1.5, "hold {hold}: click, step {gap:.4} vs {clean:.4} in clean playback");
+            assert_eq!(r.allocs, 0, "the ramps allocate");
+        }
+    }
+
+    /// The worst places to break off and come back: a constant level, in uneven pieces, with
+    /// the stream returning before the ramp out has ended.
+    #[test]
+    fn ramps_have_no_step_wherever_the_stream_breaks() {
+        for gap in [1, 40, RAMP - 1, RAMP, 3 * RAMP] {
+            let mut e = Edges::new(2);
+            let mut out = vec![0.0f32; 2 * (1000 + gap)];
+            out[..2 * 500].fill(0.8);
+            out[2 * (500 + gap)..].fill(0.8);
+            e.stream(&mut out[..2 * 500]);
+            for piece in out[2 * 500..2 * (500 + gap)].chunks_mut(2 * 7) {
+                e.silence(piece);
+            }
+            e.stream(&mut out[2 * (500 + gap)..]);
+            let step = out.windows(3).map(|w| (w[2] - w[0]).abs()).fold(0.0, f32::max);
+            assert!(step < 0.8 * 2.5 / RAMP as f32, "gap {gap}: step {step}");
+            assert_eq!(out[2 * 499], 0.8);
+            assert_eq!(*out.last().unwrap(), 0.8);
+        }
     }
 
     /// Delay the fix for standing delay reached with a 50 ppm fast console and no drift

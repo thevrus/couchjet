@@ -76,7 +76,7 @@ fun LicensesContent(onBack: () -> Unit) {
     val inputMode = LocalInputModeManager.current
     LaunchedEffect(Unit) { if (inputMode.inputMode == InputMode.Keyboard) runCatching { back.requestFocus() } }
 
-    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+    LazyColumn(contentPadding = PaddingValues(bottom = Space.Group)) {
         item {
             SubpageHeader("Licenses", back, onBack)
             FormSection {
@@ -92,12 +92,13 @@ fun LicensesContent(onBack: () -> Unit) {
             val isOpen = index in open
             // The disclosure mark turns down as the text opens, as a disclosure group's does.
             val turn by animateFloatAsState(if (isOpen) 90f else 0f, Motion.swap(), label = "disclosure")
+            // Corner radii, not spacing: square where the row meets its neighbours.
             val top = if (index == 0) Corner.group else 0.dp
             val bottom = if (index == entries.lastIndex) Corner.group else 0.dp
             Box(
                 Modifier
                     .padding(horizontal = GroupInset)
-                    .padding(top = if (index == 0) 20.dp else 0.dp)
+                    .padding(top = if (index == 0) Space.Group else Space.None)
                     .clip(RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom))
                     .background(Tone.fill),
             ) {
@@ -114,7 +115,7 @@ fun LicensesContent(onBack: () -> Unit) {
                                 entry.text,
                                 style = Type.caption.copy(fontFamily = FontFamily.Monospace),
                                 color = Tone.secondary,
-                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                                modifier = Modifier.padding(top = Space.Item, bottom = Space.Bond),
                             )
                         }
                     },
@@ -127,7 +128,9 @@ fun LicensesContent(onBack: () -> Unit) {
 /** A page inside the Settings drawer: a Back button ([back] focuses it) and the page's title. */
 @Composable
 internal fun SubpageHeader(title: String, back: FocusRequester, onBack: () -> Unit, backLabel: String = "Back to Settings") {
-    Row(Modifier.padding(start = 16.dp, end = 28.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    // No padding below: the first group's own top gap is the heading's, which keeps it closer to
+    // what it introduces than an extra gap would.
+    Row(Modifier.padding(start = GroupInset, end = Space.Group, top = Space.Inset), verticalAlignment = Alignment.CenterVertically) {
         IconButton(
             onClick = onBack,
             modifier = Modifier.focusRequester(back).focusRing(CircleShape).semantics { contentDescription = backLabel },
@@ -135,7 +138,7 @@ internal fun SubpageHeader(title: String, back: FocusRequester, onBack: () -> Un
         Text(
             title,
             style = Type.title2,
-            modifier = Modifier.padding(start = 4.dp).semantics { heading() },
+            modifier = Modifier.padding(start = Space.Bond).semantics { heading() },
         )
     }
 }

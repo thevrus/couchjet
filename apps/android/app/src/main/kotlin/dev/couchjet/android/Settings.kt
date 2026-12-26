@@ -104,8 +104,8 @@ import kotlinx.coroutines.launch
  */
 private val GroupShape = RoundedCornerShape(Corner.group)
 /** How far a group sits in from the drawer's edges, and a row's words from the group's. */
-internal val GroupInset = 16.dp
-internal val RowPad = 16.dp
+internal val GroupInset = Space.Inset
+internal val RowPad = Space.Inset
 
 /**
  * Settings as Material's modal navigation drawer over Home, where Apple has a sheet. Inside, it
@@ -268,14 +268,14 @@ private fun PageList(byController: Boolean, recent: Page?, onClose: (() -> Unit)
     LaunchedEffect(Unit) { if (byController || inputMode.inputMode == InputMode.Keyboard) runCatching { start.requestFocus() } }
     fun at(item: Page) = if (item == (recent ?: Page.Account)) Modifier.focusRequester(start) else Modifier
 
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = Space.Group)) {
         if (onClose != null) {
             SubpageHeader("Settings", remember { FocusRequester() }, onClose, backLabel = "Close Settings")
         } else {
             Text(
                 "Settings",
                 style = Type.screen,
-                modifier = Modifier.padding(start = GroupInset + 4.dp, end = GroupInset, top = 24.dp).semantics { heading() },
+                modifier = Modifier.padding(start = GroupInset, end = GroupInset, top = Space.Group).semantics { heading() },
             )
         }
         FormSection {
@@ -318,7 +318,7 @@ private fun AccountPage(onBack: () -> Unit) {
     SettingsPage(Page.Account.title, onBack, refocus = signedIn) { first ->
         FormSection {
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = RowPad, vertical = 24.dp),
+                Modifier.fillMaxWidth().padding(horizontal = RowPad, vertical = Space.Group),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -328,21 +328,22 @@ private fun AccountPage(onBack: () -> Unit) {
                 Text(
                     accountNote(signedIn, context.thisDevice),
                     style = Type.body, color = Tone.secondary, textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 8.dp),
+                    modifier = Modifier.padding(top = Space.Item),
                 )
                 if (!signedIn) {
                     PrimaryButton(
                         "Sign In…", { signingIn = true },
-                        Modifier.padding(top = 14.dp).focusRequester(first), size = ControlSize.Large,
+                        Modifier.padding(top = Space.Related).focusRequester(first), size = ControlSize.Large,
                     )
                 } else {
                     if (again != null) {
                         Text(
                             again,
                             style = Type.callout, color = Tone.secondary, textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(top = 8.dp),
+                            // Further from the note above than from the button it explains.
+                            modifier = Modifier.padding(top = Space.Related),
                         )
-                        GlassButton("Sign In Again…", { signingIn = true }, Modifier.padding(top = 10.dp).focusRequester(first))
+                        GlassButton("Sign In Again…", { signingIn = true }, Modifier.padding(top = Space.Item).focusRequester(first))
                     }
                     // Consoles already set up keep working; only play over the internet stops.
                     GlassButton(
@@ -350,7 +351,7 @@ private fun AccountPage(onBack: () -> Unit) {
                         onClick = {
                             Pairing.signOut(context)
                         },
-                        modifier = Modifier.padding(top = 14.dp).then(if (again == null) Modifier.focusRequester(first) else Modifier),
+                        modifier = Modifier.padding(top = Space.Related).then(if (again == null) Modifier.focusRequester(first) else Modifier),
                         color = Tone.danger,
                     )
                 }
@@ -624,7 +625,7 @@ internal fun SettingsPage(
             if (runCatching { first.requestFocus() }.isFailure) runCatching { back.requestFocus() }
         }
     }
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = Space.Group)) {
         SubpageHeader(title, back, onBack)
         content(first)
     }
@@ -636,11 +637,11 @@ internal fun SettingsPage(
  */
 @Composable
 internal fun FormSection(header: String? = null, footer: String? = null, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.padding(horizontal = GroupInset).padding(top = 20.dp)) {
+    Column(Modifier.padding(horizontal = GroupInset).padding(top = Space.Group)) {
         header?.let {
             Text(
                 it, style = Type.footnote, color = Tone.secondary,
-                modifier = Modifier.padding(start = RowPad, end = RowPad, bottom = 8.dp).semantics { heading() },
+                modifier = Modifier.padding(start = RowPad, end = RowPad, bottom = Space.Item).semantics { heading() },
             )
         }
         Column(
@@ -653,7 +654,7 @@ internal fun FormSection(header: String? = null, footer: String? = null, content
             content = content,
         )
         footer?.let {
-            Text(it, style = Type.footnote, color = Tone.secondary, modifier = Modifier.padding(start = RowPad, end = RowPad, top = 8.dp))
+            Text(it, style = Type.footnote, color = Tone.secondary, modifier = Modifier.padding(start = RowPad, end = RowPad, top = Space.Item))
         }
     }
 }
@@ -690,12 +691,12 @@ internal fun FormRow(
                 val from = RowPad.toPx()
                 drawRect(Tone.line, Offset(from, size.height - width), Size(size.width - from, width))
             }
-            .heightIn(min = 52.dp)
-            .padding(horizontal = RowPad, vertical = 11.dp),
+            .heightIn(min = 52.dp) // a row's height, not spacing
+            .padding(horizontal = RowPad, vertical = Space.Related),
         verticalArrangement = Arrangement.Center,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.Item)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.Bond)) {
                 Text(
                     title, style = titleStyle, color = if (dim) Tone.secondary else Tone.primary,
                     maxLines = titleMaxLines, overflow = TextOverflow.Ellipsis,
@@ -704,7 +705,7 @@ internal fun FormRow(
             }
             trailing?.invoke()
         }
-        if (noteBelow) note?.let { Text(it, style = Type.subheadline, color = Tone.secondary, modifier = Modifier.padding(top = 2.dp)) }
+        if (noteBelow) note?.let { Text(it, style = Type.subheadline, color = Tone.secondary, modifier = Modifier.padding(top = Space.Bond)) }
         below?.invoke()
     }
 }
@@ -728,6 +729,7 @@ private fun Modifier.rowRing(): Modifier {
         drawContent()
         if (shown > 0.01f) {
             val width = 2.5.dp.toPx()
+            // Ring geometry: just inside the row, so the group's clip doesn't cut it.
             val inset = 3.dp.toPx() + width / 2
             val radius = (Corner.group.toPx() - inset).coerceAtLeast(0f)
             drawRoundRect(
@@ -783,7 +785,7 @@ internal fun <T> PickerRow(
         noteBelow = true,
         trailing = {
             Box {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.Bond)) {
                     Text(
                         label(selected), style = Type.body, color = Tone.secondary,
                         textAlign = TextAlign.End,
@@ -804,7 +806,7 @@ internal fun <T> PickerRow(
                                 open = false
                                 onPick(option)
                             },
-                            // Every item keeps the tick's room, so the names line up.
+                            // Every item keeps the tick's room (its size, not a gap), so the names line up.
                             leadingIcon = { if (option == selected) CheckGlyph() else Spacer(Modifier.size(16.dp)) },
                             modifier = if (option == selected) Modifier.focusRequester(picked) else Modifier,
                         )
@@ -846,7 +848,7 @@ internal fun ActionRow(
                     style = Type.subheadline.copy(fontWeight = FontWeight.Medium),
                     color = Tone.primary,
                     maxLines = 1,
-                    modifier = Modifier.background(Tone.glass, CircleShape).padding(horizontal = 14.dp, vertical = 7.dp),
+                    modifier = Modifier.background(Tone.glass, CircleShape).padding(horizontal = Space.Inset, vertical = Space.Item),
                 )
             }
         },

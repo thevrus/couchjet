@@ -19,7 +19,7 @@ struct PSNSignInSheet: View {
     @State private var notKept = false
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: Space.none) {
             HStack {
                 Text("Sign in to PlayStation Network")
                     .font(.headline)
@@ -27,8 +27,8 @@ struct PSNSignInSheet: View {
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+            .padding(.horizontal, Space.inset)
+            .padding(.vertical, Space.related)
 
             ZStack {
                 SonySignInView(onRedirect: finish, onLoaded: { hasLoaded = true }) {
@@ -42,7 +42,7 @@ struct PSNSignInSheet: View {
                 if isFinishing {
                     ProgressView("Finishing sign-in…")
                 } else if notKept {
-                    VStack(spacing: 14) {
+                    VStack(spacing: Space.related) {
                         Text("Couldn’t keep the sign-in")
                             .font(.title3.weight(.semibold))
                         Text("You’re signed in, and setting up a PlayStation works. Playing over the internet needs the sign-in kept on this \(ThisDevice.name), and that didn’t work. Signing in again may fix it.")
@@ -56,9 +56,9 @@ struct PSNSignInSheet: View {
                             .keyboardShortcut(.defaultAction)
                             .padTarget("notKept-ok", isDefault: true) { dismiss() }
                     }
-                    .padding(32)
+                    .padding(Space.group)
                 } else if let error {
-                    VStack(spacing: 14) {
+                    VStack(spacing: Space.related) {
                         Text(error)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
@@ -69,7 +69,7 @@ struct PSNSignInSheet: View {
                         .keyboardShortcut(.defaultAction)
                         .padTarget("tryAgain", isDefault: true) { retry() }
                     }
-                    .padding(32)
+                    .padding(Space.group)
                 }
             }
         }

@@ -48,7 +48,7 @@ flowchart LR
 
 Rules for the hot path:
 - No allocation, no locks, no logging on the hot path. Use preallocated rings, and send log events to a lock-free sink.
-- Raise thread priority: macOS/iOS time-constraint policy for rx, decode and audio; Android `THREAD_PRIORITY_URGENT_AUDIO` / `DISPLAY`; Windows MMCSS.
+- Raise thread priority: macOS/iOS user-interactive QoS for rx, input and decode (their work has no fixed size, so no time-constraint policy), the time-constraint policy for the thread that shows generated frames on their slot, and the system's own real-time thread for the audio callback; Android `THREAD_PRIORITY_URGENT_AUDIO` / `DISPLAY`; Windows MMCSS.
 - Every frame carries timestamps (`rx_first`, `rx_complete`, `decoded`, `presented`). Stats come for free and regressions are measurable.
 - Keystream pre-generation runs on its own thread, so decrypt is an XOR on the rx thread.
 

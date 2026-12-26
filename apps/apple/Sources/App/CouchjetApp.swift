@@ -63,7 +63,7 @@ struct CouchjetApp: App {
             .environment(controllers)
             .environment(updates)
             .preferredColorScheme(.dark)
-            .onOpenURL { url in Task { await library.play(fromLink: url) } }
+            .onOpenURL { url in Task { await library.open(link: url) } }
             // One scene: the widget's link goes to it, and no second one opens.
             .handlesExternalEvents(preferring: ["play"], allowing: ["*"])
     }
@@ -77,7 +77,7 @@ struct CouchjetApp: App {
                 .environment(controllers)
                 .preferredColorScheme(.dark)
                 .frame(minWidth: 860, minHeight: 600)
-                .onOpenURL { url in Task { await library.play(fromLink: url) } }
+                .onOpenURL { url in Task { await library.open(link: url) } }
                 // The library window takes the widget's link, so no second window opens.
                 .handlesExternalEvents(preferring: ["couchjet://play"], allowing: ["*"])
         }

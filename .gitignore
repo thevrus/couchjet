@@ -26,3 +26,7 @@ docs/sony-baseline.md
 # stream recordings (rp play --record): the user's decrypted game video and audio, never committed
 *.rprec
 /recordings/
+
+# web/player (Vite + Hono)
+node_modules/
+web/player/dist/

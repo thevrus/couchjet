@@ -30,7 +30,7 @@ struct TouchDemo: View {
             ZStack {
                 LinearGradient(colors: [Color(red: 0.55, green: 0.74, blue: 0.93), Color(red: 0.98, green: 0.86, blue: 0.70)],
                                startPoint: .top, endPoint: .center)
-                VStack(spacing: 0) {
+                VStack(spacing: Space.none) {
                     Spacer()
                     LinearGradient(colors: [Color(red: 0.30, green: 0.42, blue: 0.22), Color(red: 0.10, green: 0.13, blue: 0.08)],
                                    startPoint: .top, endPoint: .bottom)

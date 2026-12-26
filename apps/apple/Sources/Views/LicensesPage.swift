@@ -19,7 +19,7 @@ struct LicensesPage: View {
                             .font(.system(.caption, design: .monospaced))
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.vertical, 4)
+                            .padding(.vertical, Space.bond)
                     } label: {
                         Text(entries[index].packages.joined(separator: ", "))
                             .lineLimit(3)

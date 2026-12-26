@@ -5,20 +5,20 @@ const { class: cls = "", align = "right" } = Astro.props;
 ---
 
 <details class:list={["dl group relative", cls]} data-track="download_menu_open" data-track-on="toggle">
-  <summary class="dl-btn relative inline-flex h-11 cursor-pointer list-none items-center gap-2 overflow-hidden rounded-full px-5 text-ui font-semibold text-ink focus-visible:outline-white [&::-webkit-details-marker]:hidden">
+  <summary class="dl-btn relative inline-flex h-11 cursor-pointer list-none items-center gap-bond overflow-hidden rounded-full px-group text-ui font-semibold text-ink focus-visible:outline-white [&::-webkit-details-marker]:hidden">
     Download for free
     <ChevronDown class="dl-chev" size={16} stroke-width={2.25} aria-hidden="true" />
   </summary>
   <ul
-    class:list={["absolute z-20 w-max min-w-full glass-panel overflow-hidden rounded-2xl p-1.5 text-left", align === "right" ? "top-full right-0 mt-2 origin-top-right" : "top-full left-1/2 mt-2 -translate-x-1/2 origin-top"]}
+    class:list={["absolute z-20 w-max min-w-full glass-panel overflow-hidden rounded-2xl p-bond text-left", align === "right" ? "top-full right-0 mt-item origin-top-right" : "top-full left-1/2 mt-item -translate-x-1/2 origin-top"]}
   >
     {
       downloads.map((d) => (
         <li>
           {d.url ? (
-            <a href={d.url} data-track="download_click" data-track-platform={d.name} class="flex items-center justify-between rounded-xl px-3.5 py-2.5 text-ui font-medium text-white hover:bg-white/12 focus-visible:outline-white">{d.name}</a>
+            <a href={d.url} data-track="download_click" data-track-platform={d.name} class="flex items-center justify-between rounded-xl px-inset py-related text-ui font-medium text-white hover:bg-white/12 focus-visible:outline-white">{d.name}</a>
           ) : (
-            <span class="flex items-center justify-between rounded-xl px-3.5 py-2.5 text-ui font-medium text-white/80">
+            <span class="flex items-center justify-between rounded-xl px-inset py-related text-ui font-medium text-white/80">
               {d.name}
               <span class="text-caption font-normal">Soon</span>
             </span>
@@ -51,7 +51,7 @@ const { class: cls = "", align = "right" } = Astro.props;
   /* Keyboard focus: a white ring that follows the pill, as on the hero's beta pill, not the browser's square blue one. */
   .dl-btn:focus-visible { outline: 2px solid #fff; outline-offset: 3px; border-radius: 999px; }
   /* Not enough room below (set by the script): the panel opens above the button instead. */
-  .dl.up > ul { top: auto; bottom: 100%; margin-top: 0; margin-bottom: 0.5rem; transform-origin: bottom; }
+  .dl.up > ul { top: auto; bottom: 100%; margin-top: 0; margin-bottom: var(--spacing-item); transform-origin: bottom; }
   /* Hover, press and the chevron are animated in Motion (script below). */
   /* Liquid glass over the hero shader. Fallback (Safari, Firefox): frost only. Where the browser takes an SVG filter in backdrop-filter (Chromium):
      the backdrop is frosted first, then bent at the rim by the #lg-refract SVG filter (refracting first lets sharp text through) with a little chromatic split.
